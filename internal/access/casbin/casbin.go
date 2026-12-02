@@ -86,6 +86,10 @@ func (e *CasbinEnforcer) reloadPolicy() error {
 	defer e.policyState.mu.Unlock()
 
 	err := e.reloadPolicyLocked()
+	if err == nil && e.versionStore != nil {
+		// 提交后和后台刷新都应尝试发布最新版本，即使本机读请求仍在冷却。
+		_ = e.versionStore.RecordLoaded(context.Background(), e.policyState.loadedVersion)
+	}
 	e.policyState.reloadErr = err
 	e.policyState.lastReloadAttempt = time.Now()
 	return err
@@ -101,7 +105,6 @@ func (e *CasbinEnforcer) reloadPolicyLocked() error {
 	}
 	e.Enforcer = snapshot
 	e.policyState.loadedVersion = version
-	_ = e.versionStore.RecordLoaded(context.Background(), version)
 	return nil
 }
 
@@ -154,6 +157,7 @@ func (e *CasbinEnforcer) ensurePolicyVersion(requiredVersion uint64) error {
 		e.policyState.reloadErr = err
 		return err
 	}
+	_ = e.versionStore.CacheVersion(context.Background(), e.policyState.loadedVersion)
 	return nil
 }
 

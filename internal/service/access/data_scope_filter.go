@@ -7,13 +7,13 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/data"
 	casbinx "github.com/wannanbigpig/gin-layout/internal/access/casbin"
+	"github.com/wannanbigpig/gin-layout/internal/cache"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
@@ -53,7 +53,9 @@ type DataScopeSnapshot struct {
 
 // DataScopeFilter 负责构建行级数据权限过滤条件。
 // 当前数据权限由业务 service 显式接入；系统管理、日志、文件、任务等治理模块不默认套用。
-type DataScopeFilter struct{}
+type DataScopeFilter struct {
+	store *cache.Cache // 该过滤器读取和失效数据范围时使用的缓存
+}
 
 var (
 	dataScopeSingleflightGroup  singleflight.Group
@@ -61,12 +63,23 @@ var (
 		return f.computeScope(ctx, uid)
 	}
 	currentDataScopeCacheVersion = casbinx.CurrentPermissionVersion
-	dataScopeRedisClient         = data.RedisClient
+	// currentDataScopeMysqlRevision 读取 MySQL 连接代际，避免切换数据库后命中旧库的数据范围。
+	currentDataScopeMysqlRevision = data.MysqlConnectionRevision
+	// dataScopeStore 为各入口提供同一份业务缓存。
+	dataScopeStore = cache.Default
 )
 
 // NewDataScopeFilter 创建数据权限过滤器。
 func NewDataScopeFilter() *DataScopeFilter {
 	return &DataScopeFilter{}
+}
+
+// cacheStore 返回数据范围使用的缓存实例，未注入时使用进程默认缓存。
+func (f *DataScopeFilter) cacheStore() *cache.Cache {
+	if f.store != nil {
+		return f.store
+	}
+	return dataScopeStore()
 }
 
 // Build 构建行级过滤条件。
@@ -111,17 +124,20 @@ func (f *DataScopeFilter) ResolveDepartmentScope(ctx context.Context, input Data
 	return result.ScopeAll, append([]uint(nil), result.DeptIDs...), nil
 }
 
+// resolveScope 按权限版本读取或计算用户的数据范围，遇到并发版本变更时重新取值。
 func (f *DataScopeFilter) resolveScope(ctx context.Context, uid uint) (*scopeResult, error) {
 	// 权限变更可能与当前回源并发；版本变化时最多重试一次，
 	// 避免把变更前的计算结果写回并继续用于当前请求。
+	store := f.cacheStore()
 	for attempt := 0; attempt < 2; attempt++ {
+		key := dataScopeCacheKey(store, uid)
 		version, err := currentDataScopeCacheVersion(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read data scope version: %w", err)
 		}
-		result, cacheErr := f.getFromCache(ctx, uid, version)
+		result, cacheErr := getScopeFromCache(ctx, store, key, version)
 		if cacheErr != nil {
-			cacheKey := fmt.Sprintf("%s:%d", f.cacheKey(uid), version)
+			cacheKey := fmt.Sprintf("%s:%d", key, version)
 			v, sfErr, _ := dataScopeSingleflightGroup.Do(cacheKey, func() (interface{}, error) {
 				return computeScopeForSingleflight(f, ctx, uid)
 			})
@@ -141,17 +157,17 @@ func (f *DataScopeFilter) resolveScope(ctx context.Context, uid uint) (*scopeRes
 		if err != nil {
 			return nil, fmt.Errorf("recheck data scope version: %w", err)
 		}
-		if currentVersion != version {
+		if currentVersion != version || dataScopeCacheKey(store, uid) != key {
 			continue
 		}
 		if cacheErr != nil {
-			f.setToCache(ctx, uid, result, version)
+			setScopeToCache(ctx, store, key, result, version)
 			// 写入期间可能提交撤权；旧版本缓存即使晚到也不能用于本次请求。
 			currentVersion, err = currentDataScopeCacheVersion(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("recheck data scope version after cache write: %w", err)
 			}
-			if currentVersion != version {
+			if currentVersion != version || dataScopeCacheKey(store, uid) != key {
 				continue
 			}
 		}
@@ -395,43 +411,37 @@ type cacheEntry struct {
 	CachedAt time.Time    `json:"cached_at"`
 }
 
-// cacheKey 生成缓存 key。
-func (f *DataScopeFilter) cacheKey(uid uint) string {
-	return redisutil.Channel(fmt.Sprintf("%s%d", dataScopeCachePrefix, uid))
+// dataScopeCacheKey 为本机缓存加入数据库连接代际，避免切换数据库后混用同一用户的旧授权。Redis 键按用户跨进程共享。
+func dataScopeCacheKey(store *cache.Cache, uid uint) string {
+	key := redisutil.Channel(fmt.Sprintf("%s%d", dataScopeCachePrefix, uid))
+	if store.IsMemory() {
+		key += fmt.Sprintf(":mysql:%d", currentDataScopeMysqlRevision())
+	}
+	return key
 }
 
-// getFromCache 从 Redis 读取缓存。
-func (f *DataScopeFilter) getFromCache(ctx context.Context, uid uint, version uint64) (*scopeResult, error) {
-	client := dataScopeRedisClient()
-	if client == nil {
-		return nil, fmt.Errorf("redis unavailable")
-	}
-
-	val, err := client.Get(ctx, f.cacheKey(uid)).Result()
+// getScopeFromCache 读取此用户在指定权限版本的范围。
+func getScopeFromCache(ctx context.Context, store *cache.Cache, key string, version uint64) (*scopeResult, error) {
+	val, found, err := store.Get(ctx, key)
 	if err != nil {
-		if err == redis.Nil {
-			return nil, fmt.Errorf("cache miss")
-		}
 		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("cache miss")
 	}
 
 	var entry cacheEntry
-	if err := json.Unmarshal([]byte(val), &entry); err != nil {
+	if err := json.Unmarshal(val, &entry); err != nil {
 		return nil, err
 	}
-	if entry.Version != version {
+	if entry.Version == 0 || entry.Version != version || entry.Result == nil {
 		return nil, fmt.Errorf("stale cache version")
 	}
 	return entry.Result, nil
 }
 
-// setToCache 写入 Redis 缓存。
-func (f *DataScopeFilter) setToCache(ctx context.Context, uid uint, result *scopeResult, version uint64) {
-	client := dataScopeRedisClient()
-	if client == nil {
-		return
-	}
-
+// setScopeToCache 只回填查询开始时的键，切库时不能把旧快照写进新库的缓存。
+func setScopeToCache(ctx context.Context, store *cache.Cache, key string, result *scopeResult, version uint64) {
 	entry := cacheEntry{
 		Result:   result,
 		Version:  version,
@@ -439,14 +449,14 @@ func (f *DataScopeFilter) setToCache(ctx context.Context, uid uint, result *scop
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
-		log.Error("DataScopeFilter: marshal cache entry failed", zap.Uint("uid", uid), zap.Error(err))
+		log.Error("DataScopeFilter: marshal cache entry failed", zap.String("cache_key", key), zap.Error(err))
 		return
 	}
 
 	jitter := time.Duration(rand.Intn(30)) * time.Second
 	ttl := dataScopeCacheTTL + jitter
-	if err := client.Set(ctx, f.cacheKey(uid), data, ttl).Err(); err != nil {
-		log.Error("DataScopeFilter: set cache failed", zap.Uint("uid", uid), zap.Error(err))
+	if err := store.Set(ctx, key, data, ttl); err != nil {
+		log.Error("DataScopeFilter: set cache failed", zap.String("cache_key", key), zap.Error(err))
 	}
 }
 
@@ -456,17 +466,17 @@ func (f *DataScopeFilter) setToCache(ctx context.Context, uid uint, result *scop
 func (f *DataScopeFilter) InvalidateCache(ctx context.Context, uids ...uint) {
 	uids = UniqueUintSlice(uids)
 
-	client := dataScopeRedisClient()
-	if client == nil || len(uids) == 0 {
+	if len(uids) == 0 {
 		return
 	}
 
+	store := f.cacheStore()
 	keys := make([]string, 0, len(uids))
 	for _, uid := range uids {
-		keys = append(keys, f.cacheKey(uid))
+		keys = append(keys, dataScopeCacheKey(store, uid))
 	}
 
-	if err := client.Del(ctx, keys...).Err(); err != nil {
+	if err := store.Delete(ctx, keys...); err != nil {
 		log.Error("DataScopeFilter: invalidate cache failed", zap.Uints("uids", uids), zap.Error(err))
 	}
 }
@@ -474,27 +484,7 @@ func (f *DataScopeFilter) InvalidateCache(ctx context.Context, uids ...uint) {
 // InvalidateAllCache 使所有用户的数据权限缓存失效。
 // 部门树结构变化会影响多个祖先部门的子级范围，该场景优先保证正确性。
 func (f *DataScopeFilter) InvalidateAllCache(ctx context.Context) {
-	client := dataScopeRedisClient()
-	if client == nil {
-		return
-	}
-
-	var cursor uint64
-	for {
-		keys, nextCursor, err := client.Scan(ctx, cursor, redisutil.Channel(dataScopeCachePrefix)+"*", 100).Result()
-		if err != nil {
-			log.Error("DataScopeFilter: scan cache keys failed", zap.Error(err))
-			return
-		}
-		if len(keys) > 0 {
-			if err := client.Del(ctx, keys...).Err(); err != nil {
-				log.Error("DataScopeFilter: invalidate all cache entries failed", zap.Error(err))
-				return
-			}
-		}
-		cursor = nextCursor
-		if cursor == 0 {
-			return
-		}
+	if err := f.cacheStore().DeletePrefix(ctx, redisutil.Channel(dataScopeCachePrefix)); err != nil {
+		log.Error("DataScopeFilter: invalidate all cache entries failed", zap.Error(err))
 	}
 }

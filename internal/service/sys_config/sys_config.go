@@ -20,6 +20,7 @@ import (
 // SysConfigService 系统参数服务。
 type SysConfigService struct {
 	service.Base
+	parameters *parameterCache // 该服务读取和刷新系统参数时使用的缓存
 }
 
 const maskedConfigValue = "******"
@@ -33,6 +34,14 @@ var dedicatedManagedConfigKeys = map[string]struct{}{
 
 func NewSysConfigService() *SysConfigService {
 	return &SysConfigService{}
+}
+
+// parameterCache 返回当前服务选用的系统参数缓存，未注入时使用进程共享实例。
+func (s *SysConfigService) parameterCache() *parameterCache {
+	if s.parameters != nil {
+		return s.parameters
+	}
+	return processParameters
 }
 
 func (s *SysConfigService) List(params *form.SysConfigList, locale string) (*resources.Collection, error) {
@@ -100,31 +109,30 @@ func (s *SysConfigService) Delete(id uint) error {
 	return err
 }
 
+// Value 按键读取启用配置的当前值，并在缓存尚未就绪时回源。
 func (s *SysConfigService) Value(key string) (ConfigCacheItem, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return ConfigCacheItem{}, e.NewBusinessError(e.InvalidParameter)
 	}
-	runtimeCache.RLock()
-	cacheReady := runtimeCache.loaded
-	runtimeCache.RUnlock()
-	if !cacheReady {
-		if err := s.RefreshCache(); err != nil {
+	parameters := s.parameterCache()
+	if !parameters.loaded.Load() {
+		if err := s.refreshCache(false); err != nil {
 			return ConfigCacheItem{}, err
 		}
+		ensureSysConfigCacheSyncSubscriber()
 	}
-	runtimeCache.RLock()
-	item, ok := runtimeCache.items[key]
-	runtimeCache.RUnlock()
-	if ok {
-		return item, nil
-	}
-	return ConfigCacheItem{}, e.NewBusinessError(e.NotFound)
+	return parameters.value(key)
 }
 
 // PublicValue 对外暴露的系统参数值接口，敏感参数自动脱敏。
 func (s *SysConfigService) PublicValue(key string) (ConfigCacheItem, error) {
-	item, err := s.Value(key)
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ConfigCacheItem{}, e.NewBusinessError(e.InvalidParameter)
+	}
+	// 写端与 Redis 失联时旧缓存中的公开标记仍可能有效。用同一条数据库记录决定值和脱敏状态。
+	item, err := s.parameterCache().databaseValue(key)
 	if err != nil {
 		return item, err
 	}
@@ -139,15 +147,11 @@ func (s *SysConfigService) RefreshCache() error {
 	return s.refreshCache(true)
 }
 
+// refreshCache 从数据库重载启用配置，应用运行时规则并按需通知其他实例。
 func (s *SysConfigService) refreshCache(notify bool) error {
-	configs, err := model.NewSysConfig().EnabledConfigs()
-	if err != nil {
+	if err := s.parameterCache().refresh(notify); err != nil {
 		return err
 	}
-	if err := applyRuntimeConfig(configs); err != nil {
-		return err
-	}
-	replaceCache(configs)
 	if notify {
 		notifySysConfigCacheRefreshed()
 	}

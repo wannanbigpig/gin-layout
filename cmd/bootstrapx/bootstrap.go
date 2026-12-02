@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wannanbigpig/gin-layout/config"
+	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/data"
 	taskcron "github.com/wannanbigpig/gin-layout/internal/cron"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
@@ -20,6 +21,7 @@ const errorLoadingLocation = "Error loading location: %v"
 // Requirements 描述命令运行前需要初始化的依赖。
 type Requirements struct {
 	Data                 bool
+	Cache                bool // service、worker、cron 在选用共享业务缓存时必须先确认 Redis 就绪。
 	Validator            bool
 	Queue                bool
 	AllowDegradedStartup bool
@@ -86,6 +88,11 @@ func WrapCommand(cmd *cobra.Command, req Requirements) *cobra.Command {
 
 	originalPreRunE := cmd.PreRunE
 	cmd.PreRunE = func(c *cobra.Command, args []string) error {
+		if req.Cache && config.GetConfig().Cache.Driver == autoload.CacheDriverRedis {
+			if status := data.RedisRuntimeStatus(); !status.Ready {
+				return fmt.Errorf("cache.driver=redis requires a ready Redis connection: %w", status.Error)
+			}
+		}
 		if req.Data {
 			if err := initializeDataFunc(); err != nil {
 				if shouldAllowDegradedStartup(req) {

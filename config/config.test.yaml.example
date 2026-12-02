@@ -48,6 +48,9 @@ mysql:
   max_lifetime: 3600s
   print_sql: false
 
+cache:
+  driver: memory
+
 redis:
   # 按需开启；CI 可保持 false。与业务 Redis database 隔离
   enable: false

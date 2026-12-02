@@ -39,6 +39,7 @@ type policyVersionAccess interface {
 	Current(context.Context) (uint64, error)
 	LoadSnapshot(context.Context, casbinmodel.Model) (*casbin.Enforcer, uint64, error)
 	RecordLoaded(context.Context, uint64) error
+	CacheVersion(context.Context, uint64) error
 }
 
 type policyVersionStore struct {
@@ -154,7 +155,7 @@ func (s *policyVersionStore) currentFromDB(ctx context.Context, observedDirty ui
 		if row.Version == 0 {
 			return uint64(0), errors.New("permission policy version is invalid")
 		}
-		_ = s.recordCached(ctx, row.Version)
+		_ = s.CacheVersion(ctx, row.Version)
 		return row.Version, nil
 	})
 	if err != nil {
@@ -225,7 +226,8 @@ func (s *policyVersionStore) RecordLoaded(ctx context.Context, version uint64) e
 	return s.recordVersion(ctx, version)
 }
 
-func (s *policyVersionStore) recordCached(ctx context.Context, version uint64) error {
+// CacheVersion 在 Redis 冷却期结束后，将数据库读到的版本写入缓存。
+func (s *policyVersionStore) CacheVersion(ctx context.Context, version uint64) error {
 	if !s.shouldTryRedis() {
 		return errors.New("redis retry is cooling down")
 	}

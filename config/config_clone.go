@@ -18,6 +18,7 @@ func cloneDefaultConfig() *Conf {
 		AppConfig: cloneAppConfig(autoload.App),
 		Mysql:     autoload.Mysql,
 		Redis:     autoload.Redis,
+		Cache:     autoload.Cache,
 		Logger:    autoload.Logger,
 		Jwt:       autoload.Jwt,
 		Security:  autoload.Security,

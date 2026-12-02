@@ -39,6 +39,10 @@ func BuildConfigDiff(oldConfig, newConfig *Conf) ConfigDiff {
 	if diff.RedisChanged {
 		diff.ChangedFields = append(diff.ChangedFields, "redis.*")
 	}
+	if oldConfig.Cache.Driver != newConfig.Cache.Driver {
+		diff.ChangedFields = append(diff.ChangedFields, "cache.driver")
+		diff.RestartRequiredFields = append(diff.RestartRequiredFields, "cache.driver")
+	}
 	if diff.JWTChanged {
 		diff.ChangedFields = append(diff.ChangedFields, "jwt.*")
 	}
@@ -88,6 +92,7 @@ func BuildAppliedConfig(oldConfig, newConfig *Conf, diff ConfigDiff) *Conf {
 		return newConfig
 	}
 	applied := *newConfig
+	applied.Cache.Driver = oldConfig.Cache.Driver
 	applied.AppConfig = cloneAppConfig(newConfig.AppConfig)
 	applied.Queue = cloneQueueConfig(newConfig.Queue)
 

@@ -72,7 +72,7 @@ Most admin projects start with the same goal: get login, permissions, menus, upl
 
 - `Go >= 1.27.2`
 - `MySQL >= 8.0`
-- `Redis >= 6.2` (optional; required for WebSocket tickets, caching, queues, or distributed locks)
+- `Redis >= 6.2` (optional; required for WebSocket tickets, the Redis cache driver, queues, or distributed locks)
 
 ### 2. Install
 
@@ -213,13 +213,43 @@ Security policies are declared on route groups and inherited by child routes. `a
 
 The current permission model treats database relations as the source of truth, while Casbin performs final API authorization checks. The `rebuild-user-permissions` command rebuilds each user's final API permissions from user, department, role, menu, and API relationships stored in the database.
 
-Casbin policy reload supports multiple `service` instances. Policy rows and a global policy version are committed in the same MySQL transaction. Authorization requests read the version from Redis first and synchronously reload from MySQL before enforcement when the local snapshot is behind. A permission write sets a Redis dirty marker before commit, then updates the cached version and publishes a notification after commit. Requests fall back to MySQL when Redis is unavailable, the version is missing, or a dirty marker exists; concurrent fallback reads are coalesced per instance with `singleflight`. The Redis version has a 30-second safety expiry, and periodic reconciliation remains as an additional fallback. Version-read or reload failures fail closed. This provides near-real-time propagation on the normal path and bounded eventual consistency on failure paths, rather than a cross-replica acknowledgement barrier. Row-level data-scope caches use the same shared version and recheck it after computation and cache writes. Department tree changes advance the version within the transaction so another replica cannot reuse a stale scope.
+### Authentication and revocation across replicas
+
+- **JWT session checks** reject a token found in the Redis blacklist. On a miss, the instance still checks MySQL to confirm that the session exists and remains active. After a Redis connection failure, that instance checks MySQL directly for **3 seconds**. When the cooldown expires, one request retries Redis while concurrent requests continue to use MySQL. A successful read restores the Redis path. Another connection failure restarts the cooldown. The request is denied if the session cannot be verified. Once a logout or forced sign-out revokes the session in MySQL, the next session check rejects the JWT.
+- **Casbin API authorization** runs locally on each `service` instance. It reads the policy version from Redis. If the local version is behind, it reloads the policies from MySQL before authorizing the request. A missing version key or a pending-write marker (`dirty`) also triggers a MySQL lookup. After a Redis read failure, policy version reads go directly to MySQL for **1 second**. Each instance uses `singleflight` to combine concurrent fallback reads. The request is denied if the required version or policy cannot be loaded.
+
+A revocation commits the policy changes and the global version in one MySQL transaction. The writer attempts to set the Redis `dirty` marker before commit, then updates the shared version and notifies the other instances to reload. Row-level data scopes use the same version and recheck it after computation and cache writes. Department tree changes also advance the version in their transaction.
+
+**If only the writer loses Redis connectivity**, the revocation API can return success once MySQL commits. Other instances may still allow requests using the old version in Redis. Both the version key TTL and the interval at which each instance reloads policies from MySQL are **30 seconds**. From the successful API response, revocation usually takes effect within about one refresh cycle, depending on the remaining TTL and how long it takes to load the policy successfully. In three two-instance trials, the other instance first returned `403` for the same JWT after 28.1, 19.3 and 9.2 seconds. If the instance handling authorization loses Redis instead, it reads the committed revocation directly from MySQL.
 
 When upgrading to a release with policy-version checks, run `command migrate up` to create `permission_policy_versions` before starting or rolling out `service` instances. If the table is missing, authorization fails closed and the service log reports the missing migration.
 
-All replicas must use the same MySQL database and Redis logical database, and must share the same `jwt.secret_key`, `app.app_env`, and `queue.namespace`. Policy, system-config cache, and other internal Pub/Sub channels are isolated using `queue.namespace`, `app.app_env`, and `redis.database`; do not use different values among processes in one deployment. The system-config cache also reloads from the database at startup, subscribes to refresh notifications, and reloads every 30 seconds as a fallback.
+### Business cache
 
-If a rolling upgrade changes channel naming, old and new versions do not notify one another; a short mixed-version window can delay policy or cache refresh. Coordinate restarts of all `service`, `worker`, and `cron` processes before resuming traffic.
+`cache.driver` defaults to `memory`, which gives each process its own cache. For load-balanced deployments, use the same settings in `config.yaml` on every `service`, `worker` and `cron` process. Replace `redis.internal` with the shared Redis host and set `REDIS_PASSWORD` in each process environment to the production Redis password.
+
+```yaml
+app:
+  app_env: production
+cache:
+  driver: redis
+redis:
+  enable: true
+  host: redis.internal
+  port: 6379
+  password: ${REDIS_PASSWORD}
+  database: 0
+queue:
+  namespace: go_layout_prod
+```
+
+Point all processes at the same MySQL application database and the same Redis instance and logical database. The combination of `app.app_env`, `queue.namespace` and `redis.database` determines the internal Pub/Sub channel names. Share one JWT signing key (`jwt.secret_key`) across replicas and a separate, shared key for `security.credential_encryption_key`.
+
+Restart the processes after switching drivers. With the Redis driver, all three process types check connectivity at startup and exit if the check fails, even when degraded HTTP startup is enabled. A runtime disconnect makes readiness fail. Ordinary cache-backed queries that reach an instance can fall back to MySQL. Runtime system settings load at startup, refresh on notification and reconcile with MySQL every 30 seconds. If an upgrade changes channel names, old and new versions cannot receive each other's notifications. Coordinate the restart of all processes before resuming traffic.
+
+Reserve the Redis logical database for this deployment because the legacy API metadata hash is named `api_info_map`. With the memory driver, each API metadata entry expires 30 seconds after the local process fills it. If another process updates the metadata, this instance may read the old value until the entry expires. The Redis driver atomically replaces the route snapshot and uses a fixed 30-second expiry to recover from a missed refresh during a writer outage. Internal reads of ordinary system parameters use the business cache. The admin value endpoint reads the value and its sensitivity flag from the same MySQL row, so an outage cannot expose a value after its classification changes. Local audit rules continue to reload on notification and reconcile every 30 seconds. The rate limiter, broker and distributed locks retain their own settings.
+
+For new read caches use `cache.GetOrLoad(ctx, cache.Default(), cache.Key(...), ttl, load)` in the service. Include every dimension that changes the result and delete affected keys after database commit. A concurrent read may refill an ordinary key before its TTL expires. Permission-sensitive results use the shared policy version and recheck it after filling.
 
 ### Hot Reload Is Tiered
 
@@ -308,14 +338,15 @@ Config lookup order:
 | `app.base_path` | Base directory for logs, uploaded files, and other local paths; when not set it follows `GO_ENV` (development=current working directory, otherwise executable directory) |
 | `app.max_request_body_mb` | General API request-body limit, `16` MB by default |
 | `app.max_upload_body_mb` | Total request-body limit for local `multipart` uploads, `256` MB by default; includes all files and form fields and does not replace the per-file `storage.max_file_size_mb` limit |
-| `app.allow_degraded_startup` | Only applies to the `service` command; allows the HTTP service to start when dependency initialization fails, exposing the not-ready state through readiness and route guards |
+| `app.allow_degraded_startup` | Allows the HTTP service to start with unavailable dependencies. An explicitly selected Redis cache must still pass its startup check. |
 | `app.base_url` | URL prefix used to generate public file access URLs |
 | `app.trusted_proxies` | Trusted proxy addresses or CIDRs that affect `ClientIP()` and log IPs |
 | `jwt.secret_key` | Required; do not use weak placeholder values in production |
 | `security.credential_encryption_key` | Independent random master key required before storing SMS, OSS, or other business credentials; inject it with `${CREDENTIAL_ENCRYPTION_KEY}`. Purpose-specific keys are derived from it, every instance must use the same value, and rotation requires ciphertext migration plus a coordinated restart |
 | `jwt.ttl` / `jwt.refresh_token_ttl` / `jwt.refresh_cookie_*` | Access-token lifetime, refresh-token cookie lifetime, and browser cookie policy; `jwt.refresh_ttl` is deprecated |
 | `mysql` | Database enable flag and connection settings |
-| `redis` | Cache, blacklist, and distributed lock settings |
+| `cache.driver` | Business cache backend. Defaults to `memory`. Select `redis` for shared cache and restart the processes. |
+| `redis` | Shared Redis connection, blacklist and distributed lock settings |
 | `queue.use_default_redis` | `true` reuses `redis.*`; `false` uses the independent `queue.redis.*` connection |
 | `queue` | Asynq enable flag, queue concurrency, priorities, and audit-log retry settings |
 | `storage` | Runtime file-storage settings in the dedicated entity table `sys_storage_config`, managed through `/admin/v1/system/storage/*`; OSS AccessKey Secret is stored as `enc:v1` AES-256-GCM ciphertext |
@@ -362,6 +393,7 @@ Hot-reload supported:
 Detected but requires restart:
 
 - `app.trusted_proxies`
+- `cache.driver`
 - `app.language`
 - `app.allow_degraded_startup`
 - `jwt.secret_key`

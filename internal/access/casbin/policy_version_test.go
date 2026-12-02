@@ -13,6 +13,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+
+	"github.com/wannanbigpig/gin-layout/internal/testutil/redistest"
 )
 
 type fakePolicyVersionAccess struct {
@@ -37,6 +39,7 @@ func (f *fakePolicyVersionAccess) LoadSnapshot(context.Context, casbinmodel.Mode
 }
 
 func (*fakePolicyVersionAccess) RecordLoaded(context.Context, uint64) error { return nil }
+func (*fakePolicyVersionAccess) CacheVersion(context.Context, uint64) error { return nil }
 
 func TestEnforceReloadsOutdatedPolicyOnceForConcurrentRequests(t *testing.T) {
 	oldSnapshot := newVersionTestEnforcer(t, false)
@@ -92,7 +95,8 @@ func TestEnforceFailsClosedWhenVersionCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestReplacePermissionsAdvancesVersionInSameTransaction(t *testing.T) {
+func newPolicyVersionWriteTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +120,12 @@ func TestReplacePermissionsAdvancesVersionInSameTransaction(t *testing.T) {
 	}
 	t.Cleanup(func() { defaultPolicyVersionStore = previous })
 
+	return db
+}
+
+func TestReplacePermissionsAdvancesVersionInSameTransaction(t *testing.T) {
+	db := newPolicyVersionWriteTestDB(t)
+
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		return replacePermissionsInDB(tx, map[string][][]string{"user": {{"/one", "GET"}}})
 	}); err != nil {
@@ -124,7 +134,7 @@ func TestReplacePermissionsAdvancesVersionInSameTransaction(t *testing.T) {
 	assertStoredPolicyVersion(t, db, 2, "/one")
 
 	wantRollback := errors.New("rollback")
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := replacePermissionsInDB(tx, map[string][][]string{"user": {{"/two", "POST"}}}); err != nil {
 			return err
 		}
@@ -145,6 +155,43 @@ func TestPolicyVersionRedisFailureUsesCooldown(t *testing.T) {
 	store.redisRetryAt.Store(time.Now().Add(-time.Millisecond).UnixNano())
 	if !store.shouldTryRedis() {
 		t.Fatal("expected Redis attempts to resume after cooldown")
+	}
+}
+
+func TestPolicyReloadsDuringRedisCooldown(t *testing.T) {
+	db := newPolicyVersionWriteTestDB(t)
+	if err := db.Exec("UPDATE permission_policy_versions SET version = 2 WHERE id = 1").Error; err != nil {
+		t.Fatal(err)
+	}
+	client := redistest.Start(t)
+	ctx := context.Background()
+	_, versionKey := policyVersionKeys()
+	if err := client.Set(ctx, versionKey, 1, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	store := defaultPolicyVersionStore
+	store.redisProvider = func() *redis.Client { return client }
+	store.redisRetryAt.Store(time.Now().Add(time.Hour).UnixNano())
+	managed := &CasbinEnforcer{
+		Enforcer:     newVersionTestEnforcer(t, true),
+		model:        newVersionTestEnforcer(t, false).GetModel(),
+		policyState:  &sharedPolicyState{loadedVersion: 1},
+		versionStore: store,
+	}
+
+	allowed, err := managed.EnforceContext(ctx, "user", "/resource", "GET")
+	version := managed.policyState.loadedVersion
+	if err != nil || allowed || version != 2 {
+		t.Fatalf("revoked policy after request reload: allowed=%v version=%d err=%v", allowed, version, err)
+	}
+	if got, err := client.Get(ctx, versionKey).Result(); err != nil || got != "1" {
+		t.Fatalf("request should skip publishing during cooldown: Redis version=%q err=%v", got, err)
+	}
+	if err := managed.reloadPolicy(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := client.Get(ctx, versionKey).Result(); err != nil || got != "2" {
+		t.Fatalf("explicit reload should publish during cooldown: Redis version=%q err=%v", got, err)
 	}
 }
 

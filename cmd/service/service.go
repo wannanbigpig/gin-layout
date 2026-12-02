@@ -48,7 +48,7 @@ var (
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return run()
 		},
-	}, bootstrapx.Requirements{Data: true, Validator: true, Queue: true, AllowDegradedStartup: true})
+	}, bootstrapx.Requirements{Data: true, Cache: true, Validator: true, Queue: true, AllowDegradedStartup: true})
 	host string
 	port int
 )

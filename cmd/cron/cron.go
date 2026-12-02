@@ -25,7 +25,7 @@ var (
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return Start()
 		},
-	}, bootstrapx.Requirements{Data: true})
+	}, bootstrapx.Requirements{Data: true, Cache: true})
 )
 
 const cronShutdownTimeout = 10 * time.Second

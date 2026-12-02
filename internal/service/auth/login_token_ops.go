@@ -97,7 +97,7 @@ func (s *LoginService) IsPrincipalValid(claims *token.AdminCustomClaims) bool {
 }
 
 func (s *LoginService) shouldLogRedisFallback(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errBlacklistCoolingDown) {
 		return false
 	}
 	if errors.Is(err, errRedisUnavailable) {

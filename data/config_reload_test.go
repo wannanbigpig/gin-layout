@@ -58,15 +58,16 @@ func TestPreparedReloadRetainsOldConnectionUntilFinalized(t *testing.T) {
 	previous := openMysqlFunc
 	defer func() { openMysqlFunc = previous }()
 	openMysqlFunc = func(*config.Conf) (*gorm.DB, error) { return next, nil }
+	oldRevision := MysqlConnectionRevision()
 	p, err := PrepareReload(&config.Conf{}, config.ConfigDiff{MysqlChanged: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if currentMysql() != old {
+	if currentMysql() != old || MysqlConnectionRevision() != oldRevision {
 		t.Fatal("preparation changed live MySQL")
 	}
 	p.Commit()
-	if currentMysql() != next {
+	if currentMysql() != next || MysqlConnectionRevision() <= oldRevision {
 		t.Fatal("commit did not publish candidate")
 	}
 	if err := getSQLDB(old).Ping(); err != nil {

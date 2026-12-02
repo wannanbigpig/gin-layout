@@ -569,3 +569,16 @@ func disableDependenciesForReadinessTest(t *testing.T) func() {
 		}
 	}
 }
+
+func TestRedisReadinessRequiresOnlySelectedCacheDriver(t *testing.T) {
+	for _, tc := range []struct {
+		driver   string
+		required bool
+	}{{"memory", false}, {"redis", true}} {
+		cfg := &config.Conf{}
+		cfg.Cache.Driver = tc.driver
+		if got := buildRedisReadiness(cfg); got.Required != tc.required || got.Ready {
+			t.Fatalf("disabled Redis with cache.driver=%s: %+v", tc.driver, got)
+		}
+	}
+}

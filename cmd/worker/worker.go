@@ -22,7 +22,7 @@ var Cmd = bootstrapx.WrapCommand(&cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return run()
 	},
-}, bootstrapx.Requirements{Data: true})
+}, bootstrapx.Requirements{Data: true, Cache: true})
 
 func run() error {
 	cfg := config.GetConfig()

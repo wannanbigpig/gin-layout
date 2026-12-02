@@ -98,17 +98,9 @@ func TestValidateKnownConfigValue(t *testing.T) {
 }
 
 func setRuntimeCacheForTest(configs []model.SysConfig) func() {
-	runtimeCache.Lock()
-	prevLoaded := runtimeCache.loaded
-	prevItems := runtimeCache.items
-	runtimeCache.Unlock()
-
-	replaceCache(configs)
-
-	return func() {
-		runtimeCache.Lock()
-		runtimeCache.loaded = prevLoaded
-		runtimeCache.items = prevItems
-		runtimeCache.Unlock()
-	}
+	previous := processParameters
+	processParameters = &parameterCache{newModel: model.NewSysConfig}
+	processParameters.publishMemoryConfigs(configs)
+	processParameters.loaded.Store(true)
+	return func() { processParameters = previous }
 }

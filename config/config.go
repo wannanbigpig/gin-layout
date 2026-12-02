@@ -14,6 +14,7 @@ type Conf struct {
 	autoload.AppConfig `mapstructure:"app"`
 	Mysql              autoload.MysqlConfig    `mapstructure:"mysql"`
 	Redis              autoload.RedisConfig    `mapstructure:"redis"`
+	Cache              autoload.CacheConfig    `mapstructure:"cache"` // 业务缓存的存储驱动。
 	Logger             autoload.LoggerConfig   `mapstructure:"logger"`
 	Jwt                autoload.JwtConfig      `mapstructure:"jwt"`
 	Security           autoload.SecurityConfig `mapstructure:"security"`
@@ -25,6 +26,7 @@ var (
 		AppConfig: cloneAppConfig(autoload.App),
 		Mysql:     autoload.Mysql,
 		Redis:     autoload.Redis,
+		Cache:     autoload.Cache,
 		Logger:    autoload.Logger,
 		Jwt:       autoload.Jwt,
 		Security:  autoload.Security,

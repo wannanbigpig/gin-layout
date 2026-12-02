@@ -9,6 +9,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/spf13/viper"
 
+	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/pkg/utils"
 )
 
@@ -20,7 +21,7 @@ func InitConfig(configPath string) error {
 			setInitErr(err)
 			return
 		}
-		if err := validateJWTSecretKey(loaded); err != nil {
+		if err := validateConfig(loaded); err != nil {
 			setInitErr(err)
 			return
 		}
@@ -31,6 +32,23 @@ func InitConfig(configPath string) error {
 		setActiveConfig(loaded)
 	})
 	return getInitErr()
+}
+
+// validateConfig 在首次发布和热更新时检查同一组配置约束。
+func validateConfig(cfg *Conf) error {
+	if err := validateJWTSecretKey(cfg); err != nil {
+		return err
+	}
+	switch cfg.Cache.Driver {
+	case autoload.CacheDriverMemory:
+	case autoload.CacheDriverRedis:
+		if !cfg.Redis.Enable {
+			return fmt.Errorf("cache.driver=redis requires redis.enable=true")
+		}
+	default:
+		return fmt.Errorf("unsupported cache.driver %q: expected memory or redis", cfg.Cache.Driver)
+	}
+	return nil
 }
 
 func checkJwtSecretKey() error {
@@ -268,13 +286,17 @@ func reloadConfigFromWatcher() error {
 	resolveEnvVars(next)
 	ensureBasePathDefault(next, V.IsSet("app.base_path"))
 	ensureCorsDefaults(next)
-	if err := validateJWTSecretKey(next); err != nil {
-		return fmt.Errorf("JWT 配置校验失败: %w", err)
+	if err := validateConfig(next); err != nil {
+		return fmt.Errorf("配置校验失败: %w", err)
 	}
 
 	current := GetConfig()
 	diff := BuildConfigDiff(current, next)
 	applied := BuildAppliedConfig(current, next, diff)
+	// 驱动在重启后才切换，当前仍使用 Redis 时不可提前关闭连接。
+	if applied.Cache.Driver == autoload.CacheDriverRedis && !applied.Redis.Enable {
+		return fmt.Errorf("active cache.driver=redis requires redis.enable=true until restart")
+	}
 
 	reloadHandlersMu.RLock()
 	handlers := append([]ConfigReloadHandler(nil), reloadHandlers...)

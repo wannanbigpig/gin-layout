@@ -3,73 +3,54 @@ package access
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/wannanbigpig/gin-layout/internal/cache"
+	"github.com/wannanbigpig/gin-layout/internal/testutil/redistest"
 )
 
 func useDataScopeTestVersion(t *testing.T, initial uint64) *atomic.Uint64 {
 	t.Helper()
-	previousVersion, previousRedis := currentDataScopeCacheVersion, dataScopeRedisClient
+	previousVersion, previousStore := currentDataScopeCacheVersion, dataScopeStore
 	version := &atomic.Uint64{}
 	version.Store(initial)
 	currentDataScopeCacheVersion = func(context.Context) (uint64, error) { return version.Load(), nil }
-	dataScopeRedisClient = func() *redis.Client { return nil }
-	t.Cleanup(func() { currentDataScopeCacheVersion, dataScopeRedisClient = previousVersion, previousRedis })
+	store := cache.NewMemory(64)
+	dataScopeStore = func() *cache.Cache { return store }
+	t.Cleanup(func() { currentDataScopeCacheVersion, dataScopeStore = previousVersion, previousStore })
 	return version
 }
 
-// 模拟共享 Redis 的 GET/SET；不建立网络连接，两个过滤器读取同一份序列化缓存。
-type dataScopeRedisHook struct {
-	sync.Mutex
-	values   map[string]string
+// 仅在 Redis 写入完成时插入一次并发撤权，让回填与版本变更按指定时序发生。
+type scopeWriteHook struct {
 	afterSet func()
 }
 
-func (h *dataScopeRedisHook) DialHook(next redis.DialHook) redis.DialHook { return next }
-func (h *dataScopeRedisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+func (*scopeWriteHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (*scopeWriteHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return next
 }
-func (h *dataScopeRedisHook) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
-	return func(_ context.Context, cmd redis.Cmder) error {
-		h.Lock()
-		defer h.Unlock()
-		key := fmt.Sprint(cmd.Args()[1])
-		switch cmd.Name() {
-		case "get":
-			value, found := h.values[key]
-			if !found {
-				return redis.Nil
-			}
-			cmd.(*redis.StringCmd).SetVal(value)
-		case "set":
-			if value, ok := cmd.Args()[2].([]byte); ok {
-				h.values[key] = string(value)
-			} else {
-				h.values[key] = fmt.Sprint(cmd.Args()[2])
-			}
-			cmd.(*redis.StatusCmd).SetVal("OK")
-			if h.afterSet != nil {
-				h.afterSet()
-			}
-		default:
-			return fmt.Errorf("unexpected Redis command %s", cmd.Name())
+func (h *scopeWriteHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if err == nil && cmd.Name() == "set" && h.afterSet != nil {
+			h.afterSet()
 		}
-		return nil
+		return err
 	}
 }
 
-func useDataScopeSharedRedis(t *testing.T) *dataScopeRedisHook {
+func useDataScopeSharedRedis(t *testing.T) (*redis.Client, *scopeWriteHook) {
 	t.Helper()
-	hook := &dataScopeRedisHook{values: make(map[string]string)}
-	client := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
+	client := redistest.Start(t)
+	hook := &scopeWriteHook{}
 	client.AddHook(hook)
-	dataScopeRedisClient = func() *redis.Client { return client }
-	t.Cleanup(func() { _ = client.Close() })
-	return hook
+	store := cache.NewRedis(func() *redis.Client { return client })
+	dataScopeStore = func() *cache.Cache { return store }
+	return client, hook
 }
 
 func stubDataScopeCompute(t *testing.T, fn func(*DataScopeFilter, context.Context, uint) (*scopeResult, error)) {
@@ -81,7 +62,7 @@ func stubDataScopeCompute(t *testing.T, fn func(*DataScopeFilter, context.Contex
 
 func TestDataScopeFiltersReuseSharedVersionAndRejectRemoteRevocation(t *testing.T) {
 	version := useDataScopeTestVersion(t, 1)
-	useDataScopeSharedRedis(t)
+	client, _ := useDataScopeSharedRedis(t)
 	calls := 0
 	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, uid uint) (*scopeResult, error) {
 		calls++
@@ -90,7 +71,9 @@ func TestDataScopeFiltersReuseSharedVersionAndRejectRemoteRevocation(t *testing.
 		}
 		return &scopeResult{OwnerUID: uid, HasOwnerUID: true}, nil
 	})
-	first, second := NewDataScopeFilter(), NewDataScopeFilter()
+	peer := redis.NewClient(client.Options())
+	t.Cleanup(func() { _ = peer.Close() })
+	first, second := NewDataScopeFilter(), &DataScopeFilter{store: cache.NewRedis(func() *redis.Client { return peer })}
 	input := DataScopeInput{UID: 701}
 	for _, filter := range []*DataScopeFilter{first, second, first, second} {
 		cond, _ := filter.Build(context.Background(), input, "dept_id", "owner_id")
@@ -133,7 +116,7 @@ func testDataScopeMutationDuringCompute(t *testing.T, invalidateAll bool) {
 
 func TestDataScopeRechecksVersionAfterLateCacheWrite(t *testing.T) {
 	version := useDataScopeTestVersion(t, 1)
-	hook := useDataScopeSharedRedis(t)
+	_, hook := useDataScopeSharedRedis(t)
 	hook.afterSet = func() { version.CompareAndSwap(1, 2) }
 	calls := 0
 	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, uid uint) (*scopeResult, error) {
@@ -170,5 +153,153 @@ func TestDataScopeRepeatedConcurrentRevocationFailsClosed(t *testing.T) {
 	cond, _ := NewDataScopeFilter().Build(context.Background(), DataScopeInput{UID: 705}, "dept_id", "owner_id")
 	if cond != "1=0" {
 		t.Fatalf("unstable version must deny access, got %q", cond)
+	}
+}
+
+func TestDataScopeIndependentMemoryInstancesRejectRemoteRevocation(t *testing.T) {
+	version := useDataScopeTestVersion(t, 1)
+	first := &DataScopeFilter{store: cache.NewMemory(8)}
+	second := &DataScopeFilter{store: cache.NewMemory(8)}
+	calls := 0
+	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, uid uint) (*scopeResult, error) {
+		calls++
+		if version.Load() == 1 {
+			return &scopeResult{ScopeAll: true}, nil
+		}
+		return &scopeResult{OwnerUID: uid, HasOwnerUID: true}, nil
+	})
+	ctx := context.Background()
+	input := DataScopeInput{UID: 707}
+	for _, filter := range []*DataScopeFilter{first, second, first, second} {
+		if cond, _ := filter.Build(ctx, input, "dept_id", "owner_id"); cond != "" {
+			t.Fatal(cond)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("each process should cache its own result, got %d source reads", calls)
+	}
+	version.Add(1)
+	first.InvalidateCache(ctx, input.UID)
+	if cond, _ := second.Build(ctx, input, "dept_id", "owner_id"); cond != "owner_id = ?" || calls != 3 {
+		t.Fatalf("remote permission revocation ignored: %q, source reads=%d", cond, calls)
+	}
+}
+
+// 直接用旧协议写入 Redis，验证滚动切换时保留带有效版本的缓存、重新计算缺少版本的老记录。
+func TestDataScopeHistoricalRedisPayloads(t *testing.T) {
+	useDataScopeTestVersion(t, 7)
+	client, _ := useDataScopeSharedRedis(t)
+	filter := NewDataScopeFilter()
+	ctx := context.Background()
+	var calls int
+	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, uid uint) (*scopeResult, error) {
+		calls++
+		return &scopeResult{OwnerUID: uid, HasOwnerUID: true}, nil
+	})
+	for _, tc := range []struct {
+		uid       uint
+		payload   string
+		condition string
+	}{
+		{711, `{"result":{"scope_all":true},"version":7}`, ""},
+		{712, `{"result":{"scope_all":true}}`, "owner_id = ?"},
+		{713, `{"result":{"scope_all":true},"version":6}`, "owner_id = ?"},
+	} {
+		if err := client.Set(ctx, dataScopeCacheKey(filter.cacheStore(), tc.uid), tc.payload, time.Minute).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if cond, _ := filter.Build(ctx, DataScopeInput{UID: tc.uid}, "dept_id", "owner_id"); cond != tc.condition {
+			t.Fatalf("uid %d: got %q, want %q", tc.uid, cond, tc.condition)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("reload count=%d, want 2", calls)
+	}
+}
+
+func TestMemoryDataScopeSwitchesDatabaseAtSamePermissionVersion(t *testing.T) {
+	useDataScopeTestVersion(t, 1)
+	previousRevision := currentDataScopeMysqlRevision
+	t.Cleanup(func() { currentDataScopeMysqlRevision = previousRevision })
+	var revision atomic.Uint64
+	revision.Store(1)
+	currentDataScopeMysqlRevision = revision.Load
+
+	started, release := make(chan struct{}), make(chan struct{})
+	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, uid uint) (*scopeResult, error) {
+		if revision.Load() == 1 {
+			if uid == 722 {
+				close(started)
+				<-release
+			}
+			return &scopeResult{ScopeAll: true}, nil
+		}
+		return &scopeResult{OwnerUID: uid, HasOwnerUID: true}, nil
+	})
+	query := func(uid uint) string {
+		cond, _ := NewDataScopeFilter().Build(context.Background(), DataScopeInput{UID: uid}, "dept_id", "owner_id")
+		return cond
+	}
+	if cond := query(721); cond != "" {
+		t.Fatalf("old database scope=%q", cond)
+	}
+	oldRequest, newRequest := make(chan string, 1), make(chan string, 1)
+	go func() { oldRequest <- query(722) }()
+	<-started
+	revision.Store(2)
+	if cond := query(721); cond != "owner_id = ?" {
+		close(release)
+		<-oldRequest
+		t.Fatalf("reused old database cache: %q", cond)
+	}
+	// 新库上同 UID、同策略版本的请求也不应加入旧库仍在进行的查询。
+	go func() { newRequest <- query(722) }()
+	select {
+	case cond := <-newRequest:
+		close(release)
+		if old := <-oldRequest; old != "owner_id = ?" || cond != "owner_id = ?" {
+			t.Fatalf("permission after switching database: old request=%q new request=%q", old, cond)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		<-oldRequest
+		<-newRequest
+		t.Fatal("new request joined an in-flight query from the old database")
+	}
+}
+
+func TestMemoryDataScopeKeepsLateFillInOriginalDatabase(t *testing.T) {
+	useDataScopeTestVersion(t, 1)
+	previousRevision := currentDataScopeMysqlRevision
+	t.Cleanup(func() { currentDataScopeMysqlRevision = previousRevision })
+	revision := uint64(1)
+	commitAfterCheck := false
+	currentDataScopeMysqlRevision = func() uint64 {
+		observed := revision
+		if commitAfterCheck {
+			// 在回填前的最后一次复核已读取旧连接之后，原子发布新连接。
+			revision++
+			commitAfterCheck = false
+		}
+		return observed
+	}
+	loads := 0
+	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, uid uint) (*scopeResult, error) {
+		loads++
+		if revision == 1 {
+			commitAfterCheck = true
+			return &scopeResult{ScopeAll: true}, nil
+		}
+		return &scopeResult{OwnerUID: uid, HasOwnerUID: true}, nil
+	})
+	filter := NewDataScopeFilter()
+	for range 2 {
+		cond, _ := filter.Build(context.Background(), DataScopeInput{UID: 724}, "dept_id", "owner_id")
+		if cond != "owner_id = ?" {
+			t.Fatalf("late fill returned old database permission: %q", cond)
+		}
+	}
+	if loads != 2 {
+		t.Fatalf("expected one load from each database, got %d", loads)
 	}
 }

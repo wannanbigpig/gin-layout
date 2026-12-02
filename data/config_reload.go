@@ -57,7 +57,7 @@ func (p *PreparedReload) Commit() {
 		mysqlMu.Lock()
 		p.previousMysql = currentMysql()
 		mysqlDB = p.mysql
-		mysqlValue.Store(mysqlSlot{db: p.mysql, disabled: p.mysqlDisabled})
+		mysqlValue.Store(mysqlSlot{db: p.mysql, revision: MysqlConnectionRevision() + 1, disabled: p.mysqlDisabled})
 		mysqlInitError = nil
 		if p.mysql != nil {
 			mysqlHealth.SeedReady()

@@ -10,6 +10,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/wannanbigpig/gin-layout/internal/cache"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
 )
@@ -230,9 +231,9 @@ func TestDataScopeFilterResolveDepartmentScopeUsesMergedScope(t *testing.T) {
 }
 
 func TestDataScopeFilterCacheKey(t *testing.T) {
-	f := NewDataScopeFilter()
-	k1 := f.cacheKey(1)
-	k2 := f.cacheKey(2)
+	store := cache.NewRedis(nil)
+	k1 := dataScopeCacheKey(store, 1)
+	k2 := dataScopeCacheKey(store, 2)
 	if k1 == k2 {
 		t.Fatalf("different UIDs should produce different cache keys")
 	}

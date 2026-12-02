@@ -34,6 +34,8 @@ var (
 
 type mysqlSlot struct {
 	db *gorm.DB
+	// revision 标识此次发布的连接，供内存数据权限缓存区分切库前后的取值。
+	revision uint64
 	// disabled 区分显式禁用与尚未初始化，阻止旧配置触发惰性重建。
 	disabled bool
 }
@@ -108,7 +110,7 @@ func ensureMysqlInitialized(cfg *c.Conf) error {
 	}
 
 	mysqlDB = next
-	mysqlValue.Store(mysqlSlot{db: next})
+	mysqlValue.Store(mysqlSlot{db: next, revision: MysqlConnectionRevision() + 1})
 	mysqlInitError = nil
 	if next != nil {
 		mysqlHealth.SeedReady()
@@ -130,7 +132,7 @@ func reloadMysql(cfg *c.Conf) error {
 	old := currentMysql()
 	oldSQLDB := getSQLDB(old)
 	mysqlDB = next
-	mysqlValue.Store(mysqlSlot{db: next, disabled: cfg == nil || !cfg.Mysql.Enable})
+	mysqlValue.Store(mysqlSlot{db: next, revision: MysqlConnectionRevision() + 1, disabled: cfg == nil || !cfg.Mysql.Enable})
 	mysqlInitError = nil
 	if next != nil {
 		mysqlHealth.SeedReady()
@@ -256,7 +258,7 @@ func CloseMysql() error {
 
 	current := currentMysql()
 	mysqlDB = nil
-	mysqlValue.Store(mysqlSlot{})
+	mysqlValue.Store(mysqlSlot{revision: MysqlConnectionRevision() + 1})
 	mysqlInitError = nil
 	mysqlHealth.Reset()
 	if current == nil {
@@ -268,6 +270,12 @@ func CloseMysql() error {
 		return nil
 	}
 	return sqlDB.Close()
+}
+
+// MysqlConnectionRevision 返回当前进程已发布的连接版本，供与业务库绑定的本地缓存隔离切库前后的结果。
+func MysqlConnectionRevision() uint64 {
+	slot, _ := mysqlValue.Load().(mysqlSlot)
+	return slot.revision
 }
 
 func currentMysql() *gorm.DB {

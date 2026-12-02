@@ -9,6 +9,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/wannanbigpig/gin-layout/config"
+	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/data"
 	"github.com/wannanbigpig/gin-layout/internal/middleware"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/errors"
@@ -222,7 +223,7 @@ func buildReadinessStatus() readinessStatus {
 	queueStatus := buildQueueReadiness(cfg)
 
 	ready := mysqlStatus.Ready
-	if redisStatus.Enabled && !redisStatus.Ready {
+	if (redisStatus.Enabled || redisStatus.Required) && !redisStatus.Ready {
 		ready = false
 	}
 	if queueStatus.Enabled && !queueStatus.Ready {
@@ -272,10 +273,11 @@ func buildMySQLReadiness(cfg *config.Conf) dependencyStatus {
 }
 
 func buildRedisReadiness(cfg *config.Conf) dependencyStatus {
+	required := cfg != nil && cfg.Cache.Driver == autoload.CacheDriverRedis
 	if cfg == nil || !cfg.Redis.Enable {
 		return dependencyStatus{
 			Enabled:  false,
-			Required: false,
+			Required: required,
 			Ready:    false,
 			Message:  "redis is disabled",
 		}
@@ -285,7 +287,7 @@ func buildRedisReadiness(cfg *config.Conf) dependencyStatus {
 	if redisStatus.Ready {
 		return dependencyStatus{
 			Enabled:  true,
-			Required: false,
+			Required: required,
 			Ready:    true,
 		}
 	}
@@ -296,7 +298,7 @@ func buildRedisReadiness(cfg *config.Conf) dependencyStatus {
 	}
 	return dependencyStatus{
 		Enabled:  true,
-		Required: false,
+		Required: required,
 		Ready:    false,
 		Message:  message,
 	}

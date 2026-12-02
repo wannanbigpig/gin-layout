@@ -14,20 +14,23 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/config"
+	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/data"
+	"github.com/wannanbigpig/gin-layout/internal/cache"
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 )
 
 const (
-	apiRedisKey                 = "api_info_map"
-	apiCacheRedisTimeout        = 3 * time.Second
+	// apiCacheRedisTimeout 限制单次路由缓存读写占用 Redis 连接的时间。
+	apiCacheRedisTimeout = 3 * time.Second
+	// apiCacheRefreshTotalTimeout 限制刷新整份路由快照的总时长。
 	apiCacheRefreshTotalTimeout = 15 * time.Second
-	apiCacheWriteBatch          = 500
-	apiNullMarkerTTL            = 30 * time.Second
-	apiNullMarkerValue          = "__NULL__"
 )
+
+// 每个进程共用路由缓存的代际，更新入口和请求日志即使独立构造 service 也能互相失效。
+var memoryRoutes = cache.NewMemoryRouteMetadata(cache.Default)
 
 // ApiRouteInfo 描述接口路由的鉴权模式和展示名称。
 type ApiRouteInfo struct {
@@ -43,11 +46,6 @@ type apiRouteCacheMetrics struct {
 	singleflightShared atomic.Uint64
 	refreshBatchTotal  atomic.Uint64
 	refreshWriteTotal  atomic.Uint64
-}
-
-type apiRouteCacheEntry struct {
-	field string
-	value string
 }
 
 // ApiRouteCacheMetricsSnapshot 用于观测 API 路由缓存命中与回源情况。
@@ -68,6 +66,9 @@ type ApiRouteCacheService struct {
 	singleflightGroup *singleflight.Group
 	metrics           *apiRouteCacheMetrics
 	configProvider    func() *config.Conf
+	memoryRoutes      *cache.RouteMetadata              // 当前进程共享的路由元数据缓存
+	redisClient       func() *redis.Client              // 获取当前可用的 Redis 客户端
+	loadSnapshot      func() (map[string][]byte, error) // 加载整份路由缓存的数据库快照
 }
 
 // NewApiRouteCacheService 创建 API 路由缓存服务实例。
@@ -76,9 +77,13 @@ func NewApiRouteCacheService() *ApiRouteCacheService {
 		singleflightGroup: &singleflight.Group{},
 		metrics:           &apiRouteCacheMetrics{},
 		configProvider:    config.GetConfig,
+		memoryRoutes:      memoryRoutes,
+		redisClient:       data.RedisInitializedClient,
+		loadSnapshot:      loadRouteSnapshot,
 	}
 }
 
+// ensureRuntimeDeps 补齐路由权限缓存所用的并发请求合并器、指标和配置来源。
 func (s *ApiRouteCacheService) ensureRuntimeDeps() {
 	if s.singleflightGroup == nil {
 		s.singleflightGroup = &singleflight.Group{}
@@ -88,6 +93,15 @@ func (s *ApiRouteCacheService) ensureRuntimeDeps() {
 	}
 	if s.configProvider == nil {
 		s.configProvider = config.GetConfig
+	}
+	if s.memoryRoutes == nil {
+		s.memoryRoutes = memoryRoutes
+	}
+	if s.redisClient == nil {
+		s.redisClient = data.RedisInitializedClient
+	}
+	if s.loadSnapshot == nil {
+		s.loadSnapshot = loadRouteSnapshot
 	}
 }
 
@@ -138,14 +152,6 @@ func (s *ApiRouteCacheService) cacheKey(route string, method string) string {
 	return fmt.Sprintf("%s:%s", method, route)
 }
 
-func (s *ApiRouteCacheService) nullMarkerKey(cacheKey string) string {
-	return fmt.Sprintf("%s:null:%s", apiRedisKey, cacheKey)
-}
-
-func redisContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), apiCacheRedisTimeout)
-}
-
 func redisContextWithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		return context.WithTimeout(context.Background(), timeout)
@@ -162,161 +168,110 @@ func redisContextWithTimeout(parent context.Context, timeout time.Duration) (con
 	return context.WithTimeout(parent, timeout)
 }
 
-func (s *ApiRouteCacheService) refreshTempKey() string {
-	return fmt.Sprintf("%s:refresh:%d", apiRedisKey, time.Now().UnixNano())
-}
-
-func (s *ApiRouteCacheService) writeRouteCacheBatch(parent context.Context, client *redis.Client, redisKey string, batch []apiRouteCacheEntry) error {
-	if len(batch) == 0 {
-		return nil
-	}
-
-	ctx, cancel := redisContextWithTimeout(parent, apiCacheRedisTimeout)
-	defer cancel()
-
-	pipe := client.Pipeline()
-	for _, entry := range batch {
-		pipe.HSet(ctx, redisKey, entry.field, entry.value)
-	}
-	if _, err := pipe.Exec(ctx); err != nil {
-		return err
-	}
-	return nil
-}
-
-// RefreshCache 重建 Redis 中的 API 路由缓存。
+// RefreshCache 在当前实例立即失效内存路由，并更新启用中的共享 Redis 快照。
 func (s *ApiRouteCacheService) RefreshCache() error {
-	s.ensureRuntimeDeps()
-
 	cfg := s.currentConfig()
-	if !cfg.Redis.Enable {
+	ctx, cancel := redisContextWithTimeout(context.Background(), apiCacheRefreshTotalTimeout)
+	defer cancel()
+	_, _, _ = s.memoryRoutes.Refresh(ctx, nil)
+	redisDriver := cfg.Cache.Driver == autoload.CacheDriverRedis
+	if !redisDriver && !cfg.Redis.Enable {
 		return nil
 	}
-
-	apis, err := model.ListE(model.NewApi(), "", nil)
+	client := s.redisClient()
+	if client == nil && !redisDriver {
+		return nil
+	}
+	batches, count, err := cache.NewRedisRouteMetadata(client).Refresh(ctx, s.loadSnapshot)
 	if err != nil {
-		return err
-	}
-	client := data.RedisClient()
-	if client == nil {
-		return nil
-	}
-	if len(apis) == 0 {
-		ctx, cancel := redisContext()
-		defer cancel()
-		if err := client.Del(ctx, apiRedisKey).Err(); err != nil {
-			return fmt.Errorf("clear empty api route cache failed: %w", err)
-		}
-		return nil
-	}
-
-	totalCtx, totalCancel := context.WithTimeout(context.Background(), apiCacheRefreshTotalTimeout)
-	defer totalCancel()
-
-	tempKey := s.refreshTempKey()
-	shouldCleanupTempKey := true
-	defer func() {
-		if !shouldCleanupTempKey {
-			return
-		}
-		ctx, cancel := redisContextWithTimeout(context.Background(), apiCacheRedisTimeout)
-		defer cancel()
-		if err := client.Del(ctx, tempKey).Err(); err != nil && !errors.Is(err, redis.Nil) {
-			log.Logger.Warn("清理 API 路由缓存临时 key 失败",
-				zap.String("key", tempKey),
-				zap.Error(err))
-		}
-	}()
-
-	batch := make([]apiRouteCacheEntry, 0, apiCacheWriteBatch)
-	batchCount := 0
-	writeCount := 0
-
-	flush := func() error {
-		if len(batch) == 0 {
+		if !redisDriver {
+			// 滚动切换过程中更新还在读取旧 Hash 的实例，本地驱动不依赖 Redis。
+			if log.Logger != nil {
+				log.Logger.Warn("刷新兼容 API 路由缓存失败", zap.Error(err))
+			}
 			return nil
 		}
-		if err := s.writeRouteCacheBatch(totalCtx, client, tempKey, batch); err != nil {
-			return fmt.Errorf("write api route cache batch failed: %w", err)
-		}
-		batchCount++
-		writeCount += len(batch)
-		batch = batch[:0]
-		return nil
-	}
-
-	for _, api := range apis {
-		cacheInfo := ApiRouteInfo{IsAuth: api.IsAuth, Name: api.Name}
-		cacheInfoBytes, err := json.Marshal(cacheInfo)
-		if err != nil {
-			return err
-		}
-		batch = append(batch, apiRouteCacheEntry{
-			field: s.cacheKey(api.Route, api.Method),
-			value: string(cacheInfoBytes),
-		})
-		if len(batch) >= apiCacheWriteBatch {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-	}
-	if err := flush(); err != nil {
 		return err
 	}
-
-	renameCtx, renameCancel := redisContextWithTimeout(totalCtx, apiCacheRedisTimeout)
-	defer renameCancel()
-	if err := client.Rename(renameCtx, tempKey, apiRedisKey).Err(); err != nil {
-		return fmt.Errorf("swap api route cache key failed: %w", err)
-	}
-	shouldCleanupTempKey = false
-
-	s.metrics.refreshBatchTotal.Add(uint64(batchCount))
-	s.metrics.refreshWriteTotal.Add(uint64(writeCount))
+	s.metrics.refreshBatchTotal.Add(batches)
+	s.metrics.refreshWriteTotal.Add(count)
 	return nil
+}
+
+// loadRouteSnapshot 读取数据库中的接口，按方法与路由生成可写入缓存的元数据快照。
+func loadRouteSnapshot() (map[string][]byte, error) {
+	apis, err := model.ListE(model.NewApi(), "", nil)
+	if err != nil {
+		return nil, err
+	}
+	entries := make(map[string][]byte, len(apis))
+	for _, api := range apis {
+		value, err := json.Marshal(ApiRouteInfo{IsAuth: api.IsAuth, Name: api.Name})
+		if err != nil {
+			return nil, err
+		}
+		entries[api.Method+":"+api.Route] = value
+	}
+	return entries, nil
 }
 
 // GetRouteInfo 返回指定路由的方法元数据。
 func (s *ApiRouteCacheService) GetRouteInfo(route string, method string) (*ApiRouteInfo, error) {
-	s.ensureRuntimeDeps()
-	s.metrics.requestTotal.Add(1)
-
 	cfg := s.currentConfig()
-	cacheKey := s.cacheKey(route, method)
-
-	client := data.RedisClient()
-	if cfg.Redis.Enable && client != nil {
-		ctx, cancel := redisContext()
-		defer cancel()
-
-		// 先检查空值标记（单独 String key，支持独立 TTL）
-		nullKey := s.nullMarkerKey(cacheKey)
-		if nullVal, nullErr := client.Get(ctx, nullKey).Result(); nullErr == nil && nullVal == apiNullMarkerValue {
+	s.metrics.requestTotal.Add(1)
+	field := s.cacheKey(route, method)
+	store := s.memoryRoutes
+	if cfg.Cache.Driver == autoload.CacheDriverRedis {
+		store = cache.NewRedisRouteMetadata(s.redisClient())
+	}
+	ctx, cancel := redisContextWithTimeout(context.Background(), apiCacheRedisTimeout)
+	value, generation, lookupErr := store.Lookup(ctx, field)
+	cancel()
+	if lookupErr != nil {
+		logError("API 路由缓存查询失败", lookupErr, route, method)
+	} else if len(value) > 0 {
+		if string(value) == cache.RouteNotFound {
 			s.metrics.cacheHitTotal.Add(1)
 			return nil, gorm.ErrRecordNotFound
 		}
-
-		val, err := client.HGet(ctx, apiRedisKey, cacheKey).Result()
-		if err == nil {
-			var cacheInfo ApiRouteInfo
-			unmarshalErr := json.Unmarshal([]byte(val), &cacheInfo)
-			if unmarshalErr == nil {
-				s.metrics.cacheHitTotal.Add(1)
-				return &cacheInfo, nil
-			}
-			logError("api 路由缓存反序列化失败", unmarshalErr, route, method)
-			if delErr := client.HDel(ctx, apiRedisKey, cacheKey).Err(); delErr != nil {
-				logError("api 路由缓存删除损坏值失败", delErr, route, method)
-			}
-		} else if !errors.Is(err, redis.Nil) {
-			logError("api表Redis查询出错", err, route, method)
+		var info ApiRouteInfo
+		if err := json.Unmarshal(value, &info); err == nil {
+			s.metrics.cacheHitTotal.Add(1)
+			return &info, nil
+		} else {
+			logError("API 路由缓存反序列化失败", err, route, method)
 		}
 	}
 
 	s.metrics.cacheMissTotal.Add(1)
-	value, err, shared := s.singleflightGroup.Do(cacheKey, func() (interface{}, error) {
-		return s.loadRouteInfoFromSource(route, method)
+	result, err, shared := s.singleflightGroup.Do(generation+":"+field, func() (any, error) {
+		s.metrics.sourceLoadTotal.Add(1)
+		load := s.loadRouteInfo
+		if load == nil {
+			load = loadRouteInfoFromSource
+		}
+		info, err := load(route, method)
+		if err == nil && info == nil {
+			return nil, fmt.Errorf("empty route info")
+		}
+		if lookupErr != nil || (err != nil && !errors.Is(err, gorm.ErrRecordNotFound)) {
+			return info, err
+		}
+
+		value := []byte(cache.RouteNotFound)
+		if err == nil {
+			var encodeErr error
+			value, encodeErr = json.Marshal(info)
+			if encodeErr != nil {
+				return nil, encodeErr
+			}
+		}
+		ctx, cancel := redisContextWithTimeout(context.Background(), apiCacheRedisTimeout)
+		defer cancel()
+		if fillErr := store.Fill(ctx, field, generation, value); fillErr != nil {
+			logError("API 路由缓存写入失败", fillErr, route, method)
+		}
+		return info, err
 	})
 	if shared {
 		s.metrics.singleflightShared.Add(1)
@@ -324,54 +279,16 @@ func (s *ApiRouteCacheService) GetRouteInfo(route string, method string) (*ApiRo
 	if err != nil {
 		return nil, err
 	}
-	cacheInfo, ok := value.(*ApiRouteInfo)
-	if !ok || cacheInfo == nil {
-		return nil, fmt.Errorf("invalid api route info type")
-	}
-	return cacheInfo, nil
+	return result.(*ApiRouteInfo), nil
 }
 
-func (s *ApiRouteCacheService) loadRouteInfoFromSource(route string, method string) (*ApiRouteInfo, error) {
-	s.ensureRuntimeDeps()
-	s.metrics.sourceLoadTotal.Add(1)
-
-	if s.loadRouteInfo != nil {
-		return s.loadRouteInfo(route, method)
-	}
-
+// loadRouteInfoFromSource 按方法和路径查询数据库中有效的路由记录。
+func loadRouteInfoFromSource(route, method string) (*ApiRouteInfo, error) {
 	api := model.NewApi()
 	if err := api.GetDetail("route = ? AND method = ? AND deleted_at = 0", route, method); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// 缓存空值标记 30 秒，防止缓存穿透
-			cfg := s.currentConfig()
-			client := data.RedisClient()
-			if cfg.Redis.Enable && client != nil {
-				ctx, cancel := redisContext()
-				defer cancel()
-				nullKey := s.nullMarkerKey(s.cacheKey(route, method))
-				if setErr := client.Set(ctx, nullKey, apiNullMarkerValue, apiNullMarkerTTL).Err(); setErr != nil {
-					logError("api 路由空值标记写入 Redis 失败", setErr, route, method)
-				}
-			}
-		}
 		return nil, err
 	}
-
-	cacheInfo := &ApiRouteInfo{IsAuth: api.IsAuth, Name: api.Name}
-	cfg := s.currentConfig()
-	client := data.RedisClient()
-	if cfg.Redis.Enable && client != nil {
-		if cacheInfoBytes, err := json.Marshal(cacheInfo); err == nil {
-			ctx, cancel := redisContext()
-			defer cancel()
-			cacheKey := s.cacheKey(route, method)
-			if err := client.HSet(ctx, apiRedisKey, cacheKey, string(cacheInfoBytes)).Err(); err != nil {
-				logError("api 路由缓存写入 Redis 失败", err, route, method)
-			}
-		}
-	}
-
-	return cacheInfo, nil
+	return &ApiRouteInfo{IsAuth: api.IsAuth, Name: api.Name}, nil
 }
 
 // CheckoutRouteIsAuth 判断指定路由是否要求 API 权限校验。

@@ -72,7 +72,7 @@
 
 - `Go >= 1.27.2`
 - `MySQL >= 8.0`
-- `Redis >= 6.2`（可选；启用 WebSocket ticket、缓存、队列或分布式锁时需要）
+- `Redis >= 6.2`（可选；启用 WebSocket ticket、Redis 缓存驱动、队列或分布式锁时需要）
 
 ### 2. 安装项目
 
@@ -233,13 +233,43 @@ curl http://127.0.0.1:9001/health/readiness
 
 当前权限模型采用“数据库关系为真相，Casbin 负责最终接口判定”的方式。角色、部门、菜单和 API 的业务关系以数据库为准，`rebuild-user-permissions` 命令会按这些关系重建用户最终 API 权限。
 
-Casbin 策略刷新支持多个 `service` 实例。权限策略与全局版本在同一 MySQL 事务内提交；正常请求优先读取 Redis 版本，发现本机策略落后时同步回源 MySQL 后再判权。权限写事务会先设置 Redis dirty 标记，提交后更新版本并发布通知；其他实例收到通知会立即刷新。Redis 缺失、异常或 dirty 存在时，请求回源 MySQL，单个实例内的并发回源由 `singleflight` 合并；Redis 版本键保留 30 秒安全过期，定时回源仍作为补偿。版本读取或策略重载失败时 fail-closed。该机制提供正常路径近实时、异常路径有界最终一致，不是跨实例提交确认屏障。 行级数据权限缓存使用同一共享版本，并在回源及缓存写入后复核；部门树变化也在事务内推进版本，避免另一实例回填旧范围。
+### 多实例鉴权与撤权
+
+- **JWT 会话校验**先查 Redis 黑名单，命中就拒绝请求。未命中时仍查 MySQL，确认会话存在且未被撤销。Redis 连接失败后，该实例在 **3 秒**内直接查 MySQL。冷却到期后仅一个请求尝试读取 Redis，其余并发请求继续查库。读取成功即恢复使用 Redis，再次连接失败则重新计时。无法确认会话有效时拒绝请求。退出登录或踢下线一旦在 MySQL 中撤销了会话，下一次会话校验就会拒绝该 JWT。
+- **Casbin 接口鉴权**在每个 `service` 实例本地执行。鉴权先读 Redis 中的权限版本，本地版本落后就从 MySQL 加载新策略再判定。Redis 版本键缺失或存在待提交标记（`dirty`）时直接查 MySQL。Redis 读取失败后，权限版本查询也在 **1 秒**内直接回源。同一实例通过 `singleflight` 合并并发的版本查询。无法取得所需版本或加载策略时拒绝请求。
+
+撤权时，权限规则与全局版本在同一个 MySQL 事务中提交。写入实例会在提交前尝试设置 Redis 的 `dirty` 标记，提交后更新共享版本并通知其他实例刷新。行级数据权限使用同一版本，在计算和回填缓存后复核。部门树变更也在事务中推进版本。
+
+**只有写入实例连不上 Redis 时**，撤权接口仍可在 MySQL 提交成功后返回成功。其他实例此时可能继续按 Redis 中的旧版本放行。版本键的 TTL 和各实例从 MySQL 刷新策略的周期均为 **30 秒**。从撤权接口返回成功算起，通常在约一个刷新周期内生效，实际时间取决于剩余 TTL 和策略加载耗时，前提是数据库读取成功。双实例测试中，另一实例使用同一枚 JWT 首次返回 `403` 的时间分别为 28.1、19.3 和 9.2 秒。如果断开 Redis 的是鉴权实例，它会直接从 MySQL 读到已提交的撤权。
 
 升级到含权限版本校验的版本时，必须先执行 `command migrate up` 创建 `permission_policy_versions`，再启动或滚动替换 `service` 实例；缺少该表时权限判定会按 fail-closed 拒绝，并在日志中报告迁移缺失。
 
-多实例必须使用同一 MySQL 数据库、同一 Redis 实例与逻辑库，并保持 `jwt.secret_key`、`app.app_env` 和 `queue.namespace` 一致。策略、系统参数缓存和其他内部 Pub/Sub 通道使用 `queue.namespace`、`app.app_env`、`redis.database` 组成隔离命名；不要让同一部署的进程使用不同值。系统参数缓存也在启动时回源、订阅通知，并每 30 秒回源兜底。
+### 业务缓存
 
-滚动升级若改变通道命名，旧版本和新版本不会互相收到通知；短时混用可能造成缓存或策略刷新延迟。此类版本应协调重启全部 `service`、`worker`、`cron` 进程后再恢复流量。
+`cache.driver` 默认为 `memory`，每个进程保存自己的缓存。负载均衡部署时，在所有 `service`、`worker` 和 `cron` 的 `config.yaml` 中使用相同的配置。将 `redis.internal` 替换为共享 Redis 主机，并在每个进程的环境中设置生产 Redis 密码 `REDIS_PASSWORD`。
+
+```yaml
+app:
+  app_env: production
+cache:
+  driver: redis
+redis:
+  enable: true
+  host: redis.internal
+  port: 6379
+  password: ${REDIS_PASSWORD}
+  database: 0
+queue:
+  namespace: go_layout_prod
+```
+
+各进程连接同一 MySQL 业务库、同一 Redis 实例及逻辑库。`app.app_env`、`queue.namespace` 和 `redis.database` 共同确定内部 Pub/Sub 通道名。所有实例共享同一个 JWT 签名密钥（`jwt.secret_key`），并为 `security.credential_encryption_key` 配置另一个各实例一致的密钥。
+
+切换驱动后重启各进程。选择 Redis 时，三类进程都在启动前检查连接，失败就退出，即使已允许 HTTP 降级启动。运行中 Redis 断连会使 readiness 返回未就绪。已到达实例的普通缓存查询可以回源 MySQL。系统参数的运行时规则在启动时加载，收到通知后刷新，并每 30 秒回源校准。滚动升级若改变通道命名，旧版与新版会收不到彼此的通知，应协调重启全部进程后再恢复流量。
+
+API 元数据兼容历史 Hash `api_info_map`，请为不同部署分配独立逻辑库。内存模式下，每个进程的 API 元数据条目从本地回填起 30 秒过期。其他进程修改元数据后，本实例在条目过期前仍可能读到旧值。Redis 模式在更新后整体替换路由快照，并设置 30 秒固定过期时间，以补偿写实例偶发断线。普通系统参数的内部读取使用业务缓存。管理端按键读取参数值时，从同一条 MySQL 记录获取值和敏感标记，避免缓存故障期间沿用旧的公开状态。审计脱敏规则仍由各进程接收通知并每 30 秒校准。限流、队列与分布式锁沿用各自配置。
+
+新增查询缓存时，在 service 中调用 `cache.GetOrLoad(ctx, cache.Default(), cache.Key(...), ttl, load)`。键应包含所有影响结果的维度，数据库事务提交后删除受影响的键。普通查询允许并发旧读在 TTL 内回填，权限敏感结果沿用共享版本并在回填后复核。
 
 ### 配置热更新是分级的
 
@@ -328,14 +358,15 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 | `app.base_path` | 日志、上传文件等本地路径的基础目录；未配置时默认按 `GO_ENV` 选择（development=当前工作目录，其他=可执行文件目录） |
 | `app.max_request_body_mb` | 普通 API 请求体上限，默认 `16` MB |
 | `app.max_upload_body_mb` | 本地 `multipart` 上传的整个请求体上限，默认 `256` MB；包含全部文件和表单字段，不替代 `storage.max_file_size_mb` 的单文件限制 |
-| `app.allow_degraded_startup` | 仅 `service` 命令生效；依赖初始化失败时允许 HTTP 服务先启动，并通过 readiness / 路由守卫暴露未就绪状态 |
+| `app.allow_degraded_startup` | 仅对 `service` 生效，允许依赖未就绪时启动 HTTP 服务。显式选择 Redis 缓存时仍须通过 Redis 启动检查 |
 | `app.base_url` | 文件访问 URL 前缀，用于生成公开文件地址 |
 | `app.trusted_proxies` | 受信任代理地址或网段，影响 `ClientIP()` 与日志 IP |
 | `jwt.secret_key` | 必填；生产环境不能使用弱占位值 |
 | `security.credential_encryption_key` | 保存短信、OSS 等业务凭据前必填的独立随机主密钥，建议通过 `${CREDENTIAL_ENCRYPTION_KEY}` 注入；各用途使用独立派生密钥，所有实例必须一致，变更需协调重启并迁移 `enc:v1` 密文 |
 | `jwt.ttl` / `jwt.refresh_token_ttl` / `jwt.refresh_cookie_*` | Access Token 生命周期、Refresh Token Cookie 生命周期与浏览器策略；`jwt.refresh_ttl` 已废弃 |
 | `mysql` | 数据库开关与连接信息 |
-| `redis` | 缓存、黑名单和分布式锁配置 |
+| `cache.driver` | 业务缓存驱动，默认 `memory`，多实例选择 `redis`，切换后重启进程 |
+| `redis` | 共享 Redis 连接、黑名单和分布式锁配置 |
 | `queue.use_default_redis` | `true` 复用 `redis.*`；`false` 时改用 `queue.redis.*` 独立连接 |
 | `queue` | Asynq 异步任务开关、队列命名空间、并发度、优先级和审计日志重试策略 |
 | `storage` | 运行时文件存储配置保存在独立实体表 `sys_storage_config`，由 `/admin/v1/system/storage/*` 管理；OSS AccessKey Secret 以 `enc:v1` AES-256-GCM 密文保存 |
@@ -382,6 +413,7 @@ app:
 仅检测并提示“需要重启”：
 
 - `app.trusted_proxies`
+- `cache.driver`
 - `app.language`
 - `app.allow_degraded_startup`
 - `jwt.secret_key`

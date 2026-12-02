@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/data"
@@ -20,9 +22,33 @@ import (
 	"go.uber.org/zap"
 )
 
+// redisOpTimeout 限制令牌黑名单等 Redis 操作的等待时间。
 const redisOpTimeout = 3 * time.Second
 
+// blacklistRedisCooldown 从连接失败返回时起算，期间黑名单读取交由会话表兜底。
+const blacklistRedisCooldown = 3 * time.Second
+
+// blacklistRedisState 记录一个连接池当前这一轮黑名单读取的状态。
+type blacklistRedisState struct {
+	client  *redis.Client // 当前连接池，nil 表示尚未初始化。
+	retryAt time.Time     // 允许下一次试探的时间，零值表示可以正常读取。
+	probing bool          // 冷却到期后是否已有请求在执行 EXISTS。
+}
+
+// blacklistRedisReader 让各请求共享故障冷却，替换后的连接池可立即使用。
+type blacklistRedisReader struct {
+	mu    sync.Mutex           // 保护连接池切换和恢复试探，不在网络操作期间持锁。
+	state *blacklistRedisState // 每次切换连接或结束探测时替换，隔离尚未完成的旧请求。
+}
+
+// tokenBlacklistReader 跨同一进程内按请求创建的 LoginService 复用。
+var tokenBlacklistReader blacklistRedisReader
+
+// errRedisUnavailable 表示令牌黑名单操作无法取得 Redis 连接。
 var errRedisUnavailable = errors.New("redis client is not available")
+
+// errBlacklistCoolingDown 表示当前请求直接回源，调用方无需重复记录连接故障。
+var errBlacklistCoolingDown = fmt.Errorf("%w: blacklist lookup cooling down", errRedisUnavailable)
 
 // Logout 退出登录。
 func (s *LoginService) Logout(accessToken string) error {
@@ -102,21 +128,57 @@ func (s *LoginService) parseToken(accessToken string) (*token.AdminCustomClaims,
 
 // IsInBlacklist 判断 Token 是否在黑名单中。
 func (s *LoginService) IsInBlacklist(jwtId string) (bool, error) {
-	redisClient := data.RedisClient()
-	if redisClient == nil {
-		if err := data.GetRedisInitError(); err != nil {
-			return false, fmt.Errorf("%w: %v", errRedisUnavailable, err)
+	return tokenBlacklistReader.lookup(data.RedisInitializedClient, func(client *redis.Client) (bool, error) {
+		if client == nil {
+			client = data.RedisClient()
+			if client == nil {
+				if err := data.GetRedisInitError(); err != nil {
+					return false, fmt.Errorf("%w: %v", errRedisUnavailable, err)
+				}
+				return false, errRedisUnavailable
+			}
 		}
-		return false, errRedisUnavailable
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+		defer cancel()
+		result, err := client.Exists(ctx, s.getBlacklistKey(jwtId)).Result()
+		return result > 0, err
+	})
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
-	defer cancel()
-	result, err := redisClient.Exists(ctx, s.getBlacklistKey(jwtId)).Result()
-	if err != nil {
-		return false, err
+// lookup 读取黑名单；冷却期间返回不可用错误，期满后仅允许一个请求试探连接。
+func (r *blacklistRedisReader) lookup(currentClient func() *redis.Client, exists func(*redis.Client) (bool, error)) (bool, error) {
+	r.mu.Lock()
+	client := currentClient()
+	if r.state == nil || r.state.client != client {
+		r.state = &blacklistRedisState{client: client}
 	}
-	return result > 0, nil
+	state := r.state
+	retrying := !state.retryAt.IsZero()
+	if retrying {
+		if state.probing || time.Now().Before(state.retryAt) {
+			r.mu.Unlock()
+			return false, errBlacklistCoolingDown
+		}
+		state.probing = true
+	}
+	r.mu.Unlock()
+
+	found, err := exists(client)
+	if !retrying && err == nil {
+		return found, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == state {
+		// 旧请求的结果不能覆盖新连接或新一轮探测。单个 key 的命令错误也不能阻断其他令牌。
+		var serverError redis.Error
+		if err != nil && !errors.As(err, &serverError) && !errors.Is(err, context.Canceled) {
+			r.state = &blacklistRedisState{client: client, retryAt: time.Now().Add(blacklistRedisCooldown)}
+		} else if retrying {
+			r.state = &blacklistRedisState{client: client}
+		}
+	}
+	return found, err
 }
 
 func (s *LoginService) writeTokenToBlacklist(jwtID string, remainingTime time.Duration) error {
