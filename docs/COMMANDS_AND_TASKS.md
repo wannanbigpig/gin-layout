@@ -8,7 +8,7 @@
 - 如何创建、发布、消费异步队列任务
 - 如何把任务放入指定队列，以及如何配置多队列
 
-系统配置与系统字典的接入边界见：[docs/SYSTEM_CONFIG_AND_DICT_GUIDELINES.md](/Users/liuml/data/go/src/go-layout/docs/SYSTEM_CONFIG_AND_DICT_GUIDELINES.md)。
+系统配置与系统字典的接入边界见：[docs/SYSTEM_CONFIG_AND_DICT_GUIDELINES.md](SYSTEM_CONFIG_AND_DICT_GUIDELINES.md)。
 
 如果你刚接手项目，建议先看“运行模型”和“命令说明”，再看“定时任务”和“队列”两节。
 
@@ -38,7 +38,7 @@
 
 ## 命令说明
 
-项目根命令入口在 [cmd/root.go](/Users/liuml/data/go/src/go-layout/cmd/root.go)。
+项目根命令入口在 [cmd/root.go](../cmd/root.go)。
 
 ### 0. 迁移命令
 
@@ -49,7 +49,7 @@ go run main.go -c ./config.yaml command migrate check
 go run main.go -c ./config.yaml command migrate up
 ```
 
-详细说明见：[docs/MIGRATE_COMMANDS.md](/Users/liuml/data/go/src/go-layout/docs/MIGRATE_COMMANDS.md)。
+详细说明见：[docs/MIGRATE_COMMANDS.md](MIGRATE_COMMANDS.md)。
 
 ### 1. 查看帮助
 
@@ -84,7 +84,7 @@ go run main.go -c ./config.yaml worker
 
 入口文件：
 
-- [cmd/worker/worker.go](/Users/liuml/data/go/src/go-layout/cmd/worker/worker.go)
+- [cmd/worker/worker.go](../cmd/worker/worker.go)
 
 用途：
 
@@ -106,7 +106,7 @@ go run main.go -c ./config.yaml cron
 
 入口文件：
 
-- [cmd/cron/cron.go](/Users/liuml/data/go/src/go-layout/cmd/cron/cron.go)
+- [cmd/cron/cron.go](../cmd/cron/cron.go)
 
 用途：
 
@@ -133,7 +133,7 @@ go run main.go -c ./config.yaml command migrate up
 
 入口文件：
 
-- [cmd/command/command.go](/Users/liuml/data/go/src/go-layout/cmd/command/command.go)
+- [cmd/command/command.go](../cmd/command/command.go)
 
 支持的子命令：
 
@@ -156,7 +156,7 @@ go run main.go -c ./config.yaml command migrate up
   - 当前准确描述路径、方法、分组和认证策略；请求参数与业务响应结构尚未进入路由元数据，因此暂不建议据此生成完整 TypeScript Client
 - `migrate`
   - 迁移管理子命令，支持 `create/check/up/down/goto/force/version`
-  - 详细说明见 [docs/MIGRATE_COMMANDS.md](/Users/liuml/data/go/src/go-layout/docs/MIGRATE_COMMANDS.md)
+  - 详细说明见 [docs/MIGRATE_COMMANDS.md](MIGRATE_COMMANDS.md)
 - `task scan-async`
   - 扫描代码注册的异步队列任务，并与 `task_definitions` 镜像做对比
 - `task scan-cron`
@@ -224,13 +224,13 @@ go run main.go -c ./config.yaml cron
 
 当前定时任务代码分成 3 个文件：
 
-- [cmd/cron/cron.go](/Users/liuml/data/go/src/go-layout/cmd/cron/cron.go)
+- [cmd/cron/cron.go](../cmd/cron/cron.go)
   - 只负责启动与关闭
-- [cmd/cron/schedule.go](/Users/liuml/data/go/src/go-layout/cmd/cron/schedule.go)
+- [cmd/cron/schedule.go](../cmd/cron/schedule.go)
   - 提供任务声明 DSL
-- [cmd/cron/tasks.go](/Users/liuml/data/go/src/go-layout/cmd/cron/tasks.go)
+- [cmd/cron/tasks.go](../cmd/cron/tasks.go)
   - 从 `task_definitions` 同步运行时调度、维护进程缓存并处理变更通知
-- [internal/cron/registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go)
+- [internal/cron/registry.go](../internal/cron/registry.go)
   - 维护内置任务定义、cron handler 注册表和任务中心镜像同步
 
 ### 当前写法
@@ -261,7 +261,7 @@ func BuiltinTaskDefinitions(cfg *config.Conf) []model.TaskDefinition {
 
 ### 当前内置任务定义
 
-当前内置任务定义集中在 [internal/cron/registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go)：
+当前内置任务定义集中在 [internal/cron/registry.go](../internal/cron/registry.go)：
 
 | Code | Kind | Queue / Cron | 默认状态 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -319,7 +319,7 @@ schedule.Call("heartbeat", heartbeat).
 ### 新增定时任务步骤
 
 1. 在业务层准备好任务函数。
-2. 在 [registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go) 注册 handler。
+2. 在 [registry.go](../internal/cron/registry.go) 注册 handler。
 3. 在 `BuiltinTaskDefinitions` 中新增 `kind=model.TaskKindCron` 的任务定义。
 4. 运行 `go run main.go -c ./config.yaml command task scan-cron` 检查内置定义与 DB 镜像。
 5. 运行 `go run main.go -c ./config.yaml command task sync-definitions` 同步新增定义。
@@ -331,9 +331,9 @@ schedule.Call("heartbeat", heartbeat).
 
 核心代码：
 
-- [internal/queue/queue.go](/Users/liuml/data/go/src/go-layout/internal/queue/queue.go)
-- [internal/queue/asynqx/asynq.go](/Users/liuml/data/go/src/go-layout/internal/queue/asynqx/asynq.go)
-- [internal/jobs/registry.go](/Users/liuml/data/go/src/go-layout/internal/jobs/registry.go)
+- [internal/queue/queue.go](../internal/queue/queue.go)
+- [internal/queue/asynqx/asynq.go](../internal/queue/asynqx/asynq.go)
+- [internal/jobs/register.go](../internal/jobs/register.go)
 
 ### 队列完整链路
 
@@ -533,7 +533,7 @@ queue:
 
 对应文件：
 
-- [internal/jobs/audit_log.go](/Users/liuml/data/go/src/go-layout/internal/jobs/audit_log.go)
+- [internal/jobs/audit_log.go](../internal/jobs/audit_log.go)
 
 发布端：
 
@@ -638,7 +638,7 @@ server, mux, err := asynqx.NewServer(cfg, registry)
 ## 推荐实践
 
 - 定时任务 handler 和内置定义统一维护在 `internal/cron/registry.go`
-- [tasks.go](/Users/liuml/data/go/src/go-layout/cmd/cron/tasks.go) 只维护 cron 进程运行时调度同步
+- [tasks.go](../cmd/cron/tasks.go) 只维护 cron 进程运行时调度同步
 - 异步任务统一写在 `internal/jobs`
 - 一个任务类型只对应一个清晰的 payload
 - payload 尽量保持小而稳定

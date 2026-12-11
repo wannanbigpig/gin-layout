@@ -8,7 +8,7 @@ This document covers:
 - How to create, publish, and consume async queue jobs
 - How to send jobs to a specific queue and configure multiple queues
 
-For system config and dictionary boundaries, see [docs/SYSTEM_CONFIG_AND_DICT_GUIDELINES.en.md](/Users/liuml/data/go/src/go-layout/docs/SYSTEM_CONFIG_AND_DICT_GUIDELINES.en.md).
+For system config and dictionary boundaries, see [docs/SYSTEM_CONFIG_AND_DICT_GUIDELINES.en.md](SYSTEM_CONFIG_AND_DICT_GUIDELINES.en.md).
 
 If you are new to the project, start with "Runtime Model" and "Commands", then move to "Scheduled Jobs" and "Queue Usage".
 
@@ -38,7 +38,7 @@ In short:
 
 ## Commands
 
-The root command entry is in [cmd/root.go](/Users/liuml/data/go/src/go-layout/cmd/root.go).
+The root command entry is in [cmd/root.go](../cmd/root.go).
 
 ### 0. Migration Commands
 
@@ -49,7 +49,7 @@ go run main.go -c ./config.yaml command migrate check
 go run main.go -c ./config.yaml command migrate up
 ```
 
-See [docs/MIGRATE_COMMANDS.en.md](/Users/liuml/data/go/src/go-layout/docs/MIGRATE_COMMANDS.en.md) for full details.
+See [docs/MIGRATE_COMMANDS.en.md](MIGRATE_COMMANDS.en.md) for full details.
 
 ### 1. Show Help
 
@@ -84,7 +84,7 @@ go run main.go -c ./config.yaml worker
 
 Entry file:
 
-- [cmd/worker/worker.go](/Users/liuml/data/go/src/go-layout/cmd/worker/worker.go)
+- [cmd/worker/worker.go](../cmd/worker/worker.go)
 
 Used for:
 
@@ -106,7 +106,7 @@ go run main.go -c ./config.yaml cron
 
 Entry file:
 
-- [cmd/cron/cron.go](/Users/liuml/data/go/src/go-layout/cmd/cron/cron.go)
+- [cmd/cron/cron.go](../cmd/cron/cron.go)
 
 Used for:
 
@@ -133,7 +133,7 @@ go run main.go -c ./config.yaml command migrate up
 
 Entry file:
 
-- [cmd/command/command.go](/Users/liuml/data/go/src/go-layout/cmd/command/command.go)
+- [cmd/command/command.go](../cmd/command/command.go)
 
 Supported subcommands:
 
@@ -156,7 +156,7 @@ Supported subcommands:
   - paths, methods, groups, and authentication policies are authoritative; request and business response schemas are not route metadata yet, so generating a complete TypeScript client is not recommended
 - `migrate`
   - migration management subcommands: `create/check/up/down/goto/force/version`
-  - full guide: [docs/MIGRATE_COMMANDS.en.md](/Users/liuml/data/go/src/go-layout/docs/MIGRATE_COMMANDS.en.md)
+  - full guide: [docs/MIGRATE_COMMANDS.en.md](MIGRATE_COMMANDS.en.md)
 - `task scan-async`
   - scans async queue tasks registered in code and compares them with the `task_definitions` mirror
 - `task scan-cron`
@@ -224,13 +224,13 @@ When multiple `cron` processes are deployed, high-risk tasks use a Redis distrib
 
 The current scheduling code is split into 3 files:
 
-- [cmd/cron/cron.go](/Users/liuml/data/go/src/go-layout/cmd/cron/cron.go)
+- [cmd/cron/cron.go](../cmd/cron/cron.go)
   - startup and shutdown only
-- [cmd/cron/schedule.go](/Users/liuml/data/go/src/go-layout/cmd/cron/schedule.go)
+- [cmd/cron/schedule.go](../cmd/cron/schedule.go)
   - scheduling DSL
-- [cmd/cron/tasks.go](/Users/liuml/data/go/src/go-layout/cmd/cron/tasks.go)
+- [cmd/cron/tasks.go](../cmd/cron/tasks.go)
   - syncs runtime scheduling from `task_definitions`, maintains the process cache, and handles change notifications
-- [internal/cron/registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go)
+- [internal/cron/registry.go](../internal/cron/registry.go)
   - owns built-in task definitions, cron handler registration, and task-center mirror sync
 
 ### Current Style
@@ -261,7 +261,7 @@ Why this is simpler:
 
 ### Current Built-In Task Definitions
 
-Built-in task definitions are centralized in [internal/cron/registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go):
+Built-in task definitions are centralized in [internal/cron/registry.go](../internal/cron/registry.go):
 
 | Code | Kind | Queue / Cron | Default status | Purpose |
 | --- | --- | --- | --- | --- |
@@ -319,7 +319,7 @@ schedule.Call("heartbeat", heartbeat).
 ### Steps To Add A Scheduled Job
 
 1. Prepare the task function in the business layer.
-2. Register its handler in [registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go).
+2. Register its handler in [registry.go](../internal/cron/registry.go).
 3. Add a `kind=model.TaskKindCron` task definition to `BuiltinTaskDefinitions`.
 4. Run `go run main.go -c ./config.yaml command task scan-cron` to compare built-in definitions with the DB mirror.
 5. Run `go run main.go -c ./config.yaml command task sync-definitions` to sync the new definition.
@@ -331,9 +331,9 @@ The queue system is built on top of `Asynq`, but business code does not talk to 
 
 Core files:
 
-- [internal/queue/queue.go](/Users/liuml/data/go/src/go-layout/internal/queue/queue.go)
-- [internal/queue/asynqx/asynq.go](/Users/liuml/data/go/src/go-layout/internal/queue/asynqx/asynq.go)
-- [internal/jobs/registry.go](/Users/liuml/data/go/src/go-layout/internal/jobs/registry.go)
+- [internal/queue/queue.go](../internal/queue/queue.go)
+- [internal/queue/asynqx/asynq.go](../internal/queue/asynqx/asynq.go)
+- [internal/jobs/register.go](../internal/jobs/register.go)
 
 ### Queue Flow
 
@@ -533,7 +533,7 @@ The currently integrated job is the audit log job:
 
 File:
 
-- [internal/jobs/audit_log.go](/Users/liuml/data/go/src/go-layout/internal/jobs/audit_log.go)
+- [internal/jobs/audit_log.go](../internal/jobs/audit_log.go)
 
 Producer:
 
@@ -636,7 +636,7 @@ By default, prefer:
 ## Recommended Practices
 
 - keep scheduled handlers and built-in definitions under `internal/cron/registry.go`
-- [tasks.go](/Users/liuml/data/go/src/go-layout/cmd/cron/tasks.go) only owns cron runtime scheduling sync
+- [tasks.go](../cmd/cron/tasks.go) only owns cron runtime scheduling sync
 - keep async jobs under `internal/jobs`
 - keep one clear payload per task type
 - keep payloads small and stable

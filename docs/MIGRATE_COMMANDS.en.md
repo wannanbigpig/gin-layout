@@ -7,7 +7,7 @@ This document explains the built-in `command migrate` command group, including:
 - concrete usage for `create/check/up/down/goto/force/version`
 - practical execution notes
 
-The command is registered in [cmd/command/command.go](/Users/liuml/data/go/src/go-layout/cmd/command/command.go), and implemented in [internal/console/migrate/migrate.go](/Users/liuml/data/go/src/go-layout/internal/console/migrate/migrate.go).
+The command is registered in [cmd/command/command.go](../cmd/command/command.go), and implemented in [internal/console/migrate/migrate.go](../internal/console/migrate/migrate.go).
 
 ## Why Use The Project Command
 
@@ -282,6 +282,6 @@ go run main.go -c ./config.yaml command migrate force <version>
 
 ## References
 
-- [README.en.md](/Users/liuml/data/go/src/go-layout/README.en.md)
-- [docs/COMMANDS_AND_TASKS.en.md](/Users/liuml/data/go/src/go-layout/docs/COMMANDS_AND_TASKS.en.md)
+- [README.en.md](../README.en.md)
+- [docs/COMMANDS_AND_TASKS.en.md](COMMANDS_AND_TASKS.en.md)
 - [golang-migrate CLI README](https://github.com/golang-migrate/migrate/blob/master/cmd/migrate/README.md)
