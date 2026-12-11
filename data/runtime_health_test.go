@@ -1,16 +1,41 @@
 package data
 
 import (
+	"context"
 	"errors"
+	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	c "github.com/wannanbigpig/gin-layout/config"
+	"github.com/wannanbigpig/gin-layout/config/autoload"
 )
+
+func TestOpenRedisHonorsCommandContextDeadline(t *testing.T) {
+	server := miniredis.RunT(t)
+	host, port, err := net.SplitHostPort(server.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &c.Conf{Redis: autoload.Redis}
+	cfg.Redis.Enable, cfg.Redis.Host, cfg.Redis.Port = true, host, port
+	client, err := openRedis(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := client.BLPop(ctx, time.Second, "empty-list").Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context deadline, got %v", err)
+	}
+}
 
 func TestMysqlRuntimeStatusCachesProbeResult(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
@@ -21,10 +46,8 @@ func TestMysqlRuntimeStatusCachesProbeResult(t *testing.T) {
 	restore := backupMysqlState()
 	defer restore()
 
-	mysqlDB = db
-	mysqlValue.Store(mysqlSlot{db: db})
-	mysqlInitError = nil
-	mysqlHealth = newRuntimeHealthCache(time.Hour)
+	mysqlConnection.value.Store(&connectionSnapshot[gorm.DB]{conn: db})
+	mysqlConnection.health = newRuntimeHealthCache(time.Hour)
 
 	probeCount := 0
 	originalProbe := mysqlRuntimeProbe
@@ -59,10 +82,8 @@ func TestMysqlRuntimeStatusReturnsProbeFailure(t *testing.T) {
 	restore := backupMysqlState()
 	defer restore()
 
-	mysqlDB = db
-	mysqlValue.Store(mysqlSlot{db: db})
-	mysqlInitError = nil
-	mysqlHealth = newRuntimeHealthCache(time.Hour)
+	mysqlConnection.value.Store(&connectionSnapshot[gorm.DB]{conn: db})
+	mysqlConnection.health = newRuntimeHealthCache(time.Hour)
 
 	wantErr := errors.New("mysql down")
 	originalProbe := mysqlRuntimeProbe
@@ -90,10 +111,8 @@ func TestRedisRuntimeStatusCachesProbeResult(t *testing.T) {
 	restore := backupRedisState()
 	defer restore()
 
-	redisDb = client
-	redisValue.Store(redisSlot{client: client})
-	redisInitError = nil
-	redisHealth = newRuntimeHealthCache(time.Hour)
+	redisConnection.value.Store(&connectionSnapshot[redis.Client]{conn: client})
+	redisConnection.health = newRuntimeHealthCache(time.Hour)
 
 	probeCount := 0
 	originalProbe := redisRuntimeProbe
@@ -126,10 +145,8 @@ func TestRedisRuntimeStatusReturnsProbeFailure(t *testing.T) {
 	restore := backupRedisState()
 	defer restore()
 
-	redisDb = client
-	redisValue.Store(redisSlot{client: client})
-	redisInitError = nil
-	redisHealth = newRuntimeHealthCache(time.Hour)
+	redisConnection.value.Store(&connectionSnapshot[redis.Client]{conn: client})
+	redisConnection.health = newRuntimeHealthCache(time.Hour)
 
 	wantErr := errors.New("redis down")
 	originalProbe := redisRuntimeProbe
@@ -159,10 +176,8 @@ func TestMysqlDBRetriesAfterInitFailure(t *testing.T) {
 	restore := backupMysqlState()
 	defer restore()
 
-	mysqlDB = nil
-	mysqlValue.Store(mysqlSlot{})
-	mysqlInitError = nil
-	mysqlHealth = newRuntimeHealthCache(time.Hour)
+	mysqlConnection.value.Store(nil)
+	mysqlConnection.health = newRuntimeHealthCache(time.Hour)
 
 	wantErr := errors.New("mysql init failed")
 	attempts := 0
@@ -174,22 +189,25 @@ func TestMysqlDBRetriesAfterInitFailure(t *testing.T) {
 		return db, nil
 	}
 
-	if got := MysqlDB(); got != nil {
-		t.Fatalf("expected first init to fail, got db %#v", got)
-	}
-	if !errors.Is(MysqlInitError(), wantErr) {
-		t.Fatalf("expected stored init error %v, got %v", wantErr, MysqlInitError())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := MysqlDB(); got != nil {
+			t.Fatalf("expected first init to fail, got db %#v", got)
+		}
+		if !errors.Is(MysqlInitError(), wantErr) {
+			t.Fatalf("expected stored init error %v, got %v", wantErr, MysqlInitError())
+		}
 
-	if got := MysqlDB(); got != db {
-		t.Fatalf("expected retry to store db, got %#v", got)
-	}
-	if MysqlInitError() != nil {
-		t.Fatalf("expected init error to be cleared, got %v", MysqlInitError())
-	}
-	if attempts != 2 {
-		t.Fatalf("expected 2 init attempts, got %d", attempts)
-	}
+		time.Sleep(connectionRetryInterval)
+		if got := MysqlDB(); got != db {
+			t.Fatalf("expected retry to store db, got %#v", got)
+		}
+		if MysqlInitError() != nil {
+			t.Fatalf("expected init error to be cleared, got %v", MysqlInitError())
+		}
+		if attempts != 2 {
+			t.Fatalf("expected 2 init attempts, got %d", attempts)
+		}
+	})
 }
 
 func TestRedisClientRetriesAfterInitFailure(t *testing.T) {
@@ -199,10 +217,8 @@ func TestRedisClientRetriesAfterInitFailure(t *testing.T) {
 	restore := backupRedisState()
 	defer restore()
 
-	redisDb = nil
-	redisValue.Store(redisSlot{})
-	redisInitError = nil
-	redisHealth = newRuntimeHealthCache(time.Hour)
+	redisConnection.value.Store(nil)
+	redisConnection.health = newRuntimeHealthCache(time.Hour)
 
 	wantErr := errors.New("redis init failed")
 	attempts := 0
@@ -214,56 +230,45 @@ func TestRedisClientRetriesAfterInitFailure(t *testing.T) {
 		return client, nil
 	}
 
-	if got := RedisClient(); got != nil {
-		t.Fatalf("expected first init to fail, got client %#v", got)
-	}
-	if !errors.Is(GetRedisInitError(), wantErr) {
-		t.Fatalf("expected stored init error %v, got %v", wantErr, GetRedisInitError())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := RedisClient(); got != nil {
+			t.Fatalf("expected first init to fail, got client %#v", got)
+		}
+		if !errors.Is(GetRedisInitError(), wantErr) {
+			t.Fatalf("expected stored init error %v, got %v", wantErr, GetRedisInitError())
+		}
 
-	if got := RedisClient(); got != client {
-		t.Fatalf("expected retry to store redis client, got %#v", got)
-	}
-	if GetRedisInitError() != nil {
-		t.Fatalf("expected init error to be cleared, got %v", GetRedisInitError())
-	}
-	if attempts != 2 {
-		t.Fatalf("expected 2 init attempts, got %d", attempts)
-	}
+		time.Sleep(connectionRetryInterval)
+		if got := RedisClient(); got != client {
+			t.Fatalf("expected retry to store redis client, got %#v", got)
+		}
+		if GetRedisInitError() != nil {
+			t.Fatalf("expected init error to be cleared, got %v", GetRedisInitError())
+		}
+		if attempts != 2 {
+			t.Fatalf("expected 2 init attempts, got %d", attempts)
+		}
+	})
 }
 
 func backupMysqlState() func() {
-	previousDB := mysqlDB
-	previousInitErr := mysqlInitError
-	previousHealth := mysqlHealth
-	previousOpen := openMysqlFunc
-	var previousSlot mysqlSlot
-	if slot, ok := mysqlValue.Load().(mysqlSlot); ok {
-		previousSlot = slot
-	}
+	previous := mysqlConnection.value.Load()
+	health := mysqlConnection.health
+	open := openMysqlFunc
 	return func() {
-		mysqlDB = previousDB
-		mysqlInitError = previousInitErr
-		mysqlHealth = previousHealth
-		openMysqlFunc = previousOpen
-		mysqlValue.Store(previousSlot)
+		mysqlConnection.value.Store(previous)
+		mysqlConnection.health = health
+		openMysqlFunc = open
 	}
 }
 
 func backupRedisState() func() {
-	previousClient := redisDb
-	previousInitErr := redisInitError
-	previousHealth := redisHealth
-	previousOpen := openRedisFunc
-	var previousSlot redisSlot
-	if slot, ok := redisValue.Load().(redisSlot); ok {
-		previousSlot = slot
-	}
+	previous := redisConnection.value.Load()
+	health := redisConnection.health
+	open := openRedisFunc
 	return func() {
-		redisDb = previousClient
-		redisInitError = previousInitErr
-		redisHealth = previousHealth
-		openRedisFunc = previousOpen
-		redisValue.Store(previousSlot)
+		redisConnection.value.Store(previous)
+		redisConnection.health = health
+		openRedisFunc = open
 	}
 }

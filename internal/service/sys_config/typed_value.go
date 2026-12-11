@@ -12,15 +12,24 @@ import (
 )
 
 const (
-	TaskCronDemoEnabledConfigKey  = "task.cron_demo_enabled"
-	TodoReminderEnabledConfigKey  = "todo.reminder_enabled"
-	TodoReminderSMSEnabledKey     = "todo.reminder_sms_enabled"
-	TodoReminderLeadMinutesKey    = "todo.reminder_lead_minutes"
+	// TaskCronDemoEnabledConfigKey 控制定时任务示例是否启用。
+	TaskCronDemoEnabledConfigKey = "task.cron_demo_enabled"
+	// TodoReminderEnabledConfigKey 控制待办提醒任务是否启用。
+	TodoReminderEnabledConfigKey = "todo.reminder_enabled"
+	// TodoReminderSMSEnabledKey 控制待办短信提醒渠道是否启用。
+	TodoReminderSMSEnabledKey = "todo.reminder_sms_enabled"
+	// TodoReminderLeadMinutesKey 指定待办到期前多少分钟可以提醒。
+	TodoReminderLeadMinutesKey = "todo.reminder_lead_minutes"
+	// TodoReminderCatchupMinutesKey 指定补发提醒时向前回溯的分钟数。
 	TodoReminderCatchupMinutesKey = "todo.reminder_catchup_minutes"
-	TodoReminderMaxMinutes        = 30 * 24 * 60
+	// TodoReminderMaxMinutes 是提醒提前量和补发窗口允许的最大分钟数。
+	TodoReminderMaxMinutes = 30 * 24 * 60
 
+	// AuthLoginLockEnabledConfigKey 控制是否启用连续登录失败锁定。
 	AuthLoginLockEnabledConfigKey = "auth.login_lock_enabled"
+	// AuthLoginMaxFailuresConfigKey 指定进入账号锁定所需的失败次数。
 	AuthLoginMaxFailuresConfigKey = "auth.login_max_failures"
+	// AuthLoginLockMinutesConfigKey 指定账号登录锁定的持续分钟数。
 	AuthLoginLockMinutesConfigKey = "auth.login_lock_minutes"
 )
 
@@ -56,6 +65,7 @@ func IntValueStrict(key string, fallback int) (int, error) {
 	return intValueStrict(key, fallback, NewSysConfigService().Value)
 }
 
+// intValueStrict 从配置中严格读取整数值，并向调用方返回加载或解析错误。
 func intValueStrict(key string, fallback int, load func(string) (ConfigCacheItem, error)) (int, error) {
 	item, err := load(key)
 	if err != nil {

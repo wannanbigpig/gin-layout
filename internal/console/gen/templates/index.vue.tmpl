@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, onMounted{{if .HasJSON}}, shallowRef{{end}} } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
@@ -98,10 +98,10 @@ import {
   update{{.ModelName}},
   delete{{.ModelName}}
 } from '@/api/{{.ModuleSnake}}'
-import type { {{.ModelName}}, {{.ModelName}}ListParams, {{.ModelName}}CreateParams } from '@/types/{{.ModuleSnake}}'
+import type { {{.ModelName}}, {{.ModelName}}ListParams, {{.ModelName}}CreateParams{{if .HasJSON}}, JSONValue{{end}} } from '@/types/{{.ModuleSnake}}'
 
 const loading = ref(false)
-const tableData = ref<{{.ModelName}}[]>([])
+const tableData = {{if .HasJSON}}shallowRef{{else}}ref{{end}}<{{.ModelName}}[]>([])
 const total = ref(0)
 const queryParams = reactive<{{.ModelName}}ListParams>({
   page: 1,
@@ -112,10 +112,21 @@ const dialogVisible = ref(false)
 const dialogTitle = ref('')
 const formRef = ref<FormInstance>()
 const editingID = ref<number | null>(null)
-const createEmptyForm = (): {{.ModelName}}CreateParams => ({
+{{- if .HasJSON}}
+const jsonFields = {
+{{- range .FormFields}}
+{{- if .IsJSON}}
+  {{.JsonTag}}: { label: '{{.Comment}}', required: {{.Required}} },
+{{- end}}
+{{- end}}
+}
+type JSONField = keyof typeof jsonFields
+type EditorForm = Omit<{{.ModelName}}CreateParams, JSONField> & Record<JSONField, string>
+{{- end}}
+const createEmptyForm = (): {{if .HasJSON}}EditorForm{{else}}{{.ModelName}}CreateParams{{end}} => ({
 {{- range .FormFields}}
 {{- if .IsForm}}
-{{- if eq (tsType .GoType) "string"}}
+{{- if or .IsJSON (eq (tsType .GoType) "string")}}
   {{.JsonTag}}: '',
 {{- else if eq (tsType .GoType) "number"}}
   {{.JsonTag}}: 0,
@@ -129,8 +140,15 @@ const formData = reactive(createEmptyForm())
 
 const rules: FormRules = {
 {{- range .FormFields}}
-{{- if and .IsForm (eq .BindingTag "required")}}
-  {{.JsonTag}}: [{ required: true, message: '请输入{{.Comment}}', trigger: 'blur' }],
+{{- if or .Required (and (eq .GoType "string") (gt .MaxLength 0))}}
+  {{.JsonTag}}: [
+{{- if .Required}}
+    { required: true, message: '请输入{{.Comment}}', trigger: 'blur' },
+{{- end}}
+{{- if and (eq .GoType "string") (gt .MaxLength 0)}}
+    { max: {{.MaxLength}}, message: '{{.Comment}}不能超过{{.MaxLength}}个字符', trigger: 'blur' },
+{{- end}}
+  ],
 {{- end}}
 {{- end}}
 }
@@ -173,26 +191,64 @@ const handleEdit = (row: {{.ModelName}}) => {
 	dialogTitle.value = '编辑{{.MenuTitle}}'
   const defaults = createEmptyForm()
   for (const key of Object.keys(defaults) as (keyof {{.ModelName}}CreateParams)[]) {
-    Object.assign(formData, { [key]: row[key as keyof {{.ModelName}}] ?? defaults[key] })
+    const value = row[key as keyof {{.ModelName}}]
+{{- if .HasJSON}}
+    if (value != null && Object.prototype.hasOwnProperty.call(jsonFields, key)) {
+      Object.assign(formData, { [key]: JSON.stringify(value, null, 2) })
+      continue
+    }
+{{- end}}
+    Object.assign(formData, { [key]: value ?? defaults[key] })
   }
   formRef.value?.clearValidate()
   dialogVisible.value = true
 }
 
 const handleDelete = async (row: {{.ModelName}}) => {
-  await ElMessageBox.confirm('确认删除该记录？', '提示', { type: 'warning' })
+  await ElMessageBox.confirm('{{if .PhysicalDelete}}确认永久删除该记录？删除后不可恢复。{{else}}确认删除该记录？{{end}}', '提示', { type: 'warning' })
   await delete{{.ModelName}}(row.id)
   ElMessage.success('删除成功')
   fetchData()
 }
 
+{{- if .HasJSON}}
+const buildPayload = (): {{.ModelName}}CreateParams | undefined => {
+  const payload: Partial<{{.ModelName}}CreateParams> = { ...formData }
+  for (const key of Object.keys(jsonFields) as JSONField[]) {
+    const { label, required } = jsonFields[key]
+    const text = formData[key].trim()
+    if (!text) {
+      if (required) {
+        ElMessage.error(`${label}请输入 JSON`)
+        return
+      }
+      delete payload[key]
+      continue
+    }
+    try {
+      payload[key] = JSON.parse(text) as JSONValue
+    } catch {
+      ElMessage.error(`${label}不是有效的 JSON`)
+      return
+    }
+  }
+  return payload as {{.ModelName}}CreateParams
+}
+{{- end}}
+
 const handleSubmit = async () => {
   await formRef.value?.validate()
+{{- if .HasJSON}}
+  const payload = buildPayload()
+  if (!payload) return
+{{- else}}
+  const payload = formData
+{{- end}}
   if (editingID.value !== null) {
-    await update{{.ModelName}}({ ...formData, id: editingID.value })
+    await update{{.ModelName}}({ ...payload, id: editingID.value })
     ElMessage.success('更新成功')
   } else {
-    await create{{.ModelName}}(formData)
+    await create{{.ModelName}}(payload)
     ElMessage.success('新增成功')
   }
   dialogVisible.value = false

@@ -2,19 +2,16 @@ package model
 
 {{- if or .HasStatus .HasJSON .HasDateTime}}
 import (
-	{{- if .HasJSON}}
-	"gorm.io/datatypes"
-	{{- end}}
 	{{- if .HasStatus}}
 	"github.com/wannanbigpig/gin-layout/internal/model/modelDict"
 	{{- end}}
-	{{- if .HasDateTime}}
+	{{- if or .HasJSON .HasDateTime}}
 	"{{.GoModule}}/internal/pkg/utils"
 	{{- end}}
 )
 {{end}}
 
-{{if .HasStatus}}// {{.ModelName}}StatusDict 状态字典
+{{if .HasStatus}}// {{.ModelName}}StatusDict 是本模块的默认状态字典，1=启用，0=禁用。
 var {{.ModelName}}StatusDict modelDict.Dict = map[uint8]string{
 	1: "启用",
 	0: "禁用",
@@ -22,7 +19,7 @@ var {{.ModelName}}StatusDict modelDict.Dict = map[uint8]string{
 {{end}}
 // {{.ModelName}} {{.TableName}} 表
 type {{.ModelName}} struct {
-	ContainsDeleteBaseModel
+	{{if .PhysicalDelete}}BaseModel{{else}}ContainsDeleteBaseModel{{end}}
 {{- range .Fields}}
 {{- if ne .ColumnName "id"}}
 {{- if ne .ColumnName "created_at"}}

@@ -16,22 +16,25 @@ import (
 )
 
 const (
-	ProfileOTPPhone    = "phone"
-	ProfileOTPPassword = "password"
-	profileOTPPrefix   = "auth:sms:profile:challenge:"
+	// ProfileOTPPhone 将个人短信挑战绑定到修改登录手机号的操作。
+	ProfileOTPPhone uint8 = 1
+	// ProfileOTPPassword 将个人短信挑战绑定到修改密码的操作。
+	ProfileOTPPassword uint8 = 2
+	// profileOTPPrefix 将资料变更挑战与登录验证码分开存储。
+	profileOTPPrefix = "auth:sms:profile:challenge:"
 )
 
-// ProfileOTPService keeps account-change codes separate from login codes.
+// ProfileOTPService 管理账号换绑、改密用的短信验证码，与登录验证码隔离。
 type ProfileOTPService struct {
-	redis         *redis.Client
-	senderFactory func(sms.Config) (smsLoginSender, error)
-	codeGenerator func() (string, error)
+	redis         *redis.Client                            // 提供保存账户变更验证码与配额的 Redis 连接
+	senderFactory func(sms.Config) (smsLoginSender, error) // 按短信配置创建发送器
+	codeGenerator func() (string, error)                   // 生成一次性验证码
 }
 
+// NewProfileOTPService 创建个人资料安全操作的短信验证码服务。
 func NewProfileOTPService() *ProfileOTPService { return &ProfileOTPService{} }
 
-// ProfileSMSSettings is the security policy source. A config read or validation
-// failure must never turn off verification for an account change.
+// ProfileSMSSettings 加载并校验账号变更使用的短信策略，读取或校验失败时返回错误。
 func ProfileSMSSettings() (sms.Config, error) {
 	settings, err := service.NewSMSConfigService().GetStrict(false)
 	if err != nil {
@@ -45,6 +48,7 @@ func ProfileSMSSettings() (sms.Config, error) {
 	return settings, nil
 }
 
+// client 获取用于个人验证码的 Redis 客户端，优先使用注入的连接。
 func (s *ProfileOTPService) client() *redis.Client {
 	if s.redis != nil {
 		return s.redis
@@ -52,7 +56,8 @@ func (s *ProfileOTPService) client() *redis.Client {
 	return data.RedisInitializedClient()
 }
 
-func (s *ProfileOTPService) Send(ctx context.Context, uid uint, purpose, countryCode, phone, clientIP string, settings sms.Config) (*SMSCodeResult, error) {
+// Send 给已登录用户发送与用途和手机号绑定的个人安全验证码。
+func (s *ProfileOTPService) Send(ctx context.Context, uid uint, purpose uint8, countryCode, phone, clientIP string, settings sms.Config) (*SMSCodeResult, error) {
 	if uid == 0 || (purpose != ProfileOTPPhone && purpose != ProfileOTPPassword) || !settings.Enabled {
 		return nil, e.NewBusinessError(e.InvalidParameter)
 	}
@@ -109,7 +114,8 @@ func (s *ProfileOTPService) Send(ctx context.Context, uid uint, purpose, country
 	return &SMSCodeResult{ChallengeID: challengeID, RetryAfter: settings.OTP.ResendIntervalSeconds, ExpiresIn: settings.OTP.TTLSeconds}, nil
 }
 
-func (s *ProfileOTPService) Consume(ctx context.Context, uid uint, purpose, countryCode, phone, challengeID, code string, settings sms.Config) error {
+// Consume 核验并消费与用户、用途和手机号匹配的个人安全验证码。
+func (s *ProfileOTPService) Consume(ctx context.Context, uid uint, purpose uint8, countryCode, phone, challengeID, code string, settings sms.Config) error {
 	if uid == 0 || (purpose != ProfileOTPPhone && purpose != ProfileOTPPassword) || !settings.Enabled ||
 		strings.TrimSpace(challengeID) == "" || strings.TrimSpace(code) == "" {
 		return e.NewBusinessError(e.InvalidParameter, "请先获取并填写短信验证码")
@@ -125,6 +131,7 @@ func (s *ProfileOTPService) Consume(ctx context.Context, uid uint, purpose, coun
 	if err != nil {
 		return err
 	}
+	// 校验绑定身份并消费挑战在 Redis 内一次完成，1=核验通过，0=不匹配、过期或达到尝试上限。
 	const script = `
 local key=KEYS[1]
 if redis.call('EXISTS',key)==0 then return 0 end

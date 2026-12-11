@@ -1,15 +1,45 @@
 package asynqx
 
 import (
+	"errors"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 )
+
+func TestAsynqClientsCloseOwnedRedisPools(t *testing.T) {
+	cfg := &config.Conf{Queue: autoload.QueueConfig{
+		Enable: true,
+		Redis:  autoload.QueueRedisConfig{Host: "127.0.0.1", Port: "6379"},
+	}}
+	p, err := NewPublisher(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.(io.Closer).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.(*publisher).broker.Ping(t.Context()).Err(); !errors.Is(err, redis.ErrClosed) {
+		t.Fatalf("expected the Redis pool shared with Asynq to be closed, got %v", err)
+	}
+	i, err := NewInspector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := i.(io.Closer).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := i.GetAllQueueStats(t.Context()); !errors.Is(err, redis.ErrClosed) {
+		t.Fatalf("expected the inspector pool to be closed, got %v", err)
+	}
+}
 
 func TestPrefixedQueueName(t *testing.T) {
 	if got := prefixedQueueName("go_layout", "audit"); got != "go_layout:audit" {
@@ -74,6 +104,7 @@ func TestNewRedisConnOptUsesDefaultRedis(t *testing.T) {
 	if opt.Password != "default-pass" || opt.DB != 3 {
 		t.Fatalf("unexpected redis option: %+v", opt)
 	}
+	assertQueueRedisTimeouts(t, opt)
 }
 
 func TestNewRedisConnOptUsesQueueRedis(t *testing.T) {
@@ -102,6 +133,17 @@ func TestNewRedisConnOptUsesQueueRedis(t *testing.T) {
 	}
 	if opt.Password != "queue-pass" || opt.DB != 6 {
 		t.Fatalf("unexpected redis option: %+v", opt)
+	}
+	assertQueueRedisTimeouts(t, opt)
+}
+
+func assertQueueRedisTimeouts(t *testing.T, opt asynq.RedisClientOpt) {
+	t.Helper()
+	client := opt.MakeRedisClient().(*redis.Client)
+	defer client.Close()
+	options := client.Options()
+	if options.ReadTimeout != 3*time.Second || options.WriteTimeout != 3*time.Second {
+		t.Fatalf("unexpected queue Redis timeouts: read=%s write=%s", options.ReadTimeout, options.WriteTimeout)
 	}
 }
 

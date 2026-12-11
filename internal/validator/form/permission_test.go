@@ -61,6 +61,18 @@ func TestListPermissionAllowsThreeStateIsAuth(t *testing.T) {
 	}
 }
 
+func TestListPermissionFiltersByAnyMethod(t *testing.T) {
+	if err := validatorx.InitValidatorTrans("zh"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/?method=ANY", nil)
+	payload := NewListApiQuery()
+	if err := ctx.ShouldBindQuery(payload); err != nil || payload.Method != "ANY" {
+		t.Fatalf("expected ANY permission filter, got %q, %v", payload.Method, err)
+	}
+}
+
 func TestUpdatePermissionRejectsUnknownIsAuth(t *testing.T) {
 	if err := validatorx.InitValidatorTrans("zh"); err != nil {
 		t.Fatalf("init validator: %v", err)

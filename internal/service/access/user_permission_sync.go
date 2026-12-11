@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"gorm.io/gorm"
 
 	casbinx "github.com/wannanbigpig/gin-layout/internal/access/casbin"
@@ -40,9 +41,17 @@ func (s *UserPermissionSyncService) ReloadPolicyCache() error {
 	return s.reloadPolicyFn()
 }
 
+// assignmentReconciler 在同步受影响账号时释放已失去办理资格的工单。
+var assignmentReconciler func(context.Context, *gorm.DB, []uint) error
+
+// RegisterAssignmentReconciler 由工单模块在包初始化时注册，保持权限服务独立于业务包。
+func RegisterAssignmentReconciler(reconcile func(context.Context, *gorm.DB, []uint) error) {
+	assignmentReconciler = reconcile
+}
+
 // SyncUser 重建单个用户的最终接口权限并同步到 Casbin。
 func (s *UserPermissionSyncService) SyncUser(userID uint, tx ...*gorm.DB) error {
-	return s.withSyncTransaction(tx, func(execTx *gorm.DB) error { return s.syncUserWithTx(userID, execTx) })
+	return s.withSyncTransaction([]uint{userID}, tx, func(execTx *gorm.DB) error { return s.syncUserWithTx(userID, execTx) })
 }
 
 // SyncUsers 重建多个用户的最终接口权限并同步到 Casbin。
@@ -50,7 +59,7 @@ func (s *UserPermissionSyncService) SyncUsers(userIDs []uint, tx ...*gorm.DB) er
 	if len(UniqueUintSlice(userIDs)) == 0 {
 		return nil
 	}
-	return s.withSyncTransaction(tx, func(execTx *gorm.DB) error {
+	return s.withSyncTransaction(userIDs, tx, func(execTx *gorm.DB) error {
 		enforcer, err := getPolicyEnforcer()
 		if err != nil {
 			return err
@@ -61,7 +70,7 @@ func (s *UserPermissionSyncService) SyncUsers(userIDs []uint, tx ...*gorm.DB) er
 
 // SyncAllUsers 重建全部用户的最终接口权限并同步到 Casbin。
 func (s *UserPermissionSyncService) SyncAllUsers(tx ...*gorm.DB) error {
-	return s.withSyncTransaction(tx, func(execTx *gorm.DB) error {
+	return s.withSyncTransaction(nil, tx, func(execTx *gorm.DB) error {
 		userModel := model.NewAdminUsers()
 		userModel.SetDB(execTx)
 		userIDs, err := userModel.AllIds()
@@ -78,7 +87,7 @@ func (s *UserPermissionSyncService) SyncAllUsers(tx ...*gorm.DB) error {
 
 // ClearUser 清理单个用户在 Casbin 中的最终接口权限。
 func (s *UserPermissionSyncService) ClearUser(userID uint, tx ...*gorm.DB) error {
-	return s.withSyncTransaction(tx, func(execTx *gorm.DB) error {
+	return s.withSyncTransaction([]uint{userID}, tx, func(execTx *gorm.DB) error {
 		enforcer, err := getPolicyEnforcer()
 		if err != nil {
 			return err
@@ -90,7 +99,7 @@ func (s *UserPermissionSyncService) ClearUser(userID uint, tx ...*gorm.DB) error
 // AccessibleMenuIDs 返回用户可访问的菜单 ID 列表。
 // 当 includeParents 为 true 时，会补齐菜单树展示所需的父级目录。
 func (s *UserPermissionSyncService) AccessibleMenuIDs(userID uint, includeParents bool, tx ...*gorm.DB) ([]uint, error) {
-	roleIDs, err := s.userRoleIDs(userID, tx...)
+	roleIDs, err := s.EffectiveRoleIDs(userID, tx...)
 	if err != nil {
 		return nil, err
 	}
@@ -108,15 +117,24 @@ func (s *UserPermissionSyncService) AccessibleMenuIDs(userID uint, includeParent
 
 // withSyncTransaction 使用现有事务或新事务执行权限同步，确保写入原子性。
 // 如果有现有事务则复用，否则创建新事务并在完成后刷新 Casbin 策略。
-func (s *UserPermissionSyncService) withSyncTransaction(tx []*gorm.DB, fn func(execTx *gorm.DB) error) error {
+func (s *UserPermissionSyncService) withSyncTransaction(userIDs []uint, tx []*gorm.DB, fn func(execTx *gorm.DB) error) error {
+	sync := func(db *gorm.DB) error {
+		if err := fn(db); err != nil {
+			return err
+		}
+		if assignmentReconciler != nil {
+			return assignmentReconciler(db.Statement.Context, db, userIDs)
+		}
+		return nil
+	}
 	if existingTx := FirstTx(tx); existingTx != nil {
-		return fn(existingTx)
+		return sync(existingTx)
 	}
 	db, err := model.NewAdminUsers().GetDB()
 	if err != nil {
 		return err
 	}
-	if err := db.Transaction(fn); err != nil {
+	if err := runWithPermissionCallbacks(db, sync); err != nil {
 		return err
 	}
 	return s.ReloadPolicyCache()

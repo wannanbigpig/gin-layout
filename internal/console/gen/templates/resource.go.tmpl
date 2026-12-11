@@ -1,9 +1,6 @@
 package resources
 
 import (
-	{{- if .HasJSON}}
-	"gorm.io/datatypes"
-	{{- end}}
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 )
@@ -23,6 +20,7 @@ type {{.ResourceName}} struct {
 {{- end}}
 {{- end}}
 {{- if .HasStatus}}
+	// StatusName 来自模型的状态字典，未收录的值显示为 "-"。
 	StatusName string `json:"status_name"`
 {{- end}}
 	CreatedAt utils.FormatDate `json:"created_at"`

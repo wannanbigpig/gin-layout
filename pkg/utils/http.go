@@ -10,15 +10,19 @@ import (
 )
 
 const (
+	// 外发 HTTP 请求使用的默认超时。
 	defaultHTTPTimeout = 30 * time.Second
-	defaultMaxBodySize = 10 << 20 // 10MB
+	// defaultMaxBodySize 限制读取 HTTP 响应体的最大字节数（10 MiB）。
+	defaultMaxBodySize = 10 << 20
 )
 
 // HttpRequest 封装带状态的 HTTP 请求客户端。
 type HttpRequest struct {
-	http.Client
+	http.Client // 实际发起请求的 HTTP 客户端。
+	// 收到的 HTTP 响应，调用方按请求结果读取。
 	Response *http.Response
-	Error    error
+	// 构造请求或执行 Do 时产生的错误。读取响应体的错误由 ParseBytes 直接返回。
+	Error error
 }
 
 // JsonRequest 发送默认 Content-Type 为 application/json 的请求。

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,30 +37,11 @@ func Start(t testing.TB) *redis.Client {
 		t.Cleanup(func() { cancel(); _ = cmd.Wait() })
 		options.Network, options.Addr = "unix", socket
 	} else {
-		server, err := miniredis.Run()
+		server, closeServer, err := StartMiniredis()
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(server.Close)
-		// miniredis advances TTLs with FastForward rather than using wall-clock time.
-		stop := make(chan struct{})
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			last := time.Now()
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case now := <-ticker.C:
-					server.FastForward(now.Sub(last))
-					last = now
-				case <-stop:
-					return
-				}
-			}
-		}()
-		t.Cleanup(func() { close(stop); <-done })
+		t.Cleanup(closeServer)
 		options.Addr = server.Addr()
 	}
 	client := redis.NewClient(options)
@@ -73,4 +55,35 @@ func Start(t testing.TB) *redis.Client {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return client
+}
+
+// StartMiniredis 启动独立的 TCP Redis 测试实例，并让键的 TTL 按实际经过的时间递减。
+func StartMiniredis() (*miniredis.Miniredis, func(), error) {
+	server, err := miniredis.Run()
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		last := time.Now()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case now := <-ticker.C:
+				server.FastForward(now.Sub(last))
+				last = now
+			case <-stop:
+				return
+			}
+		}
+	}()
+	shutdown := sync.OnceFunc(func() {
+		close(stop)
+		<-done
+		server.Close()
+	})
+	return server, shutdown, nil
 }

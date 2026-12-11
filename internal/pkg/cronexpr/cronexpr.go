@@ -8,6 +8,7 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+// parser 解析带秒的六字段 Cron 表达式及 @daily 等预定义调度。
 var parser = cron.NewParser(
 	cron.Second |
 		cron.Minute |
@@ -18,13 +19,13 @@ var parser = cron.NewParser(
 		cron.Descriptor,
 )
 
-// Validate checks whether spec is a valid 6-field cron expression or descriptor.
+// Validate 校验带秒的六字段 cron 表达式或预定义调度名。
 func Validate(spec string) error {
 	_, err := Parse(spec)
 	return err
 }
 
-// Parse parses spec with the same parser used by the cron process.
+// Parse 使用与 cron 进程一致的解析器生成调度计划。
 func Parse(spec string) (cron.Schedule, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -33,7 +34,7 @@ func Parse(spec string) (cron.Schedule, error) {
 	return parser.Parse(spec)
 }
 
-// Describe returns a concise Chinese description for common cron expressions.
+// Describe 将常见的 cron 表达式转换为简明中文说明。
 func Describe(spec string) string {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -73,6 +74,7 @@ func Describe(spec string) string {
 	return "自定义调度：" + spec
 }
 
+// describeDescriptor 将受支持的 Cron 预定义调度别名转换为中文说明。
 func describeDescriptor(spec string) string {
 	switch strings.ToLower(spec) {
 	case "@yearly", "@annually":
@@ -89,6 +91,7 @@ func describeDescriptor(spec string) string {
 	return ""
 }
 
+// describeEverySeconds 识别按固定秒数间隔执行的 Cron 配置并生成说明。
 func describeEverySeconds(second, minute, hour string) string {
 	if minute != "*" || hour != "*" {
 		return ""
@@ -102,6 +105,7 @@ func describeEverySeconds(second, minute, hour string) string {
 	return ""
 }
 
+// describeEveryMinutes 识别按固定分钟间隔执行的 Cron 配置并生成说明。
 func describeEveryMinutes(second, minute, hour string) string {
 	if second != "0" || hour != "*" {
 		return ""
@@ -115,6 +119,7 @@ func describeEveryMinutes(second, minute, hour string) string {
 	return ""
 }
 
+// describeHourly 描述每小时在指定分秒执行的调度。
 func describeHourly(second, minute, hour string) string {
 	if hour != "*" || !isFixedNumber(second) || !isFixedNumber(minute) {
 		return ""
@@ -125,6 +130,7 @@ func describeHourly(second, minute, hour string) string {
 	return fmt.Sprintf("每小时第 %s 分 %s 秒执行", minute, second)
 }
 
+// describeDaily 描述每天在固定时刻执行的调度。
 func describeDaily(second, minute, hour string) string {
 	if !isFixedNumber(second) || !isFixedNumber(minute) || !isFixedNumber(hour) {
 		return ""
@@ -132,6 +138,7 @@ func describeDaily(second, minute, hour string) string {
 	return fmt.Sprintf("每天 %s 执行", formatTime(hour, minute, second, true))
 }
 
+// parseEveryStep 从通配符或步长表达式中提取正整数间隔。
 func parseEveryStep(value string) (int, bool) {
 	if value == "*" {
 		return 1, true
@@ -147,6 +154,7 @@ func parseEveryStep(value string) (int, bool) {
 	return step, true
 }
 
+// isFixedNumber 判断 Cron 字段是否为单个整数字面值。
 func isFixedNumber(value string) bool {
 	if value == "" {
 		return false
@@ -155,6 +163,7 @@ func isFixedNumber(value string) bool {
 	return err == nil
 }
 
+// formatTime 将 Cron 时分秒补零后格式化为时刻，可省略为零的秒数。
 func formatTime(hour, minute, second string, omitZeroSecond bool) string {
 	if omitZeroSecond && atoi(second) == 0 {
 		return fmt.Sprintf("%02d:%02d", atoi(hour), atoi(minute))
@@ -162,6 +171,7 @@ func formatTime(hour, minute, second string, omitZeroSecond bool) string {
 	return fmt.Sprintf("%02d:%02d:%02d", atoi(hour), atoi(minute), atoi(second))
 }
 
+// describeWeekday 将支持的星期字段转换为中文星期说明。
 func describeWeekday(value string) string {
 	labels := map[string]string{
 		"0":   "日",
@@ -187,6 +197,7 @@ func describeWeekday(value string) string {
 	return value
 }
 
+// atoi 将 Cron 时间字段转换为整数供格式化使用。
 func atoi(value string) int {
 	number, _ := strconv.Atoi(value)
 	return number

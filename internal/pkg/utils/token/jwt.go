@@ -2,7 +2,7 @@ package token
 
 import (
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,15 +18,15 @@ import (
 
 // AdminUserInfo 是写入 JWT 的管理员基础信息。
 type AdminUserInfo struct {
-	// 可根据需要自行添加字段
+	// 此令牌所属的管理员 ID。
 	UserID          uint   `json:"user_id"`
-	Username        string `json:"username"`
-	FullPhoneNumber string `json:"full_phone_number"`
-	Email           string `json:"email"`
-	Nickname        string `json:"nickname"`
-	PhoneNumber     string `json:"phone_number"`
-	CountryCode     string `json:"country_code"`
-	IsSuperAdmin    uint8  `json:"is_super_admin"`
+	Username        string `json:"username"`          // 登录账号
+	FullPhoneNumber string `json:"full_phone_number"` // 带国家或地区代码的完整手机号
+	Email           string `json:"email"`             // 管理员邮箱
+	Nickname        string `json:"nickname"`          // 管理员展示昵称
+	PhoneNumber     string `json:"phone_number"`      // 不含国家或地区代码的本地号码
+	CountryCode     string `json:"country_code"`      // 手机号的国家或地区代码
+	IsSuperAdmin    uint8  `json:"is_super_admin"`    // 令牌中记录的管理员身份，0=普通管理员，1=超级管理员
 }
 
 // Generate 生成JWT Token
@@ -47,14 +47,16 @@ func Refresh(claims jwt.Claims) (string, error) {
 	return Generate(claims)
 }
 
-// Parse 解析token
+// Parse 使用应用配置的密钥及签发算法解析 Token。
 func Parse(accessToken string, claims jwt.Claims, options ...jwt.ParserOption) error {
-	cfg := c.GetConfig()
-	token, err := jwt.ParseWithClaims(accessToken, claims, func(token *jwt.Token) (i interface{}, err error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-		return []byte(cfg.Jwt.SecretKey), nil
+	return ParseWithSecret(accessToken, claims, []byte(c.GetConfig().Jwt.SecretKey), options...)
+}
+
+// ParseWithSecret 使用指定密钥解析 Token，并只接受应用签发的 HS256 算法。
+func ParseWithSecret(accessToken string, claims jwt.Claims, secret []byte, options ...jwt.ParserOption) error {
+	options = slices.Concat(options, []jwt.ParserOption{jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()})})
+	token, err := jwt.ParseWithClaims(accessToken, claims, func(_ *jwt.Token) (any, error) {
+		return secret, nil
 	}, options...)
 	if err != nil {
 		return err
@@ -85,7 +87,7 @@ func GetAccessToken(authorization string) (accessToken string, err error) {
 
 // AdminCustomClaims 自定义格式内容
 type AdminCustomClaims struct {
-	AdminUserInfo
+	AdminUserInfo        // 由应用签发的管理员身份与会话信息。
 	jwt.RegisteredClaims // 内嵌标准的声明
 }
 

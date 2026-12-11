@@ -8,6 +8,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestCleanupUnreferencedFileObjectDeletesPhysicalObjectAndRow 无引用的文件对象清理成功后，同时删除存储文件和对象记录。
 func TestCleanupUnreferencedFileObjectDeletesPhysicalObjectAndRow(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	object := &model.UploadFileObject{
@@ -25,7 +26,7 @@ func TestCleanupUnreferencedFileObjectDeletesPhysicalObjectAndRow(t *testing.T) 
 		deleted = bucket == "assets" && objectKey == "generated/report.csv"
 	}}
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
-	if err := service.cleanupUnreferencedFileObjectWithDriver(context.Background(), db, driver, object); err != nil {
+	if err := service.cleanupUnreferencedFileObjectWithDriver(context.Background(), db, driver, object, object.Bucket); err != nil {
 		t.Fatal(err)
 	}
 	if !deleted {
@@ -40,6 +41,7 @@ func TestCleanupUnreferencedFileObjectDeletesPhysicalObjectAndRow(t *testing.T) 
 	}
 }
 
+// TestCleanupUnreferencedFileObjectKeepsFailedDeletionForReconciliation 存储端删除失败时保留对象记录并标记删除失败，供后续重试。
 func TestCleanupUnreferencedFileObjectKeepsFailedDeletionForReconciliation(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	object := &model.UploadFileObject{
@@ -54,7 +56,7 @@ func TestCleanupUnreferencedFileObjectKeepsFailedDeletionForReconciliation(t *te
 	}
 	driver := fakeFileResourceDriver{name: "custom_remote", deleteErr: errors.New("provider unavailable")}
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
-	if err := service.cleanupUnreferencedFileObjectWithDriver(context.Background(), db, driver, object); err == nil {
+	if err := service.cleanupUnreferencedFileObjectWithDriver(context.Background(), db, driver, object, object.Bucket); err == nil {
 		t.Fatal("expected provider deletion failure")
 	}
 	var stored model.UploadFileObject

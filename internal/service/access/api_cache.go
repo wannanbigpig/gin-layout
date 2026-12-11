@@ -34,41 +34,42 @@ var memoryRoutes = cache.NewMemoryRouteMetadata(cache.Default)
 
 // ApiRouteInfo 描述接口路由的鉴权模式和展示名称。
 type ApiRouteInfo struct {
-	IsAuth uint8  `json:"is_auth"`
-	Name   string `json:"name"`
+	IsAuth uint8  `json:"is_auth"` // 路由凭证策略的兼容值，0=不校验访问令牌（仍可能要求刷新 Cookie 或 WebSocket 票据），1=访问令牌，2=访问令牌及接口授权
+	Name   string `json:"name"`    // 注册路由时声明的操作名称
 }
 
+// apiRouteCacheMetrics 记录 API 路由缓存的请求、命中、回源及刷新计数。
 type apiRouteCacheMetrics struct {
-	requestTotal       atomic.Uint64
-	cacheHitTotal      atomic.Uint64
-	cacheMissTotal     atomic.Uint64
-	sourceLoadTotal    atomic.Uint64
-	singleflightShared atomic.Uint64
-	refreshBatchTotal  atomic.Uint64
-	refreshWriteTotal  atomic.Uint64
+	requestTotal       atomic.Uint64 // 路由元数据查询次数
+	cacheHitTotal      atomic.Uint64 // 命中缓存的查询次数
+	cacheMissTotal     atomic.Uint64 // 未命中缓存的查询次数
+	sourceLoadTotal    atomic.Uint64 // 实际从数据库加载的次数
+	singleflightShared atomic.Uint64 // 并发查询共用回源结果的次数
+	refreshBatchTotal  atomic.Uint64 // 刷新路由缓存时写入 Redis 的批数
+	refreshWriteTotal  atomic.Uint64 // 刷新时写入的路由缓存条目数
 }
 
 // ApiRouteCacheMetricsSnapshot 用于观测 API 路由缓存命中与回源情况。
 type ApiRouteCacheMetricsSnapshot struct {
-	RequestTotal       uint64  `json:"request_total"`
-	CacheHitTotal      uint64  `json:"cache_hit_total"`
-	CacheMissTotal     uint64  `json:"cache_miss_total"`
-	HitRate            float64 `json:"hit_rate"`
-	SourceLoadTotal    uint64  `json:"source_load_total"`
-	SingleflightShared uint64  `json:"singleflight_shared_total"`
-	RefreshBatchTotal  uint64  `json:"refresh_batch_total"`
-	RefreshWriteTotal  uint64  `json:"refresh_write_total"`
+	RequestTotal       uint64  `json:"request_total"`             // 路由元数据查询次数
+	CacheHitTotal      uint64  `json:"cache_hit_total"`           // 命中缓存的查询次数
+	CacheMissTotal     uint64  `json:"cache_miss_total"`          // 未命中缓存的查询次数
+	HitRate            float64 `json:"hit_rate"`                  // 缓存命中数除以查询数，取值 0 至 1；尚无查询时为 0
+	SourceLoadTotal    uint64  `json:"source_load_total"`         // 实际回源加载接口元数据的累计次数
+	SingleflightShared uint64  `json:"singleflight_shared_total"` // 与其他并发查询共享回源结果的累计次数
+	RefreshBatchTotal  uint64  `json:"refresh_batch_total"`       // 刷新路由元数据时向 Redis 写入的累计批数
+	RefreshWriteTotal  uint64  `json:"refresh_write_total"`       // 刷新时实际写入的路由缓存条目数
 }
 
 // ApiRouteCacheService 负责缓存 API 路由元数据。
 type ApiRouteCacheService struct {
-	loadRouteInfo     func(route string, method string) (*ApiRouteInfo, error)
-	singleflightGroup *singleflight.Group
-	metrics           *apiRouteCacheMetrics
-	configProvider    func() *config.Conf
-	memoryRoutes      *cache.RouteMetadata              // 当前进程共享的路由元数据缓存
-	redisClient       func() *redis.Client              // 获取当前可用的 Redis 客户端
-	loadSnapshot      func() (map[string][]byte, error) // 加载整份路由缓存的数据库快照
+	loadRouteInfo     func(route string, method string) (*ApiRouteInfo, error) // 按路由模板与方法读取单条接口元数据
+	singleflightGroup *singleflight.Group                                      // 合并同一路由和方法的并发回源请求
+	metrics           *apiRouteCacheMetrics                                    // 本实例的路由缓存计数器
+	configProvider    func() *config.Conf                                      // 提供当前缓存驱动配置
+	memoryRoutes      *cache.RouteMetadata                                     // 当前进程共享的路由元数据缓存
+	redisClient       func() *redis.Client                                     // 获取当前可用的 Redis 客户端
+	loadSnapshot      func() (map[string][]byte, error)                        // 加载整份路由缓存的数据库快照
 }
 
 // NewApiRouteCacheService 创建 API 路由缓存服务实例。
@@ -105,6 +106,7 @@ func (s *ApiRouteCacheService) ensureRuntimeDeps() {
 	}
 }
 
+// currentConfig 从当前配置提供方读取路由缓存使用的运行配置。
 func (s *ApiRouteCacheService) currentConfig() *config.Conf {
 	s.ensureRuntimeDeps()
 	return config.GetConfigFrom(s.configProvider)
@@ -148,23 +150,13 @@ func (s *ApiRouteCacheService) ResetMetrics() {
 	s.metrics.refreshWriteTotal.Store(0)
 }
 
+// cacheKey 用请求方法和路由组成权限缓存的字段名。
 func (s *ApiRouteCacheService) cacheKey(route string, method string) string {
 	return fmt.Sprintf("%s:%s", method, route)
 }
 
+// redisContextWithTimeout 将缓存访问限制在上层请求和自身的超时时间内。
 func redisContextWithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if parent == nil {
-		return context.WithTimeout(context.Background(), timeout)
-	}
-	if deadline, ok := parent.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return context.WithCancel(parent)
-		}
-		if remaining < timeout {
-			return context.WithTimeout(parent, remaining)
-		}
-	}
 	return context.WithTimeout(parent, timeout)
 }
 
@@ -315,6 +307,7 @@ func (s *ApiRouteCacheService) GetApiName(route string, method string) string {
 	return cacheInfo.Name
 }
 
+// logError 记录路由缓存错误，同时附上请求方法和路由。
 func logError(message string, err error, route string, method string) {
 	if log.Logger == nil {
 		return

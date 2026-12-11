@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 
 	. "github.com/wannanbigpig/gin-layout/config/autoload"
@@ -114,5 +115,61 @@ func TestBuildAppliedConfigKeepsUnsupportedFields(t *testing.T) {
 	}
 	if applied.Jwt.TTL != 200 {
 		t.Fatalf("expected supported jwt ttl to update, got %v", applied.Jwt.TTL)
+	}
+}
+
+func TestQueueReloadRetainsActiveBrokerAndWorkerSettings(t *testing.T) {
+	old := cloneDefaultConfig()
+	old.Queue.Enable, old.Queue.UseDefaultRedis, old.Redis.Enable = true, true, true
+	old.Redis.Host, old.Queue.Namespace = "original", "old"
+	next := CloneConf(old)
+	next.Redis.Host, next.Queue.Namespace = "updated", "new"
+	next.Queue.AuditMaxRetry++
+	next.Queue.Queues["new"] = 1
+	for range 2 {
+		diff := BuildConfigDiff(old, next)
+		got := BuildAppliedConfig(old, next, diff)
+		if len(diff.RestartRequiredFields) == 0 || got.QueueBroker().Host != "original" || got.Redis.Host != "updated" ||
+			got.Queue.Namespace != "old" || got.Queue.Queues["new"] != 0 || got.Queue.AuditMaxRetry != next.Queue.AuditMaxRetry {
+			t.Fatal("reload must retain the existing worker and broker while applying independent settings")
+		}
+		old = got
+	}
+}
+
+func TestMysqlReloadKeepsLogicalDatabaseUntilRestart(t *testing.T) {
+	old := cloneDefaultConfig()
+	old.Mysql.Enable = true
+	for _, tc := range []struct {
+		name   string
+		change func(*MysqlConfig)
+	}{
+		{"enable", func(cfg *MysqlConfig) { cfg.Enable = false }},
+		{"host", func(cfg *MysqlConfig) { cfg.Host = "mysql-next" }},
+		{"port", func(cfg *MysqlConfig) { cfg.Port++ }},
+		{"database", func(cfg *MysqlConfig) { cfg.Database = "restored_db" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := CloneConf(old)
+			tc.change(&next.Mysql)
+			next.Mysql.Password = "new-password"
+			next.Redis.Host = "redis-next"
+			next.CorsOrigins = []string{"https://admin.example.com"}
+			diff := BuildConfigDiff(old, next)
+			if diff.MysqlChanged || !slices.Contains(diff.RestartRequiredFields, "mysql."+tc.name) {
+				t.Fatalf("logical database changes should require restart without reconnecting: %#v", diff)
+			}
+			applied := BuildAppliedConfig(old, next, diff)
+			if applied.Mysql != old.Mysql || !diff.RedisChanged || applied.Redis != next.Redis || !slices.Equal(applied.CorsOrigins, next.CorsOrigins) {
+				t.Fatal("reload must retain the active MySQL connection settings and apply independent changes")
+			}
+		})
+	}
+	next := CloneConf(old)
+	next.Mysql.Password = "new-password"
+	next.Mysql.MaxIdleConns++
+	diff := BuildConfigDiff(old, next)
+	if !diff.MysqlChanged || len(diff.RestartRequiredFields) != 0 || BuildAppliedConfig(old, next, diff).Mysql != next.Mysql {
+		t.Fatal("credentials and pool settings for the active database should still support hot reload")
 	}
 }

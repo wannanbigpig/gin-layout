@@ -23,12 +23,12 @@ func TestExtractErrorMessage(t *testing.T) {
 	service := NewLoginService()
 
 	businessErr := e.NewBusinessError(e.CaptchaErr)
-	if got := service.extractErrorMessage(businessErr); got != businessErr.GetMessage() {
+	if got := service.ExtractErrorMessage(businessErr); got != businessErr.GetMessage() {
 		t.Fatalf("expected business message %q, got %q", businessErr.GetMessage(), got)
 	}
 
 	plainErr := errors.New("plain error")
-	if got := service.extractErrorMessage(plainErr); got != plainErr.Error() {
+	if got := service.ExtractErrorMessage(plainErr); got != plainErr.Error() {
 		t.Fatalf("expected plain error message, got %q", got)
 	}
 }
@@ -53,6 +53,7 @@ func TestGetBlacklistKey(t *testing.T) {
 	}
 }
 
+// TestGenerateAccessTokenOmitsPIIClaims 验证访问令牌保留身份和权限字段，并排除联系方式与昵称。
 func TestGenerateAccessTokenOmitsPIIClaims(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-minimal-jwt")
 	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
@@ -142,7 +143,7 @@ func TestIsPrincipalValidSkipsFallbackWhenMysqlUnavailable(t *testing.T) {
 	}
 	service.mysqlReadyFn = func() bool { return false }
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected principal to be rejected when redis and mysql are unavailable")
 	}
 	if tokenRevokedCalled {
@@ -150,6 +151,7 @@ func TestIsPrincipalValidSkipsFallbackWhenMysqlUnavailable(t *testing.T) {
 	}
 }
 
+// TestIsPrincipalValidRejectsRedisMissWhenMysqlUnavailable 验证黑名单未命中且 MySQL 不可用时拒绝认证。
 func TestIsPrincipalValidRejectsRedisMissWhenMysqlUnavailable(t *testing.T) {
 	service := NewLoginService()
 	claims := &token.AdminCustomClaims{
@@ -168,7 +170,7 @@ func TestIsPrincipalValidRejectsRedisMissWhenMysqlUnavailable(t *testing.T) {
 	}
 	service.mysqlReadyFn = func() bool { return false }
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected principal to be rejected when session state cannot be confirmed")
 	}
 	if tokenRevokedCalled {
@@ -176,6 +178,7 @@ func TestIsPrincipalValidRejectsRedisMissWhenMysqlUnavailable(t *testing.T) {
 	}
 }
 
+// TestIsPrincipalValidFallsBackToDatabaseWhenMysqlReady 验证 Redis 查询失败时，可通过 MySQL 确认会话有效。
 func TestIsPrincipalValidFallsBackToDatabaseWhenMysqlReady(t *testing.T) {
 	service := NewLoginService()
 	claims := &token.AdminCustomClaims{
@@ -196,7 +199,7 @@ func TestIsPrincipalValidFallsBackToDatabaseWhenMysqlReady(t *testing.T) {
 	}
 	service.mysqlReadyFn = func() bool { return true }
 
-	if !service.isPrincipalValid(claims) {
+	if !service.IsPrincipalValid(claims) {
 		t.Fatal("expected principal to stay valid when mysql fallback is available")
 	}
 	if !tokenRevokedCalled {
@@ -204,6 +207,7 @@ func TestIsPrincipalValidFallsBackToDatabaseWhenMysqlReady(t *testing.T) {
 	}
 }
 
+// TestIsPrincipalValidChecksDatabaseWhenRedisMisses 验证黑名单未命中时仍查询数据库并拒绝已撤销的令牌。
 func TestIsPrincipalValidChecksDatabaseWhenRedisMisses(t *testing.T) {
 	service := NewLoginService()
 	claims := &token.AdminCustomClaims{
@@ -224,7 +228,7 @@ func TestIsPrincipalValidChecksDatabaseWhenRedisMisses(t *testing.T) {
 	}
 	service.mysqlReadyFn = func() bool { return true }
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected redis miss to fall back to revoked token lookup")
 	}
 	if !tokenRevokedCalled {
@@ -232,6 +236,7 @@ func TestIsPrincipalValidChecksDatabaseWhenRedisMisses(t *testing.T) {
 	}
 }
 
+// TestIsPrincipalValidRejectsRevokedToken 验证 Redis 不可用时仍拒绝数据库已撤销的令牌。
 func TestIsPrincipalValidRejectsRevokedToken(t *testing.T) {
 	service := NewLoginService()
 	claims := &token.AdminCustomClaims{
@@ -249,11 +254,12 @@ func TestIsPrincipalValidRejectsRevokedToken(t *testing.T) {
 		return jwtID == "jwt-id", nil
 	}
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected revoked token to be rejected")
 	}
 }
 
+// TestIsPrincipalValidRejectsDatabaseLookupError 验证无法从数据库确认撤销状态时拒绝认证。
 func TestIsPrincipalValidRejectsDatabaseLookupError(t *testing.T) {
 	service := NewLoginService()
 	claims := &token.AdminCustomClaims{
@@ -270,11 +276,12 @@ func TestIsPrincipalValidRejectsDatabaseLookupError(t *testing.T) {
 		return false, errors.New("query failed")
 	}
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected principal to be rejected when revoke state cannot be confirmed")
 	}
 }
 
+// TestIsPrincipalValidRejectsMissingSuccessfulSession 验证签名有效的令牌仍须有成功登录记录才能认证。
 func TestIsPrincipalValidRejectsMissingSuccessfulSession(t *testing.T) {
 	db := newSessionTestDB(t)
 	service := NewLoginServiceWithDeps(LoginServiceDeps{
@@ -292,11 +299,12 @@ func TestIsPrincipalValidRejectsMissingSuccessfulSession(t *testing.T) {
 		},
 	}
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected signed token without a persisted successful session to be rejected")
 	}
 }
 
+// TestIsPrincipalValidRejectsExpiredClaims 验证过期令牌在查询会话依赖之前即被拒绝。
 func TestIsPrincipalValidRejectsExpiredClaims(t *testing.T) {
 	service := NewLoginService()
 	claims := &token.AdminCustomClaims{
@@ -311,11 +319,12 @@ func TestIsPrincipalValidRejectsExpiredClaims(t *testing.T) {
 		return false, nil
 	}
 
-	if service.isPrincipalValid(claims) {
+	if service.IsPrincipalValid(claims) {
 		t.Fatal("expected expired claims to be rejected")
 	}
 }
 
+// TestValidateUserReturnsDependencyErrorWhenDBUnavailable 验证数据库不可用时用户校验返回 ServiceDependencyNotReady。
 func TestValidateUserReturnsDependencyErrorWhenDBUnavailable(t *testing.T) {
 	service := NewLoginService()
 
@@ -333,6 +342,7 @@ func TestValidateUserReturnsDependencyErrorWhenDBUnavailable(t *testing.T) {
 	}
 }
 
+// TestLogoutFallsBackToDatabaseRevocationWhenRedisUnavailable 验证 Redis 不可用时登出仍会写入数据库撤销记录。
 func TestLogoutFallsBackToDatabaseRevocationWhenRedisUnavailable(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-logout")
 	service := NewLoginServiceWithDeps(LoginServiceDeps{
@@ -381,6 +391,7 @@ func TestLogoutFallsBackToDatabaseRevocationWhenRedisUnavailable(t *testing.T) {
 	}
 }
 
+// TestLogoutTreatsRedisWriteFailureAsSuccessAfterDatabaseRevocation 验证会话已在数据库撤销后，黑名单写入失败仍可成功登出。
 func TestLogoutTreatsRedisWriteFailureAsSuccessAfterDatabaseRevocation(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-logout")
 	service := NewLoginServiceWithDeps(LoginServiceDeps{
@@ -440,6 +451,7 @@ func TestLogoutTreatsRedisWriteFailureAsSuccessAfterDatabaseRevocation(t *testin
 	}
 }
 
+// TestLogoutRevokesTokenWithoutExpirationAndSkipsBlacklist 验证无过期时间的令牌登出时在数据库撤销并跳过黑名单写入。
 func TestLogoutRevokesTokenWithoutExpirationAndSkipsBlacklist(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-logout-no-exp")
 	service := NewLoginServiceWithDeps(LoginServiceDeps{

@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/query_builder"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
@@ -28,8 +29,8 @@ func newTodoTestDB(t *testing.T) *gorm.DB {
 		source_key text not null default '',
 		title text not null default '',
 		description text,
-		priority text not null default 'normal',
-		status text not null default 'pending',
+		priority integer not null default 2,
+		status integer not null default 1,
 		action_url text not null default '',
 		due_at datetime,
 		completed_at datetime,
@@ -42,7 +43,7 @@ func newTodoTestDB(t *testing.T) *gorm.DB {
 	}
 	if err := db.Exec(`CREATE UNIQUE INDEX user_todos_active_source_key
 		ON user_todos(assignee_id, source_type, source_key)
-		WHERE deleted_at = 0 AND status IN ('pending', 'processing')`).Error; err != nil {
+		WHERE deleted_at = 0 AND status IN (1, 2)`).Error; err != nil {
 		t.Fatalf("create active todo unique index: %v", err)
 	}
 	if err := db.Exec(`CREATE TABLE user_todo_groups (
@@ -54,6 +55,7 @@ func newTodoTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// TestManualTodoOwnershipAndBusinessMutationBoundary 验证手动待办的归属、来源键唯一性，以及业务待办的状态修改权限。
 func TestManualTodoOwnershipAndBusinessMutationBoundary(t *testing.T) {
 	ctx := context.Background()
 	svc := NewServiceWithDB(newTodoTestDB(t))
@@ -118,6 +120,7 @@ func TestManualTodoOwnershipAndBusinessMutationBoundary(t *testing.T) {
 	}
 }
 
+// TestTodoGroupsArePrivateAndPreserveBusinessAssignment 验证用户只能操作自己的分组，移动业务待办时保留其业务归属。
 func TestTodoGroupsArePrivateAndPreserveBusinessAssignment(t *testing.T) {
 	ctx := context.Background()
 	svc := NewServiceWithDB(newTodoTestDB(t))
@@ -173,6 +176,7 @@ func TestTodoGroupsArePrivateAndPreserveBusinessAssignment(t *testing.T) {
 	}
 }
 
+// TestTodoActionURLMustBeInternalPath 验证待办跳转只接受站内路径。
 func TestTodoActionURLMustBeInternalPath(t *testing.T) {
 	ctx := context.Background()
 	svc := NewServiceWithDB(newTodoTestDB(t))
@@ -187,6 +191,7 @@ func TestTodoActionURLMustBeInternalPath(t *testing.T) {
 	}
 }
 
+// TestTodoStatusTransitionsAndBusinessIdempotency 验证手动待办按允许的状态流转，重复创建同一来源的业务待办保持幂等。
 func TestTodoStatusTransitionsAndBusinessIdempotency(t *testing.T) {
 	ctx := context.Background()
 	svc := NewServiceWithDB(newTodoTestDB(t))
@@ -254,6 +259,7 @@ func TestTodoStatusTransitionsAndBusinessIdempotency(t *testing.T) {
 	}
 }
 
+// TestManualTodoSourceKeyCanBeReusedAfterSoftDelete 验证手动待办软删除后，同一来源键可再次使用并删除。
 func TestManualTodoSourceKeyCanBeReusedAfterSoftDelete(t *testing.T) {
 	ctx := context.Background()
 	svc := NewServiceWithDB(newTodoTestDB(t))
@@ -275,6 +281,7 @@ func TestManualTodoSourceKeyCanBeReusedAfterSoftDelete(t *testing.T) {
 	}
 }
 
+// TestTodoSummaryAndDueScope 验证待办摘要及到期范围筛选与各状态、到期日的数据一致。
 func TestTodoSummaryAndDueScope(t *testing.T) {
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
 	svc := NewServiceWithDB(newTodoTestDB(t))
@@ -311,30 +318,31 @@ func TestTodoSummaryAndDueScope(t *testing.T) {
 	if summary.Total != 6 || summary.Pending != 3 || summary.Processing != 1 || summary.Completed != 1 || summary.Canceled != 1 || summary.Overdue != 1 || summary.DueToday != 1 {
 		t.Fatalf("unexpected summary: %#v", summary)
 	}
-	for scope, expectedID := range map[string]uint{"overdue": overdue.ID, "today": today.ID} {
+	for scope, expectedID := range map[uint8]uint{form.TodoDueOverdue: overdue.ID, form.TodoDueToday: today.ID} {
 		list, err := svc.List(ctx, 7, &form.UserTodoList{
 			Paginate: form.Paginate{Page: 1, PerPage: 20},
 			DueScope: scope,
 		})
 		if err != nil {
-			t.Fatalf("list scope %s: %v", scope, err)
+			t.Fatalf("list scope %d: %v", scope, err)
 		}
 		if list.Total != 1 || len(list.Data) != 1 {
-			t.Fatalf("scope %s result mismatch: %#v", scope, list)
+			t.Fatalf("scope %d result mismatch: %#v", scope, list)
 		}
 		item := list.Data[0].(*resources.UserTodoResources)
 		if item.ID != expectedID {
-			t.Fatalf("scope %s id=%d want=%d", scope, item.ID, expectedID)
+			t.Fatalf("scope %d id=%d want=%d", scope, item.ID, expectedID)
 		}
 	}
 }
 
+// TestTodoListOrdersOverdueThenPriorityThenDueAt 验证默认列表的逾期、优先级和到期日排序，并核对显式按到期日排序的结果。
 func TestTodoListOrdersOverdueThenPriorityThenDueAt(t *testing.T) {
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
 	svc := NewServiceWithDB(newTodoTestDB(t))
 	svc.now = func() time.Time { return now }
 	ctx := context.Background()
-	create := func(title, priority, dueAt string) {
+	create := func(title string, priority uint8, dueAt string) {
 		t.Helper()
 		if _, err := svc.CreateManual(ctx, 7, &form.UserTodoCreate{Title: title, Priority: priority, DueAt: dueAt}); err != nil {
 			t.Fatalf("create %s: %v", title, err)
@@ -369,7 +377,7 @@ func TestTodoListOrdersOverdueThenPriorityThenDueAt(t *testing.T) {
 
 	list, err = svc.List(ctx, 7, &form.UserTodoList{
 		Paginate: form.Paginate{Page: 1, PerPage: 20},
-		ListSort: form.ListSort{SortBy: "due_at", SortOrder: "desc"},
+		ListSort: form.ListSort{SortBy: "due_at", SortOrder: query_builder.SortDescending},
 	})
 	if err != nil {
 		t.Fatalf("sort todos by due date: %v", err)

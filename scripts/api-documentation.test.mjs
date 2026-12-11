@@ -37,3 +37,23 @@ test('placeholder documentation cannot appear as completed release documentation
         assert.throws(() => assertCatalog(openapi, [{ ...catalog[0], ...change }]), /尚未完善/)
     }
 })
+
+test('task and export examples use the numeric lifecycle contract', async () => {
+    const { apiCatalog } = await import('../docs/api/catalog.mjs')
+    const get = (path) => apiCatalog.find((endpoint) => endpoint.path === path)
+    for (const path of ['/admin/v1/task/run/list', '/admin/v1/system/export/list']) {
+        const endpoint = get(path)
+        const filter = endpoint.parameters.find((item) => item.name === 'status')
+        assert.equal(filter.type, 'integer')
+        assert.match(filter.description, /6=等待重试/)
+        assert.equal(endpoint.responseExample.data.data[0].status, 3)
+    }
+    const sendCode = get('/admin/v1/admin-user/profile-security/send-code')
+    assert.equal(sendCode.requestBody.purpose, 1)
+    assert.equal(get('/admin/v1/task/run/retry').responseExample.data.retry_from_run, 42)
+    assert.equal(get('/admin/v1/log/request/self-detail').responseExample.data.change_summary.items[0].change_type, 2)
+    const submit = get('/admin/v1/system/file/export').responseExample.data
+    assert.equal(submit.status, 1)
+    assert.equal(typeof submit.public_id, 'string')
+    assert.equal(get('/admin/v1/system/dict/options').responseExample.data.result[0].value, 1)
+})

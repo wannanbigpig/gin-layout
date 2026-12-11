@@ -22,14 +22,17 @@ import (
 
 // ProductService 产品服务（示例：演示数据权限接入）。
 type ProductService struct {
-	service.Base
-	db *gorm.DB
+	service.Base          // 当前请求上下文及操作管理员身份
+	db           *gorm.DB // 商品查询和写入使用的数据库连接
 }
 
+// productDataScopeFilter 为产品查询生成当前操作者可见的数据范围条件。
 type productDataScopeFilter interface {
+	// Build 将用户的数据范围应用到产品的部门列和所有者列，返回 SQL 条件及参数。
 	Build(ctx context.Context, input access.DataScopeInput, deptCol, ownerCol string) (string, []any)
 }
 
+// newProductDataScopeFilter 创建限定产品读写范围的数据权限过滤器。
 var newProductDataScopeFilter = func() productDataScopeFilter {
 	return access.NewDataScopeFilter()
 }
@@ -87,21 +90,10 @@ func (s *ProductService) List(params *form.ProductList) (interface{}, error) {
 // buildDataScopeCondition 构建数据权限过滤条件。
 // 展示如何在业务 service 中接入 DataScopeFilter。
 func (s *ProductService) buildDataScopeCondition() (string, []any) {
-	// 获取当前用户信息
-	uid := s.GetAdminUserId()
-
-	// 从上下文获取 AuthPrincipal 判断是否超管
-	isSuperAdmin := false
-	if ctx := s.GetCtx(); ctx != nil {
-		if principal := auth.GetAuthPrincipal(ctx); principal != nil {
-			isSuperAdmin = principal.IsSuperAdmin == global.Yes
-		}
-	}
-
 	// 构建数据权限输入
 	input := access.DataScopeInput{
-		UID:          uid,
-		IsSuperAdmin: isSuperAdmin,
+		UID:          s.GetAdminUserId(),
+		IsSuperAdmin: s.isSuperAdmin(),
 	}
 
 	// 使用 DataScopeFilter 构建过滤条件
@@ -184,27 +176,15 @@ func (s *ProductService) getUserDeptID(db *gorm.DB) (uint, error) {
 	return deptIDs[0], nil
 }
 
-func (s *ProductService) resolveWritableDeptID(db *gorm.DB, requested uint) (uint, error) {
-	if requested > 0 {
-		if err := s.ensureDeptExists(db, requested); err != nil {
-			return 0, err
-		}
-		if s.isSuperAdmin() {
-			return requested, nil
-		}
-		hasDept, err := s.userHasDirectDept(db, requested)
+// resolveWritableDeptID 根据指定或默认部门选择产品归属，并校验部门存在及写入权限。
+func (s *ProductService) resolveWritableDeptID(db *gorm.DB, requested, ownerUID uint) (uint, error) {
+	deptID := requested
+	if deptID == 0 {
+		var err error
+		deptID, err = s.getUserDeptID(db)
 		if err != nil {
 			return 0, err
 		}
-		if hasDept {
-			return requested, nil
-		}
-		return 0, e.NewBusinessError(e.InvalidParameter, "无权使用该部门")
-	}
-
-	deptID, err := s.getUserDeptID(db)
-	if err != nil {
-		return 0, err
 	}
 	if deptID == 0 {
 		return 0, e.NewBusinessError(e.DepartmentNotFound)
@@ -212,9 +192,24 @@ func (s *ProductService) resolveWritableDeptID(db *gorm.DB, requested uint) (uin
 	if err := s.ensureDeptExists(db, deptID); err != nil {
 		return 0, err
 	}
+	// 对写入后的归属套用与读/删相同的条件，保留多角色并集和“仅本人”语义。
+	condition, args := s.buildDataScopeCondition()
+	if condition != "" {
+		var allowed int64
+		target := db.Raw("SELECT ? AS dept_id, ? AS created_by", deptID, ownerUID)
+		if err := db.Table("(?) AS target_product", target).
+			Where(condition, args...).
+			Count(&allowed).Error; err != nil {
+			return 0, err
+		}
+		if allowed == 0 {
+			return 0, e.NewBusinessError(e.InvalidParameter, "无权使用该部门")
+		}
+	}
 	return deptID, nil
 }
 
+// ensureDeptExists 确认产品归属部门存在，缺失时返回部门不存在的业务错误。
 func (s *ProductService) ensureDeptExists(db *gorm.DB, deptID uint) error {
 	var department model.Department
 	err := db.Select("id").Where("id = ?", deptID).Take(&department).Error
@@ -224,28 +219,20 @@ func (s *ProductService) ensureDeptExists(db *gorm.DB, deptID uint) error {
 	return err
 }
 
-func (s *ProductService) userHasDirectDept(db *gorm.DB, deptID uint) (bool, error) {
-	uid := s.GetAdminUserId()
-	if uid == 0 {
-		return false, nil
-	}
-	var count int64
-	err := db.Model(&model.AdminUserDeptMap{}).
-		Where("uid = ? AND dept_id = ?", uid, deptID).
-		Limit(1).
-		Count(&count).Error
-	return count > 0, err
-}
-
+// isSuperAdmin 判断当前产品操作人是否具备超级管理员身份。
 func (s *ProductService) isSuperAdmin() bool {
+	if s.GetAdminUserId() == global.SuperAdminId {
+		return true
+	}
 	if ctx := s.GetCtx(); ctx != nil {
 		if principal := auth.GetAuthPrincipal(ctx); principal != nil {
-			return principal.IsSuperAdmin == global.Yes
+			return principal.UserID == global.SuperAdminId || principal.IsSuperAdmin == global.Yes
 		}
 	}
 	return false
 }
 
+// context 获取当前产品请求的上下文，无请求时使用后台上下文。
 func (s *ProductService) context() context.Context {
 	if ctx := s.GetCtx(); ctx != nil && ctx.Request != nil {
 		return ctx.Request.Context()
@@ -253,6 +240,7 @@ func (s *ProductService) context() context.Context {
 	return context.Background()
 }
 
+// dbOrDefault 获取产品服务的数据库连接并绑定当前请求上下文。
 func (s *ProductService) dbOrDefault() (*gorm.DB, error) {
 	if s.db != nil {
 		return s.db.WithContext(s.context()), nil
@@ -264,6 +252,7 @@ func (s *ProductService) dbOrDefault() (*gorm.DB, error) {
 	return db.WithContext(s.context()), nil
 }
 
+// normalizeProductName 去除产品名称首尾空白，并校验非空和字符长度限制。
 func normalizeProductName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -275,6 +264,7 @@ func normalizeProductName(name string) (string, error) {
 	return name, nil
 }
 
+// findProductForUpdate 在事务中按条件加写锁读取产品，供后续修改。
 func findProductForUpdate(tx *gorm.DB, condition string, args ...any) (*model.Product, error) {
 	product := model.NewProduct()
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(condition, args...).First(product).Error

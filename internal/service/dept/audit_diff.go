@@ -12,6 +12,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// deptDiffRules 指定部门变更审计比较的组织层级、成员数及绑定角色等字段。
 var deptDiffRules = []auditdiff.FieldRule{
 	{Field: "id", Label: "部门ID"},
 	{Field: "code", Label: "部门编码"},
@@ -25,6 +26,7 @@ var deptDiffRules = []auditdiff.FieldRule{
 	{Field: "role_ids", Label: "角色ID列表"},
 }
 
+// deptRoleBindingDiffRules 指定部门角色绑定审计的目标部门 ID 和直接角色 ID 列表。
 var deptRoleBindingDiffRules = []auditdiff.FieldRule{
 	{Field: "dept_id", Label: "部门ID"},
 	{Field: "role_ids", Label: "角色ID列表"},
@@ -102,6 +104,7 @@ func (s *DeptService) BindRoleWithAuditDiff(params *form.DeptBindRole) (string, 
 	return auditdiff.Marshal(items), nil
 }
 
+// snapshotDeptByID 按部门 ID 读取用于审计对比的部门信息。
 func (s *DeptService) snapshotDeptByID(id uint) (map[string]any, error) {
 	dept := model.NewDepartment()
 	if err := dept.GetById(id); err != nil {
@@ -134,6 +137,7 @@ func (s *DeptService) snapshotDeptByID(id uint) (map[string]any, error) {
 	}, nil
 }
 
+// snapshotDeptRoleBinding 读取部门直接绑定的角色，构造角色授权审计快照。
 func (s *DeptService) snapshotDeptRoleBinding(deptID uint) (map[string]any, error) {
 	dept := model.NewDepartment()
 	if err := dept.GetById(deptID); err != nil {
@@ -158,6 +162,7 @@ func (s *DeptService) snapshotDeptRoleBinding(deptID uint) (map[string]any, erro
 	}, nil
 }
 
+// buildDeptDiff 按部门审计规则比较前后快照并返回差异 JSON。
 func buildDeptDiff(before, after map[string]any) string {
 	items := auditdiff.BuildFieldDiff(before, after, deptDiffRules)
 	return auditdiff.Marshal(items)

@@ -29,6 +29,7 @@ var (
 	}
 )
 
+// init 为版本命令注册 JSON 格式的构建信息输出选项。
 func init() {
 	Cmd.Flags().Bool("json", false, "Output application version and build identity as JSON")
 }

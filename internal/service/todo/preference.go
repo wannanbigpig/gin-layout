@@ -13,16 +13,18 @@ import (
 )
 
 const (
+	// DefaultReminderLeadMinutes 是新用户待办提醒的默认提前分钟数。
 	DefaultReminderLeadMinutes = 24 * 60
-	MaxReminderLeadMinutes     = 30 * 24 * 60
+	// MaxReminderLeadMinutes 限制用户可以设定的待办提醒提前分钟数。
+	MaxReminderLeadMinutes = 30 * 24 * 60
 )
 
 // ReminderPreference 是待办到期提醒的用户级渠道偏好。
 type ReminderPreference struct {
-	InAppEnabled bool `json:"in_app_enabled"`
-	SMSEnabled   bool `json:"sms_enabled"`
-	SMSAvailable bool `json:"sms_available"`
-	LeadMinutes  int  `json:"lead_minutes"`
+	InAppEnabled bool `json:"in_app_enabled"` // 是否接收站内待办提醒，未设置个人偏好时默认开启
+	SMSEnabled   bool `json:"sms_enabled"`    // 是否接收短信待办提醒，默认关闭；开启时账号须已绑定手机号
+	SMSAvailable bool `json:"sms_available"`  // 启用中的账号是否已绑定可用于短信提醒的手机号
+	LeadMinutes  int  `json:"lead_minutes"`   // 个人提前提醒分钟数，0=到期时提醒
 }
 
 // GetReminderPreference 返回有效偏好；未创建记录时默认开启站内、关闭短信。
@@ -103,6 +105,7 @@ func (s *Service) UpdateReminderPreference(ctx context.Context, userID uint, inA
 	return &ReminderPreference{InAppEnabled: inAppEnabled, SMSEnabled: smsEnabled, SMSAvailable: phoneAvailable, LeadMinutes: minutes}, nil
 }
 
+// effectiveReminderLeadMinutes 返回有效的提醒提前分钟数，超出上限时使用默认值。
 func effectiveReminderLeadMinutes(value uint16) int {
 	if value > MaxReminderLeadMinutes {
 		return DefaultReminderLeadMinutes
@@ -110,6 +113,7 @@ func effectiveReminderLeadMinutes(value uint16) int {
 	return int(value)
 }
 
+// reminderSMSPhoneAvailable 判断启用中的用户账号是否具备短信提醒所需的手机号。
 func reminderSMSPhoneAvailable(db *gorm.DB, userID uint) (bool, error) {
 	var fullPhone string
 	err := db.Model(&model.AdminUser{}).
@@ -122,6 +126,7 @@ func reminderSMSPhoneAvailable(db *gorm.DB, userID uint) (bool, error) {
 	return strings.TrimSpace(fullPhone) != "", nil
 }
 
+// boolToUint8 将提醒偏好中的布尔开关转换为数据库的零或一。
 func boolToUint8(value bool) uint8 {
 	if value {
 		return 1

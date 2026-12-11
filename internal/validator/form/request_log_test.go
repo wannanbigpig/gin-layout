@@ -16,13 +16,15 @@ func TestRequestLogListAllowsKnownHTTPMethod(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	req := httptest.NewRequest(http.MethodGet, "/?method=GET", nil)
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	ctx.Request = req
-
-	payload := NewRequestLogListQuery()
-	if err := ctx.ShouldBindQuery(payload); err != nil {
-		t.Fatalf("expected method=GET to pass validation, got %v", err)
+	for _, method := range []string{http.MethodGet, http.MethodTrace, http.MethodConnect} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/?method="+method, nil)
+		if err := ctx.ShouldBindQuery(NewRequestLogListQuery()); err != nil {
+			t.Errorf("list filter %s: %v", method, err)
+		}
+		if err := ctx.ShouldBindQuery(NewRequestLogExportQuery()); err != nil {
+			t.Errorf("export filter %s: %v", method, err)
+		}
 	}
 }
 
@@ -32,13 +34,13 @@ func TestRequestLogListRejectsUnknownHTTPMethod(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	req := httptest.NewRequest(http.MethodGet, "/?method=TRACE", nil)
+	req := httptest.NewRequest(http.MethodGet, "/?method=ANY", nil)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = req
 
 	payload := NewRequestLogListQuery()
 	if err := ctx.ShouldBindQuery(payload); err == nil {
-		t.Fatal("expected method=TRACE to fail validation")
+		t.Fatal("expected method=ANY to fail validation")
 	}
 }
 
@@ -48,13 +50,13 @@ func TestRequestLogListAllowsKnownRequestKind(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	req := httptest.NewRequest(http.MethodGet, "/?request_kind=websocket", nil)
+	req := httptest.NewRequest(http.MethodGet, "/?request_kind=2", nil)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = req
 
 	payload := NewRequestLogListQuery()
 	if err := ctx.ShouldBindQuery(payload); err != nil {
-		t.Fatalf("expected request_kind=websocket to pass validation, got %v", err)
+		t.Fatalf("expected request_kind=2 to pass validation, got %v", err)
 	}
 }
 
@@ -64,13 +66,13 @@ func TestRequestLogListRejectsUnknownRequestKind(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	req := httptest.NewRequest(http.MethodGet, "/?request_kind=grpc", nil)
+	req := httptest.NewRequest(http.MethodGet, "/?request_kind=99", nil)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = req
 
 	payload := NewRequestLogListQuery()
 	if err := ctx.ShouldBindQuery(payload); err == nil {
-		t.Fatal("expected request_kind=grpc to fail validation")
+		t.Fatal("expected request_kind=99 to fail validation")
 	}
 }
 
@@ -80,13 +82,16 @@ func TestRequestLogListAllowsWebsocketAndConnectionScope(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	req := httptest.NewRequest(http.MethodGet, "/?request_kind=websocket&execution_time_scope=connection", nil)
+	req := httptest.NewRequest(http.MethodGet, "/?request_kind=2&execution_time_scope=2", nil)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = req
 
 	payload := NewRequestLogListQuery()
 	if err := ctx.ShouldBindQuery(payload); err != nil {
 		t.Fatalf("expected websocket/connection query to pass validation, got %v", err)
+	}
+	if payload.RequestKind != 2 || payload.ExecutionTimeScope != 2 {
+		t.Fatalf("unexpected bound filters: %#v", payload)
 	}
 }
 
@@ -112,19 +117,19 @@ func TestRequestLogListRejectsUnknownExecutionTimeScope(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	req := httptest.NewRequest(http.MethodGet, "/?execution_time_scope=duration", nil)
+	req := httptest.NewRequest(http.MethodGet, "/?execution_time_scope=99", nil)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = req
 
 	payload := NewRequestLogListQuery()
 	if err := ctx.ShouldBindQuery(payload); err == nil {
-		t.Fatal("expected execution_time_scope=duration to fail validation")
+		t.Fatal("expected execution_time_scope=99 to fail validation")
 	}
 }
 
 func TestRequestLogListScopeQueryValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, scope := range []string{"", "regular", "all", "important", "changes", "failed", "high_risk", "self_reads"} {
+	for expected, scope := range []string{"", "1", "2", "3", "4", "5", "6", "7"} {
 		t.Run("valid_"+scope, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("GET", "/?scope="+scope, nil)
@@ -132,8 +137,8 @@ func TestRequestLogListScopeQueryValidation(t *testing.T) {
 			if err := ctx.ShouldBindQuery(params); err != nil {
 				t.Fatalf("scope %q should be valid: %v", scope, err)
 			}
-			if params.Scope != scope {
-				t.Fatalf("scope = %q, want %q", params.Scope, scope)
+			if int(params.Scope) != expected {
+				t.Fatalf("scope = %d, want %d", params.Scope, expected)
 			}
 		})
 	}

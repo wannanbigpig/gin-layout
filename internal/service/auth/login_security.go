@@ -18,14 +18,17 @@ import (
 )
 
 const (
+	// defaultLoginMaxFailures 是未配置时触发账号锁定的失败次数阈值。
 	defaultLoginMaxFailures = 5
+	// defaultLoginLockMinutes 是未配置时账号锁定持续的分钟数。
 	defaultLoginLockMinutes = 15
 )
 
+// loginLockPolicy 定义登录失败次数阈值和达到阈值后的锁定时长。
 type loginLockPolicy struct {
-	Enabled      bool
-	MaxFailures  int
-	LockDuration time.Duration
+	Enabled      bool          // 登录失败锁定默认开启，关闭后跳过失败计数和登录时的锁定检查
+	MaxFailures  int           // 触发账号锁定的连续登录失败次数
+	LockDuration time.Duration // 达到失败阈值后禁止登录的时长
 }
 
 // CheckLoginAllowed 校验账号当前是否允许继续登录。
@@ -52,6 +55,7 @@ func (s *LoginService) HandleLoginFailure(username, failReason string, logInfo L
 	return nil
 }
 
+// ensureLoginAllowed 在启用登录锁定时检查账号是否仍在锁定期内。
 func (s *LoginService) ensureLoginAllowed(username string) error {
 	policy := s.loginLockPolicy()
 	if !policy.Enabled {
@@ -79,11 +83,8 @@ func (s *LoginService) ensureLoginAllowed(username string) error {
 		return nil
 	}
 	if !state.LockUntil.Time.After(now) {
-		// 锁已过期后清空状态，避免残留失败计数影响后续判断。
-		if state.FailCount > 0 || state.LockUntil != nil {
-			if clearErr := s.clearLoginFailState(username); clearErr != nil {
-				log.Warn("清除登录锁定状态失败", zap.String("username", username), zap.Error(clearErr))
-			}
+		if clearErr := s.clearLoginFailState(username, state.LockUntil); clearErr != nil {
+			log.Warn("清除登录锁定状态失败", zap.String("username", username), zap.Error(clearErr))
 		}
 		return nil
 	}
@@ -95,6 +96,7 @@ func (s *LoginService) ensureLoginAllowed(username string) error {
 	return e.NewBusinessErrorWithKey(e.LoginAccountLocked, e.MsgKeyAuthAccountLocked, remainingMinutes)
 }
 
+// incrementLoginFailState 在启用锁定策略时记录本次失败并更新账号锁定状态。
 func (s *LoginService) incrementLoginFailState(username string) error {
 	policy := s.loginLockPolicy()
 	if !policy.Enabled {
@@ -123,7 +125,8 @@ func (s *LoginService) incrementLoginFailState(username string) error {
 	return nil
 }
 
-func (s *LoginService) clearLoginFailState(username string) error {
+// clearLoginFailState 清除指定账号的登录失败状态；只有成功登录可传 nil，不限制旧锁值。
+func (s *LoginService) clearLoginFailState(username string, expiredLock *utils.FormatDate) error {
 	username = strings.TrimSpace(username)
 	if username == "" {
 		return nil
@@ -139,13 +142,19 @@ func (s *LoginService) clearLoginFailState(username string) error {
 		}
 		return err
 	}
-	return db.Model(state).Where("username = ?", username).Updates(map[string]any{
+	query := db.Model(state).Where("username = ?", username)
+	if expiredLock != nil {
+		// 另一请求已清理旧锁并重新开始计数时，不能覆盖其新失败状态。
+		query = query.Where("lock_until = ?", expiredLock)
+	}
+	return query.Updates(map[string]any{
 		"fail_count":     0,
 		"lock_until":     nil,
 		"last_failed_at": nil,
 	}).Error
 }
 
+// loginLockPolicy 读取并规范化登录锁定开关、失败阈值和锁定时长。
 func (s *LoginService) loginLockPolicy() loginLockPolicy {
 	policy := loginLockPolicy{
 		Enabled:      sys_config.BoolValue(sys_config.AuthLoginLockEnabledConfigKey, true),
@@ -161,6 +170,7 @@ func (s *LoginService) loginLockPolicy() loginLockPolicy {
 	return policy
 }
 
+// shouldCountLockFailure 判断本次认证错误是否计入账号的登录失败次数。
 func (s *LoginService) shouldCountLockFailure(err error) bool {
 	var businessErr *e.BusinessError
 	if !stderrors.As(err, &businessErr) {
@@ -174,6 +184,7 @@ func (s *LoginService) shouldCountLockFailure(err error) bool {
 	}
 }
 
+// applyLoginFailState 累加账号失败次数，达到阈值时按策略设置锁定期限。
 func applyLoginFailState(state *model.LoginSecurityState, now time.Time, policy loginLockPolicy) {
 	if state == nil {
 		return
@@ -190,6 +201,7 @@ func applyLoginFailState(state *model.LoginSecurityState, now time.Time, policy 
 	}
 }
 
+// isTableNotFoundErr 判断数据库错误是否表示所需的数据表尚不存在。
 func isTableNotFoundErr(err error) bool {
 	if err == nil {
 		return false

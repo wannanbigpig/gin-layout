@@ -2,6 +2,7 @@ package audit
 
 import "testing"
 
+// TestRuntimeMetricsSnapshotTracksAuditOutcomes 验证审计接收、入队、持久化和丢弃事件分别反映在运行指标中。
 func TestRuntimeMetricsSnapshotTracksAuditOutcomes(t *testing.T) {
 	before := RuntimeMetrics()
 	RecordAccepted()

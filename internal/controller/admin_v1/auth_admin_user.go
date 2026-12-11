@@ -12,7 +12,7 @@ import (
 
 // AdminUserController 管理员用户控制器
 type AdminUserController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewAdminUserController 创建管理员用户控制器实例
@@ -39,6 +39,7 @@ func (api AdminUserController) UpdateProfile(c *gin.Context) {
 	})
 }
 
+// ProfileSecurityOptions 返回个人账号安全设置所需的验证选项。
 func (api AdminUserController) ProfileSecurityOptions(c *gin.Context) {
 	result, err := admin.NewAdminUserService().ProfileSecurityOptions()
 	if err != nil {
@@ -48,6 +49,7 @@ func (api AdminUserController) ProfileSecurityOptions(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// SendProfileCode 为当前管理员申请个人账号安全操作的短信验证码。
 func (api AdminUserController) SendProfileCode(c *gin.Context) {
 	params := form.NewProfileCodeRequest()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -61,6 +63,7 @@ func (api AdminUserController) SendProfileCode(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// ChangePhone 更换当前管理员的登录手机号。
 func (api AdminUserController) ChangePhone(c *gin.Context) {
 	uid := api.GetCurrentUserID(c)
 	handleAuditWrite(api.Api, c, form.NewChangeProfilePhone, func(p *form.ChangeProfilePhone) (string, error) {
@@ -84,6 +87,7 @@ func (api AdminUserController) GetUserMenuInfo(c *gin.Context) {
 func (api AdminUserController) Create(c *gin.Context) {
 	handleAuditWrite(api.Api, c, form.NewCreateAdminUser, func(p *form.CreateAdminUser) (string, error) {
 		service := admin.NewAdminUserService()
+		service.SetCtx(c)
 		service.SetAdminUserId(api.GetCurrentUserID(c))
 		return service.CreateWithAuditDiff(p)
 	})
@@ -124,7 +128,10 @@ func (api AdminUserController) Options(c *gin.Context) {
 		return
 	}
 
-	result, err := admin.NewAdminUserService().Options(params.Keyword)
+	svc := admin.NewAdminUserService()
+	svc.SetCtx(c)
+	svc.SetAdminUserId(api.GetCurrentUserID(c))
+	result, err := svc.Options(params.Keyword)
 	if err != nil {
 		api.Err(c, err)
 		return

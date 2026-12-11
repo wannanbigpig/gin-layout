@@ -18,17 +18,17 @@ import (
 type profileOTPStub struct {
 	consumeCalls int
 	consumeErr   error
-	purpose      string
+	purpose      uint8
 	phone        string
 	challenge    string
 	code         string
 }
 
-func (*profileOTPStub) Send(context.Context, uint, string, string, string, string, sms.Config) (*auth.SMSCodeResult, error) {
+func (*profileOTPStub) Send(context.Context, uint, uint8, string, string, string, sms.Config) (*auth.SMSCodeResult, error) {
 	return &auth.SMSCodeResult{}, nil
 }
 
-func (s *profileOTPStub) Consume(_ context.Context, uid uint, purpose, countryCode, phone, challengeID, code string, _ sms.Config) error {
+func (s *profileOTPStub) Consume(_ context.Context, uid uint, purpose uint8, countryCode, phone, challengeID, code string, _ sms.Config) error {
 	s.consumeCalls++
 	if uid != 7 || purpose != s.purpose || countryCode != "86" || phone != s.phone || challengeID != s.challenge || code != s.code {
 		return errors.New("unexpected challenge binding")
@@ -36,6 +36,7 @@ func (s *profileOTPStub) Consume(_ context.Context, uid uint, purpose, countryCo
 	return s.consumeErr
 }
 
+// TestChangePhoneRequiresPasswordAndConditionalNewPhoneOTP 验证换号需校验当前密码，短信启用时还需校验新号码，成功后保存号码并撤销旧会话。
 func TestChangePhoneRequiresPasswordAndConditionalNewPhoneOTP(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -103,6 +104,7 @@ func TestChangePhoneRequiresPasswordAndConditionalNewPhoneOTP(t *testing.T) {
 	}
 }
 
+// TestProfileSecurityOptionsFailsClosedOnConfigError 验证读取安全配置失败时返回错误并阻止换号。
 func TestProfileSecurityOptionsFailsClosedOnConfigError(t *testing.T) {
 	previous := profileSMSSettings
 	profileSMSSettings = func() (sms.Config, error) { return sms.Config{}, errors.New("config unavailable") }
@@ -115,6 +117,7 @@ func TestProfileSecurityOptionsFailsClosedOnConfigError(t *testing.T) {
 	}
 }
 
+// TestUpdateProfilePasswordRequiresBoundPhoneCodeWhenEnabled 验证开启短信验证后，缺少有效的绑定手机号验证码时保留原密码。
 func TestUpdateProfilePasswordRequiresBoundPhoneCodeWhenEnabled(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {

@@ -42,6 +42,7 @@ func (r *DesensitizeRule) Apply(s string) string {
 	return r.applyToPart(s)
 }
 
+// applyToPart 按字符保留配置的前后缀，并用指定掩码替换中间部分。
 func (r *DesensitizeRule) applyToPart(s string) string {
 	runes := []rune(s)
 	length := len(runes)
@@ -73,6 +74,7 @@ func (r *DesensitizeRule) applyToPart(s string) string {
 	return result.String()
 }
 
+// min 返回两个长度中较小的值，用于限制保留字符数。
 func (r *DesensitizeRule) min(a, b int) int {
 	if a < b {
 		return a

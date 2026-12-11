@@ -24,7 +24,7 @@
   <img src="https://github.com/wannanbigpig/gin-layout/actions/workflows/codeql.yml/badge.svg" alt="codeql" />
   <img src="https://goreportcard.com/badge/github.com/wannanbigpig/gin-layout" alt="go report card" />
   <img src="https://img.shields.io/github/license/wannanbigpig/gin-layout" alt="license" />
-  <img src="https://img.shields.io/badge/Go-%3E%3D1.27.2-blue.svg" alt="go version" />
+  <img src="https://img.shields.io/badge/Go-%3E%3D1.27.4-blue.svg" alt="go version" />
 </div>
 
 <br />
@@ -70,7 +70,7 @@
 
 ### 1. 环境要求
 
-- `Go >= 1.27.2`
+- `Go >= 1.27.4`
 - `MySQL >= 8.0`
 - `Redis >= 6.2`（可选；启用 WebSocket ticket、Redis 缓存驱动、队列或分布式锁时需要）
 
@@ -160,7 +160,7 @@ queue:
 
 ### 4. 执行迁移并同步接口
 
-配置完成且 MySQL 可连接后，依次校验迁移、执行迁移并同步接口权限元数据：
+以下初始化命令仅用于全新空库。v0.10.x 及更早版本没有原地升级路径，需要保留数据时请继续使用旧程序和旧库。已确认按 v0.11.0 基准重建的开发库可跳过初始化。[v0.11.0 数据库切换说明](docs/upgrades/0.11.0.md)
 
 ```bash
 go run main.go -c ./config.yaml command migrate check
@@ -203,13 +203,26 @@ make dev-service
 make dev-worker
 ```
 
+开发定时任务时，在项目根目录的另一个终端启动 `cron`。
+
+```bash
+make dev-cron
+```
+
+启用 `queue.enable=true` 后，也可以在项目根目录并行启动 `service`、`worker` 和 `cron`。
+
+```bash
+make -j3 dev-service dev-worker dev-cron
+```
+
 注意：
 
 - `make dev-service` 使用根目录的 [`.air.toml`](./.air.toml) 启动 API 服务热更新。
-- `make dev-service` / `make dev-worker` 都会显式传入 `-c ./config.yaml`，请先确保项目根目录已存在 `config.yaml`。
+- 三个 Air 入口都会显式传入 `-c ./config.yaml`，请先确保项目根目录已存在 `config.yaml`。
 - `make dev-worker` 使用 [`.air.worker.toml`](./.air.worker.toml) 启动 worker 热更新，二进制和构建日志与 service 隔离，避免互相覆盖。
 - 不要在运行 `make dev-worker` 的同时，再手动执行 `go run main.go worker` 或启动其他 worker 进程，否则会出现多个 worker 并发消费同一队列。
 - worker 热更新会重启进程，执行中的任务可能被队列机制重试一次；这是开发环境的预期行为。
+- `make dev-cron` 使用 [`.air.cron.toml`](./.air.cron.toml)。保存 Go 源文件后，Air 会重新编译，向旧 `cron` 发送 `SIGINT`，并给它最多 12 秒退出。切换前先停止手动启动的 `cron` 并等它退出，避免重复调度。
 
 ### 6. 验证服务
 
@@ -229,9 +242,73 @@ curl http://127.0.0.1:9001/health/readiness
 
 安全策略声明在路由组上，子路由默认继承。`api.is_auth` 仍保留为 `0/1/2` 兼容投影并由 `api-route` 同步，不允许在接口权限编辑页修改；新增路由时应选择 `SecurityPublic`、`SecurityRefreshCookie`、`SecurityWebSocketTicket`、`SecurityAccessToken` 或 `SecurityAccessTokenPermission`。
 
+`Any("item", "接口名称", handler)` 调用 Gin 原生 `Any` 注册。所有匹配的方法共用一条 `method=ANY` 的 API 记录和一项权限。审计日志记录实际请求方法，`OPTIONS` 沿用全局 CORS 处理。同一路径需要按方法分别授权时，分别声明 `GET`、`POST` 等路由。
+
+#### HTTP 限流
+
+Gin 引擎在解析身份后执行全局规则 `api-throttle`。已验证会话按用户 ID 计数，其余按客户端 IP 计数。每个身份对每个 HTTP 方法和路由模板在任意连续一分钟内最多请求 60 次。例如，`GET /file/a` 和 `GET /file/b` 匹配同一条 `GET /file/:uuid` 路由时，共用这 60 次额度。密码登录、短信登录和登录验证码发送各自使用默认额度。短信验证码发送还受业务层配额控制。
+
+```go
+const apiThrottle = "api-throttle"
+
+named := middleware.NamedFor(catalog.ExcludesMiddleware)
+middlewares := []gin.HandlerFunc{
+    // ... 身份和语言解析等已有中间件
+    named(apiThrottle, middleware.RateLimit(60, time.Minute)),
+    // ... 后续中间件
+}
+engine.Use(middlewares...)
+```
+
+路由或路由组可以用 `WithoutMiddleware("api-throttle")` 排除全局限流，子路由继承组的排除声明。要替换规则，先按名排除，再用 `UseMiddleware` 或 `UseNamedMiddleware` 挂载新规则。直接追加的规则与继承的规则同时生效。组内默认各接口独立计数，第三个参数传 `true` 时，继承该规则的接口共享额度，例如 `middleware.RateLimit(20, time.Minute, true)`。超过额度时返回 HTTP `429`，`Retry-After` 表示需要等待的秒数。
+
+滑动窗口在放行和拒绝时都返回以下响应头。
+
+| 响应头 | 含义 |
+| --- | --- |
+| `X-RateLimit-Limit` | 该规则在一个窗口内允许的请求数。 |
+| `X-RateLimit-Remaining` | 本次检查后剩余的请求次数。 |
+| `X-RateLimit-Reset` | 下一份额度恢复的时间，使用 GMT 的 HTTP-date 格式，向上取整到秒。 |
+
+规则叠加时，放行响应展示剩余额度最少的规则。剩余次数相同则取恢复较晚的规则。限流返回的 `429` 展示实际拦截请求的规则，并通过 `Cache-Control: no-store` 禁止缓存。允许的跨域请求可读取这三个响应头和 `Retry-After`，包括携带凭证或使用自定义 `app.cors_expose_headers` 列表的请求。
+
+默认部署中，`permission` 组沿用全局的 60 次额度。下面的示例将组内每个接口设为每分钟 20 次，`list` 单独设为每分钟 10 次。
+
+```go
+group := RouteGroupDef{
+    Prefix:    "permission",
+    GroupCode: "permission",
+    Routes: []RouteDef{
+        POST("update", "更新接口", deps.Api.Update),
+        GET("list", "接口列表", deps.Api.List).
+            WithoutMiddleware(apiThrottle).
+            UseMiddleware(middleware.RateLimit(10, time.Minute)),
+        GET("options", "接口选项", deps.Api.Options),
+    },
+}.WithoutMiddleware(apiThrottle).
+    UseNamedMiddleware(apiThrottle, middleware.RateLimit(20, time.Minute))
+```
+
+限流使用 `cache.driver`。默认的 `memory` 让每个 API 实例独立计数，`redis` 让多个实例共享额度。运行中 Redis 限流请求失败时，当前实例使用本地内存滑动窗口。切换驱动后需重启进程。
+
+全局规则的 Redis 计数键使用稳定的挂载标识 `engine:api-throttle`。从旧版本滚动升级时，新旧实例分别计数；最后一个旧实例停止后，旧窗口内的请求会在一分钟内过期。
+
+旧 Go 路由声明若需保留每秒补充 20 个令牌、突发容量 40 的行为，请将 `RateLimit(20, 40)` 改为 `middleware.TokenBucket(20, 40)`。新版 `RateLimit` 的第二个参数是 `time.Duration`，裸整数 `40` 表示 40 纳秒。
+
+从旧版本升级时可移除 `app.rate_limit_driver`、`app.rate_limit_enabled`、`app.rate_limit_rps`、`app.rate_limit_burst` 和 `app.login_rate_limit_*`。原先仅为限流启用 Redis 的部署，如需继续共享额度，应将 `cache.driver` 设为 `redis`，业务缓存也将使用 Redis。
+
 ### 数据库关系是权限真相
 
 当前权限模型采用“数据库关系为真相，Casbin 负责最终接口判定”的方式。角色、部门、菜单和 API 的业务关系以数据库为准，`rebuild-user-permissions` 命令会按这些关系重建用户最终 API 权限。
+
+账号开启 `is_super_admin` 后拥有全部管理功能和全部部门的数据权限，无需绑定角色。默认账号 ID 1 的超级管理员身份和直接角色绑定均为只读。其他管理员可以显式提交 `role_ids: []` 清空直接角色，部门与岗位继承的角色继续生效。
+
+岗位管理使用全局岗位目录。进入「权限管理 → 岗位管理」维护岗位和绑定的角色，再从管理员列表的「分配岗位」选择所属部门。一次保存只替换该人在一个部门的岗位，传空数组可解除该部门全部任职。岗位停用会停止授予权限并保留任职记录；离开部门后再次加入需重新分配岗位。岗位仍有人员任职时不能删除。
+
+岗位授予的角色与个人、部门角色合并去重。对接入数据范围的业务接口，岗位带来的操作以任职部门为上限；同一个人在甲部门的编辑权限不会借用乙部门的查看范围。未区分部门的系统功能（如系统参数）仍按其全局语义授权。角色预览显示菜单、按钮、角色数据范围和受影响人数。岗位是唯一授权来源时，不能把任职期间的权限写成账号直接角色或部门长期角色。岗位、文章及其目录已纳入 v0.11.0 的初始化基准。新库执行 `command migrate up` 和 `command api-route -y` 后，再启用各服务实例。
+
+
+新库初始化时创建默认管理员账号和默认部门，初始账号的直接角色列表为空。
 
 ### 多实例鉴权与撤权
 
@@ -242,7 +319,33 @@ curl http://127.0.0.1:9001/health/readiness
 
 **只有写入实例连不上 Redis 时**，撤权接口仍可在 MySQL 提交成功后返回成功。其他实例此时可能继续按 Redis 中的旧版本放行。版本键的 TTL 和各实例从 MySQL 刷新策略的周期均为 **30 秒**。从撤权接口返回成功算起，通常在约一个刷新周期内生效，实际时间取决于剩余 TTL 和策略加载耗时，前提是数据库读取成功。双实例测试中，另一实例使用同一枚 JWT 首次返回 `403` 的时间分别为 28.1、19.3 和 9.2 秒。如果断开 Redis 的是鉴权实例，它会直接从 MySQL 读到已提交的撤权。
 
-升级到含权限版本校验的版本时，必须先执行 `command migrate up` 创建 `permission_policy_versions`，再启动或滚动替换 `service` 实例；缺少该表时权限判定会按 fail-closed 拒绝，并在日志中报告迁移缺失。
+`init_table` 创建权限版本表 `permission_policy_versions`，`init_data` 写入初始版本。缺少该表时，服务会拒绝需要权限判定的请求并记录错误。
+
+### 文章管理和站内阅读
+
+在「内容管理 → 文章管理」保存 Markdown 工作稿，点击「发布」送审。审核通过后，该修订按设置的阅读范围生效。审核人须与编辑人、提交人不同，并同时拥有 `article:approve` 和相应范围的发布权限。公开发布用 `article:publishPublic`，部门范围发布用 `article:publish`。作者可根据退回意见修改后再发。改稿、送审和退回期间，读者仍可查看前一份发布版。
+
+在「内容管理 → 文章标签」维护文章标签，在「内容管理 → 文章类目」维护文章专用类目。文章可选一个类目及多个 `article` 标签。编辑人员用文章权限加载候选项，标签维护另授 `articleTag:*` 的对应权限。已发布版本和历史修订保留各自的类目、标签名称。停用项可以保留在原稿中，新增选择只显示启用项。其他业务接入时复用同一张标签表、目录服务和管理组件，详见[业务标签接入规范](docs/BUSINESS_TAGS.md)。
+
+新文章默认公开，发布后所有登录用户均可在「文章中心」阅读。发布范围也可以设为仅归属部门或指定部门，仅相应部门成员可读。文章中心的列表、正文和附件接口均需登录。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /admin/v1/article-center/list` | 分页查询本人可读的已发布文章，支持 `page`、`per_page`、`keyword`、`category_id`、`tag_id` 及历史类目名称 `category` |
+| `GET /admin/v1/article-center/detail?id=12` | 读取当前发布版本的 Markdown 正文和附件清单 |
+| `GET /admin/v1/article-center/attachment?id=12&uuid=…` | 按该文章当前发布版本的阅读范围读取附件，正文中的嵌图使用 `attachment:UUID` 引用 |
+
+使用对象存储时，文章附件使用私有桶，客户端通过文章附件接口读取。
+
+文章下架后，读者不能再从文章中心访问正文和附件。重新发布为部门可见时，正文和附件同步采用新的部门范围。
+
+### 工单中心与流程管理
+
+在「工单管理 → 流程管理」配置请假、报销、采购、通用协作四种预设，也可以新建模板。选定申请部门、表单字段和顺序节点。节点可以跟随发起部门或指定受理部门，经办人可以是指定成员、该部门的指定岗位或部门受理队列。指定人员可以预设备用岗位，原审批人失去资格时由同部门替补接手。预览选定部门的真实候选人后发布，发布前的草稿不会出现在发起入口。
+
+在「工单管理 → 工单中心」选择本人所属部门发起申请。处理人可认领，主管可以在同一节点的合格候选人中指派或转派。经办人通过、驳回或退回补充，申请人重新提交保留原轮次记录并从第一步重审。后续模板发布或停用只影响新申请。私有附件每次打开都按工单当前关系鉴权。
+
+申请人不能审批自己的申请。移出岗位或处理部门后，同一会话再次办理时会复核资格，失效认领和对应个人待办被释放。授权角色、首次启用和迁移方式见 [v0.11.0 配置与验收说明](docs/upgrades/0.11.0.md)。
 
 ### 业务缓存
 
@@ -267,7 +370,7 @@ queue:
 
 切换驱动后重启各进程。选择 Redis 时，三类进程都在启动前检查连接，失败就退出，即使已允许 HTTP 降级启动。运行中 Redis 断连会使 readiness 返回未就绪。已到达实例的普通缓存查询可以回源 MySQL。系统参数的运行时规则在启动时加载，收到通知后刷新，并每 30 秒回源校准。滚动升级若改变通道命名，旧版与新版会收不到彼此的通知，应协调重启全部进程后再恢复流量。
 
-API 元数据兼容历史 Hash `api_info_map`，请为不同部署分配独立逻辑库。内存模式下，每个进程的 API 元数据条目从本地回填起 30 秒过期。其他进程修改元数据后，本实例在条目过期前仍可能读到旧值。Redis 模式在更新后整体替换路由快照，并设置 30 秒固定过期时间，以补偿写实例偶发断线。普通系统参数的内部读取使用业务缓存。管理端按键读取参数值时，从同一条 MySQL 记录获取值和敏感标记，避免缓存故障期间沿用旧的公开状态。审计脱敏规则仍由各进程接收通知并每 30 秒校准。限流、队列与分布式锁沿用各自配置。
+API 元数据兼容历史 Hash `api_info_map`，请为不同部署分配独立逻辑库。内存模式下，每个进程的 API 元数据条目从本地回填起 30 秒过期。其他进程修改元数据后，本实例在条目过期前仍可能读到旧值。Redis 模式在更新后整体替换路由快照，并设置 30 秒固定过期时间，以补偿写实例偶发断线。普通系统参数的内部读取使用业务缓存。管理端按键读取参数值时，从同一条 MySQL 记录获取值和敏感标记，避免缓存故障期间沿用旧的公开状态。审计脱敏规则仍由各进程接收通知并每 30 秒校准。HTTP 限流与业务缓存共用驱动。队列与分布式锁使用各自的配置。
 
 新增查询缓存时，在 service 中调用 `cache.GetOrLoad(ctx, cache.Default(), cache.Key(...), ttl, load)`。键应包含所有影响结果的维度，数据库事务提交后删除受影响的键。普通查询允许并发旧读在 TTL 内回填，权限敏感结果沿用共享版本并在回填后复核。
 
@@ -305,8 +408,9 @@ go run main.go service --help
 | `go run main.go -c ./config.yaml worker` | 启动 Asynq 异步任务消费进程 |
 | `go run main.go -c ./config.yaml cron` | 启动定时任务 |
 | `go run main.go command demo` | 运行示例命令 |
-| `go run main.go -c ./config.yaml command gen --from=gen/specs/product.yaml` | 从表结构或 YAML 生成 CRUD 代码 |
+| `go run main.go -c ./config.yaml command gen --from=docs/examples/scaffold-product.yml --dry-run` | 从随仓示例预览 CRUD 生成文件；正式生成时去掉 `--dry-run` |
 | `go run main.go -c ./config.yaml command gen-openapi` | 从声明式路由 Catalog 生成 `docs/openapi.yaml` |
+| `go run . command release-check` | 校验发布版本、API 和错误码变更。仅 v0.10.3 → v0.11.0 的基准切换逐份校验包含岗位、文章、目录和工单流程的四份初始化 SQL。后续版本与上一发布标签逐文件比对，改写或删除历史迁移会失败。 |
 | `go run main.go -c ./config.yaml command api-route -y` | 扫描声明式路由树并重建 `api` 路由表 |
 | `go run main.go -c ./config.yaml command rebuild-user-permissions -y` | 按数据库关系重建用户最终 API 权限 |
 | `go run main.go -c ./config.yaml command init-system` | 清空当前配置数据库对象并重建系统数据 |
@@ -328,6 +432,7 @@ go run main.go -c /path/to/config.yaml command init-system
 
 补充说明：
 
+- CRUD 生成器的 `--table` 要求唯一的自增整数主键 `id`，以及日期时间列 `created_at`、`updated_at`。有 `deleted_at` 的表使用整数时间戳软删除，`0` 表示未删除。缺少该列时生成不可恢复的物理删除。YAML 新建表仍使用软删除。
 - `api-route`、`rebuild-user-permissions` 默认会二次确认；自动化场景可以显式加 `-y`
 - `init-system` 是高危重置命令，会清空当前配置数据库对象并重建系统数据；执行前会用红色提示当前环境、MySQL host、port、database、username、table_prefix，并要求确认已备份和输入当前库名
 - `init-system -y` 只跳过普通确认，不能单独跳过高危确认；自动化场景必须同时传入 `--backup-confirmed --confirm-database <mysql.database>`，例如：
@@ -337,7 +442,7 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 ```
 
 - 新增内置异步任务或定时任务上线后，不要执行 `init-system`；使用 `command task sync-definitions` 同步任务定义，再用 `scan-async` / `scan-cron` 检查任务是否已在表中。同步只更新代码定义字段，会保留线上 `status`、`cron_spec`、是否允许手动触发、是否允许重试和记录策略等运营配置。
-- `20260916000001_add_refresh_session_lookup_index` 是独立的 refresh-token 查询索引迁移。部署时先执行 `go run main.go -c ./config.yaml command migrate up`，再在获授权的目标环境执行 `go run main.go -c ./config.yaml command api-route -y` 同步包含新路由的 API 表和权限。
+- v0.11.0 保留 `init_table` 与 `init_data` 两组初始化文件的原名。前者建表及索引，后者写入默认业务数据。旧库游标可能与新库相同，禁止使用 `migrate force` 切换基准。
 
 ## 配置说明
 
@@ -357,6 +462,7 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 | --- | --- |
 | `app.base_path` | 日志、上传文件等本地路径的基础目录；未配置时默认按 `GO_ENV` 选择（development=当前工作目录，其他=可执行文件目录） |
 | `app.max_request_body_mb` | 普通 API 请求体上限，默认 `16` MB |
+| `app.request_body_read_timeout`、`app.upload_body_read_timeout` | 读取完整请求体的时限，普通 API 默认 `30s`，本地上传默认 `5m` |
 | `app.max_upload_body_mb` | 本地 `multipart` 上传的整个请求体上限，默认 `256` MB；包含全部文件和表单字段，不替代 `storage.max_file_size_mb` 的单文件限制 |
 | `app.allow_degraded_startup` | 仅对 `service` 生效，允许依赖未就绪时启动 HTTP 服务。显式选择 Redis 缓存时仍须通过 Redis 启动检查 |
 | `app.base_url` | 文件访问 URL 前缀，用于生成公开文件地址 |
@@ -364,8 +470,9 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 | `jwt.secret_key` | 必填；生产环境不能使用弱占位值 |
 | `security.credential_encryption_key` | 保存短信、OSS 等业务凭据前必填的独立随机主密钥，建议通过 `${CREDENTIAL_ENCRYPTION_KEY}` 注入；各用途使用独立派生密钥，所有实例必须一致，变更需协调重启并迁移 `enc:v1` 密文 |
 | `jwt.ttl` / `jwt.refresh_token_ttl` / `jwt.refresh_cookie_*` | Access Token 生命周期、Refresh Token Cookie 生命周期与浏览器策略；`jwt.refresh_ttl` 已废弃 |
-| `mysql` | 数据库开关与连接信息 |
-| `cache.driver` | 业务缓存驱动，默认 `memory`，多实例选择 `redis`，切换后重启进程 |
+| `mysql` | 使用 utf8mb4 和固定业务表名，table_prefix 必须为空。不同部署使用独立数据库。 |
+| `mongodb` | 可选 MongoDB 连接，默认关闭，配置变更在进程重启后生效 |
+| `cache.driver` | 业务缓存与 HTTP 限流共用的驱动，默认 `memory`，选择 `redis` 可跨实例共享，切换后重启进程 |
 | `redis` | 共享 Redis 连接、黑名单和分布式锁配置 |
 | `queue.use_default_redis` | `true` 复用 `redis.*`；`false` 时改用 `queue.redis.*` 独立连接 |
 | `queue` | Asynq 异步任务开关、队列命名空间、并发度、优先级和审计日志重试策略 |
@@ -373,7 +480,49 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 | `todo.reminder_enabled` / `todo.reminder_sms_enabled` / `todo.reminder_catchup_minutes` | 待办提醒总开关、短信渠道总开关和 Cron 停机后的逾期补偿窗口，保存在 `sys_config`；短信默认关闭，提前时间由个人提醒偏好控制 |
 | `logger` | 日志输出、切割和保留策略 |
 
+文件日志由独占日志路径的进程负责写入和轮转。`service`、`worker`、`cron` 或同一命令的多个实例共用配置时，后启动的进程在路径已被占用时写入 `stderr`，并输出一条诊断。重启或变更日志配置会重新尝试获取日志路径。若每个实例都需要文件日志，请为每个实例配置不同的 `logger.file_name`。也可统一使用 `logger.output: stderr`，交给容器或进程管理器采集。日志旁的 `*_process_lock` 文件在进程退出后会保留，系统会自动释放锁。
+
 如果通过 Nginx、Ingress 或负载均衡转发请求，需要同步配置 `app.trusted_proxies`，否则客户端 IP 可能记录不准确。
+
+### 使用 MongoDB
+
+本地 MongoDB 可用 `export MONGODB_URI='mongodb://127.0.0.1:27017'` 设置连接地址，然后在 `config.yaml` 中启用连接。
+
+```yaml
+mongodb:
+  enable: true
+  uri: ${MONGODB_URI}
+  database: gin_layout
+```
+
+重启进程后，`data.InitData()` 创建共享连接池并通过 Ping 检查连接。业务代码通过 `data.MongoDB()` 取得配置指定的数据库，未启用或初始化失败时返回 `nil`。若开启降级启动且首次连接失败，可在 MongoDB 恢复后重新调用 `data.InitData()` 或重启进程。退出时由 `data.Shutdown()` 统一关闭连接。
+
+下面的示例沿用调用方的上下文，将写入 `request_logs` 的超时设为两秒。项目现有的请求日志仍写入 MySQL。
+
+```go
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/wannanbigpig/gin-layout/data"
+)
+
+func insertRequestLog(ctx context.Context, requestID string) error {
+	db := data.MongoDB()
+	if db == nil {
+		return errors.New("MongoDB is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	_, err := db.Collection("request_logs").InsertOne(ctx, map[string]any{
+		"request_id": requestID,
+		"created_at": time.Now().UTC(),
+	})
+	return err
+}
+```
 
 ### Worker 与 Cron
 
@@ -381,16 +530,16 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 - `service` 负责提供 HTTP API。
 - `worker` 负责消费 Asynq 异步任务，当前内置了请求审计日志落库、请求日志导出、文件资源导出 3 类任务。多个 `worker` 可以连接同一 Redis、使用相同 `queue.namespace` 和队列配置并发消费；正常情况下同一任务只交给一个实例。Asynq 仍是至少一次语义：请求审计以 `request_id` 唯一键 upsert；导出记录通过数据库条件更新和 `TaskID:attempt:N` 执行 token 领取执行权，同一 `task_run_id` 的异常并发只有一个初始执行者，同一 Task ID 的后续尝试可接管旧尝试释放或遗留的 `running` 状态。超时收尾使用独立短超时的上下文落库，并由 Asynq `ErrorHandler` 补偿无需等待 handler 返回的超时；状态更新校验 attempt/token，迟到的旧尝试不得覆盖新尝试。导出结果采用首个成功提交者获胜，未采用的临时文件会立即清理，清理失败则保留带过期时间的文件记录供定时任务重试。完成导出时会在记录中固化文件过期时间，导出列表展示导出总条数和实时已处理条数；到期后接口返回 `file_expired=true`、`download_ready=false`，前端显示“已过期”而不再提供下载。对象上传成功但后续数据库步骤失败时会补偿删除，删除失败的对象行标记为 `delete_failed`。对象存储与数据库仍不是同一事务，进程若恰好在对象上传后、补偿逻辑运行前被强制终止，仍需依赖对象存储生命周期或独立的对象对账能力；当前 `cron:clean-expired-files` 只处理已有 `upload_files.expires_at` 的记录，不能覆盖这个极窄窗口。WebSocket 实时提醒不作为交付凭据，最终状态以消息列表和导出记录为准。
 - 使用导出能力时，`queue.queues` 必须包含可消费的 `export` 队列，并运行 `worker`；仅注册任务或启动 `service` 不会消费导出任务。
-- 导出文件由顶部“我的导出”独立页面承接，不属于任务运维 Tab。`GET /admin/v1/system/export/list` 和 `detail?public_id=<UUID>` 只要求登录并在服务端限定当前用户；提交导出只返回随机 `public_id` 和状态，个人列表/详情、进度推送和结果通知不暴露任务执行 ID、队列或原始异常。任务运维中的执行记录继续供有权限的管理员排障。初版重置部署时，初始化迁移会为 `sys_export_records.public_id` 创建唯一索引；若目标库已执行旧版初始迁移，需先按部署方案重建数据库后再启用本版代码，并执行 `command api-route -y` 同步接口认证元数据。公开编号用于识别和反馈问题，不代替登录及文件所有者校验。
+- 导出文件由顶部“我的导出”独立页面承接，不属于任务运维 Tab。`GET /admin/v1/system/export/list` 和 `detail?public_id=<UUID>` 只要求登录并在服务端限定当前用户；提交导出只返回随机 `public_id` 和状态，个人列表/详情、进度推送和结果通知不暴露任务执行 ID、队列或原始异常。任务运维中的执行记录继续供有权限的管理员排障。v0.11.0 的初始化迁移为 `sys_export_records.public_id` 创建唯一索引，新安装后运行 `command api-route -y` 同步接口认证元数据。公开编号用于识别和反馈问题，不代替登录及文件所有者校验。
 - 请求日志与文件资源导出提交前会按导出筛选条件检查是否有记录；空集返回业务码 `NoExportData`（`10004`，暂无需要导出的数据），不会创建任务或导出记录。该检查不冻结数据，若记录在提交后发生变化，最终导出仍以 worker 执行时为准。
 - `queue.enable=false` 时，不需要启动 `worker`；请求审计日志由 service 进程内的有界缓冲批量异步落库。缓冲满且存储健康时，新条目使用固定超时的同步写入兜底；存储已故障时不会让每个业务请求持续阻塞在 DB 上，而是计数并限频告警溢出丢失。导出类异步能力会随之不可用。
 - `cron` 负责定时任务调度；代码内置任务会同步到 `task_definitions`，后台运营配置中的 `status/cron_spec/allow_manual/allow_retry` 会作为运行时真相，并通过进程缓存和 `cron_task_states` 维护最近同步/执行状态。普通 cron 的失败记录在允许重试时沿原 handler 手动执行，不依赖 Asynq；高危 cron 不允许开启重试，必须通过手动触发完成风险确认并获取分布式锁。
-- `cron:todo-reminder` 默认每分钟扫描临期与最近逾期的待办。站内提醒先持久化到 `sys_messages`，再通过 WebSocket/Redis 通知在线客户端；可选短信先与业务事务一起写入 `sms_deliveries`，再由本次及后续扫描发送。`tdr:v1:{todo_id}:{due_at}:{type}` / `tds:v1:{todo_id}:{due_at}:{type}` 幂等键保证重复扫描不会重复创建同一提醒周期。明确失败最多尝试 3 次；供应商结果未知或进程在发送中断时转为 `unknown`，不自动重试以避免重复计费。`accepted` 只表示供应商 API 已接受，不是手机送达回执。修改截止时间会进入新的提醒周期，完成、取消、关闭短信偏好、用户禁用/删除或手机号失效会取消未发送短信。每批预查渠道投递记录，已处理周期不再逐条加锁和重复插入。个人提前时间支持 0–43200 分钟，0 表示到期时提醒。短信全局总开关关闭时，待发和重试记录暂停，不消耗发送预算或尝试次数，重新开启后恢复。发送前重新读取当前提前时间，尚未进入临期窗口的记录保留，等待窗口到达或偏好再次调整；到期后按逾期提醒周期处理。迁移 `20260928000001` 将旧 `todo.reminder_lead_minutes` 的有效设置保存为已有用户偏好（包含此前未设置偏好的用户），保留渠道开关；新用户默认提前 1440 分钟。旧配置保留值和启用状态供回滚使用，仅隐藏入口。
-- 演示定时任务初始化默认关闭；`reset-system-data` 默认关闭，启用执行时会输出高风险告警。
+- `cron:todo-reminder` 默认每分钟扫描临期与最近逾期的待办。站内提醒先持久化到 `sys_messages`，再通过 WebSocket/Redis 通知在线客户端；可选短信先与业务事务一起写入 `sms_deliveries`，再由本次及后续扫描发送。`tdr:v1:{todo_id}:{due_at}:{type}` / `tds:v1:{todo_id}:{due_at}:{type}` 幂等键保证重复扫描不会重复创建同一提醒周期。明确失败最多尝试 3 次；供应商结果未知或进程在发送中断时转为 `10`（结果未知），不自动重试以避免重复计费。`accepted` 只表示供应商 API 已接受，不是手机送达回执。修改截止时间会进入新的提醒周期，完成、取消、关闭短信偏好、用户禁用/删除或手机号失效会取消未发送短信。每批预查渠道投递记录，已处理周期不再逐条加锁和重复插入。个人提前时间支持 0–43200 分钟，0 表示到期时提醒。短信全局总开关关闭时，待发和重试记录暂停，不消耗发送预算或尝试次数，重新开启后恢复。发送前重新读取当前提前时间，尚未进入临期窗口的记录保留，等待窗口到达或偏好再次调整；到期后按逾期提醒周期处理。新用户的个人提前量默认为 1440 分钟，原系统级设置保留为隐藏项。
+- 演示定时任务初始化默认关闭。
 - 不要把同一个周期任务同时注册到 `cron` 和 `worker` 体系里，否则会重复执行。
 - 当前版本必须只运行一个 `cron` 实例。普通任务只有进程内 `WithoutOverlapping` 保护，多实例会对同一调度周期重复执行或重复入队。Redis 分布式锁仅覆盖标记为高风险的 cron 任务，只提供执行期间的跨实例互斥，不提供每个调度周期的唯一触发保证；锁固定 30 分钟 TTL、没有自动续期，超过 TTL 的长任务也可能再次并发。释放锁会校验持有者 token，避免旧实例删除新持有者的锁。需要多 `cron` 实例前，必须另行实现按调度周期去重和锁续期，不能仅依赖现有高风险任务锁。
 
-注意：`reset-system-data` 当前调用的是 `system.ReinitializeSystemData()`，会清空数据库对象并按当前迁移重建系统数据。生产环境必须保持该任务在 `task_definitions.status=0`，只有在明确需要重建系统数据时才临时启用并及时关闭。
+整库重建仅可通过带备份确认和库名校验的 `command init-system` 执行。升级时先停止旧版 service、worker 和 cron。新版同步时退役旧重置任务定义，保留历史执行记录。
 
 ### 热更新
 
@@ -404,7 +553,7 @@ app:
 支持热更新：
 
 - `logger.*`
-- `mysql.*`
+- `mysql.*` 中的账号凭据、连接池和日志设置（目标数据库不变时）
 - `redis.*`
 - `app.base_url`
 - `app.cors_*`
@@ -413,7 +562,9 @@ app:
 仅检测并提示“需要重启”：
 
 - `app.trusted_proxies`
+- `mysql.enable`、`mysql.host`、`mysql.port`、`mysql.database`（协调重启所有后端进程）
 - `cache.driver`
+- 队列开关、命名空间、队列连接和 worker 调度参数。共享 Redis 热切换后，已有 Asynq 连接在进程重启时切换。
 - `app.language`
 - `app.allow_degraded_startup`
 - `jwt.secret_key`
@@ -423,7 +574,8 @@ app:
 说明：
 
 - `watch_config=true` 只表示启用监听，不代表所有配置都能无损切换
-- MySQL、Redis、Casbin 会按新配置重建实例，失败时保留旧实例
+- 支持热更新的 MySQL、Redis、Casbin 实例会按新配置重建，失败时保留旧实例
+- CORS 在启动和热更新时使用同一套校验。允许跨域请求携带凭证时，启用 `app.cors_credentials` 并逐项配置允许的来源。
 - JWT 密钥当前不支持热更新，修改后会记录告警并继续使用旧密钥，直到进程重启
 
 ## 开发指南
@@ -449,7 +601,7 @@ go test ./...
 go test ./tests/admin_test
 ```
 
-`tests` 下的接口集成测试只使用测试专用配置（根目录 `config.test.yaml`，或环境变量 `GOTEST_CONFIG`），**不会读取业务 `config.yaml`**；要求启用且可连接真实 MySQL。配置缺失、MySQL 不可用或迁移表缺失时直接失败，不会回退业务配置或跳过数据库流程。请使用可重建的专用测试库，详见 `tests/README.md` 与 `config/config.test.yaml.example`。
+`tests` 下的接口集成测试只使用测试专用配置（根目录 `config.test.yaml`，或环境变量 `GOTEST_CONFIG`）。每个测试进程需要连接真实 MySQL，并自动创建、初始化和回收自己的临时库。启用的 Redis 连接使用进程级隔离实例。请在专用测试实例授予 `go_layout_test_*` 库的创建、迁移、读写和删除权限。详见 `tests/README.md` 与 `config/config.test.yaml.example`。
 
 文件上传约定：`GET /admin/v1/system/file/upload/options` 需要 `file:create` 权限，只返回当前驱动、大小和类型白名单、直传/分片能力等最小配置，不返回密钥、`bucket` 或 endpoint。上传初始化由服务端创建 session 并签发 `complete_token`；complete 只接受 token 对应的服务端元数据，multipart abort 只接受 `complete_token`。直传完成时，服务端把临时对象流复制到独立最终 key，并对实际内容计算 SHA-256 后校验；客户端 hash 只用于完整性声明，不再据此执行秒传复用。升级前已创建的旧版秒传复用会话会被拒绝，客户端需重新初始化上传。
 
@@ -457,9 +609,13 @@ go test ./tests/admin_test
 
 存储测试 `POST /admin/v1/system/storage/test` 会按当前草稿端点实际写入、读取和删除随机测试对象。`storage:config`、`storage:test` 和 `storage:secret` 只应授予可信的基础设施管理员；生产环境通过出站网络规则限制到批准的对象存储域名或网段。合法内网对象存储仍受支持，端点非空校验不代表已具备 SSRF 网络隔离。
 
+OSS 桶版本控制处于 `Enabled` 或 `Suspended` 时，删除在 OSS 中生成标记，隐藏对象的当前版本。已有历史版本由存储桶保留策略及生命周期管理，仍可能占用存储容量。驱动按桶记录首次收到的删除标记。显式存储连接测试在服务日志报告版本状态，缺少 `oss:GetBucketVersioning` 等查询条件时记录无法核实的原因，并继续读写测试。 [OSS 删除接口与版本控制](https://www.alibabacloud.com/help/en/oss/developer-reference/deleteobject)
+
 请求日志的密码、令牌、认证 Header 和已登记供应商凭据使用不可移除的脱敏基线；`audit.sensitive_fields` 只配置额外业务字段，清空或删除配置字段不能关闭这些保护。基线覆盖请求、响应、查询参数和审计差异，非敏感字段仍按业务配置处理。无法可靠结构化脱敏的文本请求体（如 XML、YAML、TOML 和纯文本）只记录省略说明；无法解析的查询字符串也省略，接口原有参数绑定行为不变。
 
 审计日志统一落在 `request_logs` 的 `change_diff` 字段；有字段级差异的写操作可通过 `has_change_diff=1` 在列表和导出中筛选。已认证用户的后台业务请求不参与随机采样；`queue.audit_sample_get_keep_every` 仅用于无法关联登录用户的低风险成功只读流量。`/ping`、`/health/readiness`和未匹配路由的 404 噪声既不写入请求日志，也不进入面向业务的每日请求统计；已命中业务路由的 404 仍保留。基础设施总流量应由 ingress/Prometheus 等监控链路采集，不用 MySQL 审计表代替。每日请求统计写入有短超时和独立故障冷却，不会熔断主审计；数据库故障时统计允许少量缺失，不能作为计费或合规口径。内存缓冲不主动驱逐已接收记录，短暂数据库不可用时保留当前批次并等待重试；字段在持久化边界按表宽归一化，明确的永久行错误会被隔离，避免单条坏记录阻塞整个批次。该链路仍为 best-effort：队列和数据库同时不可用且缓冲溢出、停机 drain 超时或进程崩溃时不承诺零丢失；溢出丢失会计数并限频记录，不会反复阻塞业务请求。非数据库触发器也不会覆盖人工 SQL。
+
+服务停服时会先排空已接收的登录日志，再关闭数据库。登录日志排空超过 3 秒时会告警并继续等待。
 
 工作台和日志采用“个人可见、全局授权”的边界：所有登录用户可访问个人工作台与个人请求日志，但服务端固定按当前 Token 的 UID 查询，不能传入其他用户 ID；全局指标、服务器监控和全部请求日志仍分别要求 `dashboard:*`、`requestLog:*` 权限。首页“今日操作”和“我的最近操作”只统计写操作、失败、高风险或有字段变更的记录，并排除 WebSocket 建连/临时票据及个人日志自查询等后台技术请求，避免连接重建和页面轮询淹没真实业务操作；完整审计记录仍保留在请求日志中。`GET /admin/v1/dashboard/statistics` 默认查询最近 7 个自然日，也接受包含首尾日期的 `start_date` / `end_date`（`YYYY-MM-DD`），最多 90 天，供工作台的 7 天、30 天和自定义范围共用同一真实统计口径。个人日志默认使用 `scope=regular` 隐藏“个人请求日志列表/详情”自身产生的读取记录，避免每次查询和翻页持续制造噪声；用户可选择 `scope=self_reads`，或明确填写操作名称，重新查询这些审计记录。个人列表和详情不返回 JWT、Header、查询参数、请求体、响应体或原始 JSON 差异，只对用户、角色、部门、菜单、字典、系统配置、个人资料、Product 和文件/目录等已登记操作按 route、action、field 三级白名单生成自然语言摘要，敏感值继续脱敏或隐藏；未知结构只显示“已省略”，不会回退展示原文。管理员详情保留结构化 JSON，便于排障和审计。服务器监控响应的 `app.audit` 同时提供进程内接收、采样、入队、降级、持久化、失败、永久丢弃、溢出丢弃、缓冲待处理和存储不可用指标；多实例部署需按实例采集聚合。
 
@@ -478,15 +634,15 @@ go test ./tests/admin_test
 - 登录页先读取 `GET /admin/v1/login/options`，只有 `sms.config.enabled=true` 且配置校验通过才显示“验证码登录”标签；密码登录接口保持兼容。
 - 发送接口同时校验图形验证码并对不存在、禁用或重复手机号返回一致结构，降低账号枚举风险；OTP 使用 HMAC 保存、限制错误次数并在成功时删除。
 - 手机号已经成为登录凭据：个人修改手机号必须验证当前密码，管理员代改或个人改号都会撤销该用户已有会话。
-- 待办短信还必须同时满足 `todo.reminder_enabled=true`、`todo.reminder_sms_enabled=true`、存在有效 `todo_due` 路由、用户已绑定手机号并在 `GET/POST /admin/v1/todo/reminder-preference` 中主动开启短信渠道；默认偏好为站内开启、短信关闭。
+- 待办短信还必须同时满足 `todo.reminder_enabled=true`、`todo.reminder_sms_enabled=true`、存在场景 2（待办到期）的有效路由、用户已绑定手机号并在 `GET/POST /admin/v1/todo/reminder-preference` 中主动开启短信渠道；默认偏好为站内开启、短信关闭。
 - 短信测试接口接收当前页面的完整草稿配置并仅在内存中校验、发送，不会先写入 `sms.config`；草稿中的 `********` 密钥会安全复用已保存密钥，空值表示明确清除，新密钥只用于本次调用。请求日志会递归脱敏供应商登记的敏感字段、手机号和验证码。阿里云 `endpoint` 是固定的完整官方 URL `https://dysmsapi.aliyuncs.com`，不是 `cn-hangzhou` 这类 Region ID。
-- 阿里云登录验证码 `SendSms` 不自动重试；待办短信的明确拒绝最多重试 3 次，超时或中断属于发送状态未知并永久停止自动重试，避免盲目重发造成重复计费。生产启用前仍应在阿里云侧配置配额/告警，并限制 RAM 凭据权限。
+- 阿里云登录验证码 `SendSms` 不自动重试。供应商返回 `5xx`、请求超时或连接中断时，发送结果为未知。已签发的验证码挑战保留到有效期结束或被消费。待办短信记录为状态 `10`，停止自动重试。明确拒绝的待办短信最多重试 3 次。生产启用前仍应在阿里云侧配置配额/告警，并限制 RAM 凭据权限。
 
 短信扩展采用“场景 → 模板 → 供应商路由”，业务模块只提交 `scene`、接收人和模板变量：
 
 ```text
-login_otp  ──> aliyun ──> SMS_OTP_TEMPLATE
-todo_due   ──> aliyun ──> SMS_TODO_TEMPLATE
+1（登录验证码） ──> aliyun ──> SMS_OTP_TEMPLATE
+2（待办到期）   ──> aliyun ──> SMS_TODO_TEMPLATE
 ```
 
 配置结构按供应商、模板和场景路由分离，不能把 `todo_due_template_code` 一类字段写死在阿里云配置中：
@@ -503,25 +659,24 @@ todo_due   ──> aliyun ──> SMS_TODO_TEMPLATE
     }
   },
   "routes": {
-    "login_otp": { "provider": "aliyun", "template": "login_otp" },
-    "todo_due": { "provider": "aliyun", "template": "todo_due" }
+    "1": { "provider": "aliyun", "template": "login_otp" },
+    "2": { "provider": "aliyun", "template": "todo_due" }
   }
 }
 ```
 
 - 统一 Provider 契约为 `Send(ctx, input)`，第一方只注册阿里云。新增供应商时实现 Provider 和 Factory，并在 `RegisterBuiltinProviders` 登记 `ProviderDefinition`；顶层密钥字段写入 `SensitiveFields` 后会统一获得掩码保留、空值清除、AES-256-GCM 入库、读取脱敏和审计清理，不再修改 service 分支。供应商代码不能判断 `login_otp`、`todo_due` 等业务场景。Go 使用编译期注册而非动态 `.so` 插件；配套前端在短信供应商表单注册表中增加一个显式 Vue 表单，同时必须原样保留尚未识别的 providers/templates/routes 数据。
 - 场景由代码白名单声明，管理员只能为既有场景选择模板和供应商，不能通过配置创造任意业务场景；模板同时声明允许变量，登录模板必须且只能接收 `code`，待办模板必须且只能接收 `title`、`due_at`。初始化配置预留待办模板但不创建路由，必须配置真实模板后再显式启用。
-- 待办短信使用持久化 `sms_deliveries` Outbox、业务幂等键、Redis 全局日预算和用户渠道偏好；不复用同步 OTP 发送流程。Outbox 不持久化明文手机号，发送前重新读取当前绑定手机号和偏好；已取消、已完成、改期、手机号失效或关闭偏好的待办会取消未发送记录。当前没有供应商送达回执和人工重放 `unknown` 的接口。
+- 待办短信使用持久化 `sms_deliveries` Outbox、业务幂等键、Redis 全局日预算和用户渠道偏好；不复用同步 OTP 发送流程。Outbox 不持久化明文手机号，发送前重新读取当前绑定手机号和偏好；已取消、已完成、改期、手机号失效或关闭偏好的待办会取消未发送记录。当前没有供应商送达回执和人工重放状态 10（结果未知）的接口。
 - `security.credential_encryption_key` 必须通过 `${CREDENTIAL_ENCRYPTION_KEY}` 等环境变量提供，并与 `jwt.secret_key` 分离；同一部署的 `service`、`worker`、`cron` 及所有副本必须使用相同值。主密钥按短信凭据、OTP/HMAC、配额 HMAC、OSS 凭据等用途独立派生，不能跨用途复用。它只在进程启动时读取，轮换需要先用旧密钥离线解密现有 `enc:v1` 凭据、用新密钥重加密，再协调重启全部实例；轮换期间混用新旧值会导致部分实例无法解密。后续可迁移到 RAM Role/KMS 与多 key version。
-- 本版仍处于首次发布前，短信配置独立实体表及默认权限已直接收敛到初始化迁移；首个正式 tag 后的短信表结构或默认权限演进必须新增独立成对迁移。
+- v0.11.0 基准包含短信配置表及默认权限，后续变更追加成对迁移。
 
 ### 版本与升级策略
 
-- `v0.10.0` 是本轮首个公开版本候选。当前仍处于首版初始化阶段，部署会重置系统数据，因此 `v0.10.0` 正式 tag 前允许直接收敛现有初始化迁移。
-- 首个公开 `vX.Y.Z` tag 发布后，已发布迁移视为不可变；表结构、权限和默认数据演进必须新增成对的 `up/down` 迁移，不再修改历史迁移。
+- v0.11.0 一次性合并初始化基准，旧版历史保存在原标签。此后所有表结构、权限和默认数据演进均在新基准后追加成对的 `up/down` 迁移。
 - `docs/openapi.yaml` 随源码纳入版本控制；路由、安全策略或 API 元数据变化后必须重新生成，CI 和 Release 会校验生成结果无漂移，发布归档同时携带该文件。 业务目录源在 `docs/api/`；维护字段及示例后用 Node.js 24 执行 `node scripts/generate-api-documentation.mjs`，提交 `docs/api-documentation.json`。CI、Release 和正式构建检查其无漂移，官网按后端正式 Release 自动发现并切换整份版本文档。
 - 发布版本遵循 SemVer：`0.x` 阶段的破坏兼容调整升级 minor，兼容修复升级 patch；进入 `1.x` 后，破坏兼容调整升级 major，向后兼容功能升级 minor，兼容修复升级 patch。tag 触发 release workflow，并校验 tag、源码版本和 CHANGELOG 条目一致，执行单元测试、`go vet`、迁移检查和 MySQL 接口集成测试；产物包含二进制、示例配置、RBAC 模型、迁移、README、CHANGELOG、兼容说明、LICENSE 和校验和。
-- 升级顺序为：备份数据库与配置 → `command migrate check` → `command migrate up` → 按变更说明执行 `api-route -y` / `task sync-definitions` → 协调重启 `service/worker/cron` → 验证 readiness 与关键权限流程。
+- 对已经采用 v0.11.0 基准的数据库，后续增量升级的顺序为：备份数据库与配置 → `command migrate check` → `command migrate up` → 按变更说明执行 `api-route -y` / `task sync-definitions` → 协调重启 `service/worker/cron` → 验证 readiness 与关键权限流程。
 - 回滚必须同时评估二进制与数据库：仅在新迁移明确支持安全 `down` 时回退数据库；涉及数据转换或破坏性结构变更时优先前向修复，不自动降级。每个正式版本应在 release notes 中列出兼容边界、升级命令、回滚限制和已知风险。
 
 ## 部署说明

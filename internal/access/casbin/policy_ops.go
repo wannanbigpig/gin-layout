@@ -3,6 +3,7 @@ package casbinx
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/casbin/casbin/v3"
 	"gorm.io/gorm"
@@ -96,6 +97,7 @@ func firstTx(tx []*gorm.DB) *gorm.DB {
 	return tx[0]
 }
 
+// firstTxOrBound 优先使用调用方传入的事务，未提供时复用已绑定的连接。
 func firstTxOrBound(tx []*gorm.DB, bound *gorm.DB) *gorm.DB {
 	if execTx := firstTx(tx); execTx != nil {
 		return execTx
@@ -103,6 +105,7 @@ func firstTxOrBound(tx []*gorm.DB, bound *gorm.DB) *gorm.DB {
 	return bound
 }
 
+// replacePermissions 清除主体在执行器中的旧权限，再写入新的规则；空列表表示清空权限。
 func replacePermissions(enforcer casbin.IEnforcer, subject string, policy [][]string) error {
 	if _, err := enforcer.DeletePermissionsForUser(subject); err != nil {
 		return err
@@ -123,6 +126,7 @@ func replacePermissions(enforcer casbin.IEnforcer, subject string, policy [][]st
 	return nil
 }
 
+// toSubjectPolicies 给非空权限条目添加主体前缀，组成 Casbin 可接收的策略列表。
 func toSubjectPolicies(subject string, policy [][]string) [][]string {
 	policies := make([][]string, 0, len(policy))
 	for _, item := range policy {
@@ -133,20 +137,26 @@ func toSubjectPolicies(subject string, policy [][]string) [][]string {
 	return policies
 }
 
+// casbinPolicyRule 对应 Casbin 规则表中的策略类型和位置参数。
 type casbinPolicyRule struct {
-	Ptype string `gorm:"column:ptype"`
-	V0    string `gorm:"column:v0"`
-	V1    string `gorm:"column:v1"`
-	V2    string `gorm:"column:v2"`
-	V3    string `gorm:"column:v3"`
-	V4    string `gorm:"column:v4"`
-	V5    string `gorm:"column:v5"`
+	Ptype string `gorm:"column:ptype"` // 策略类型，本服务维护 p=接口授权规则
+	V0    string `gorm:"column:v0"`    // sub，管理员主体格式为 adminUser:<用户 ID>
+	V1    string `gorm:"column:v1"`    // obj，声明的接口路由路径
+	V2    string `gorm:"column:v2"`    // act，接口的 HTTP 请求方法
+	V3    string `gorm:"column:v3"`    // 第四个策略参数，当前接口授权模型未使用
+	V4    string `gorm:"column:v4"`    // 第五个策略参数，当前接口授权模型未使用
+	V5    string `gorm:"column:v5"`    // 第六个策略参数，当前接口授权模型未使用
 }
 
+// TableName 指定 Casbin 策略规则使用的数据库表名。
 func (casbinPolicyRule) TableName() string {
 	return "casbin_rule"
 }
 
+// 单条规则绑定七个字段，分批控制 INSERT 和 IN 查询的占位符数。
+const policyWriteBatchSize = 1000
+
+// replacePermissionsInDB 在给定事务内分批替换各主体的 p 规则并推进策略版本。
 func replacePermissionsInDB(tx *gorm.DB, subjectPolicies map[string][][]string) error {
 	subjects := make([]string, 0, len(subjectPolicies))
 	for subject := range subjectPolicies {
@@ -157,12 +167,15 @@ func replacePermissionsInDB(tx *gorm.DB, subjectPolicies map[string][][]string) 
 	if len(subjects) == 0 {
 		return nil
 	}
+	// 先锁定版本行，规则替换与版本推进在同一事务内提交，其他写入者据此排队。
 	targetVersion, err := defaultPolicyVersionStore.beginMutation(tx)
 	if err != nil {
 		return err
 	}
-	if err := tx.Where("ptype = ? AND v0 IN ?", "p", subjects).Delete(&casbinPolicyRule{}).Error; err != nil {
-		return err
+	for batch := range slices.Chunk(subjects, policyWriteBatchSize) {
+		if err := tx.Where("ptype = ? AND v0 IN ?", "p", batch).Delete(&casbinPolicyRule{}).Error; err != nil {
+			return err
+		}
 	}
 
 	rows := make([]casbinPolicyRule, 0)
@@ -177,15 +190,17 @@ func replacePermissionsInDB(tx *gorm.DB, subjectPolicies map[string][][]string) 
 			rows = append(rows, row)
 		}
 	}
+	// 清空权限同样推进版本，让其他实例及时丢弃已撤销的旧规则。
 	if len(rows) == 0 {
 		return defaultPolicyVersionStore.finishMutation(tx, targetVersion)
 	}
-	if err := tx.Create(&rows).Error; err != nil {
+	if err := tx.CreateInBatches(&rows, policyWriteBatchSize).Error; err != nil {
 		return err
 	}
 	return defaultPolicyVersionStore.finishMutation(tx, targetVersion)
 }
 
+// buildCasbinPolicyRows 把主体及其权限条目转换为 casbin_rule 的 p 规则行，跳过空条目。
 func buildCasbinPolicyRows(subject string, policy [][]string) []casbinPolicyRule {
 	if subject == "" {
 		return nil

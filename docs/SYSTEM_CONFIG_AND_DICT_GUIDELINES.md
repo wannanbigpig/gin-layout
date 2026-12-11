@@ -73,6 +73,8 @@
 - `task_record_success_mode`：任务成功明细记录策略展示。
 - `task_detail_record_mode`：任务明细记录模式展示。
 
+内置数字字典的 `options[].value` 返回 JSON 数字。HTTP 方法字典与自定义字典保留原始文本及前导零。字典项编辑取列表行回填。列表和写入按相同约定传递 `value`。数据库将数字保存在 `number_value` 列，文本保存在 `value` 列，每行恰好填一列。
+
 后端提供字典 options 时只承担展示数据输出职责。即使字典项被禁用、删除或误改，后端核心接口仍必须由 validator、model 常量和 service 逻辑保证合法性。
 
 ## `sys_dict` 不适用场景

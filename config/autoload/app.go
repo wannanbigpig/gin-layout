@@ -1,6 +1,8 @@
 package autoload
 
 import (
+	"time"
+
 	"github.com/wannanbigpig/gin-layout/pkg/utils"
 )
 
@@ -10,6 +12,10 @@ type AppConfig struct {
 	MaxRequestBodyMB int64 `mapstructure:"max_request_body_mb"`
 	// MaxUploadBodyMB 本地 multipart 上传整个请求体上限，包含全部文件与表单。
 	MaxUploadBodyMB int64 `mapstructure:"max_upload_body_mb"`
+	// RequestBodyReadTimeout 限制普通 API 读取整个请求体的时间。
+	RequestBodyReadTimeout time.Duration `mapstructure:"request_body_read_timeout"`
+	// UploadBodyReadTimeout 限制本地上传读取整个 multipart 请求体的时间。
+	UploadBodyReadTimeout time.Duration `mapstructure:"upload_body_read_timeout"`
 	// AppEnv 应用环境标识，如：local（本地）、dev（开发）、prod（生产）
 	AppEnv string `mapstructure:"app_env"`
 	// Debug 是否开启调试模式，true 时输出详细调试信息
@@ -37,8 +43,8 @@ type AppConfig struct {
 	// CorsHeaders 允许的请求头，如：["Content-Type", "Authorization"]
 	// 使用 ["*"] 表示允许全部请求头
 	CorsHeaders []string `mapstructure:"cors_headers"`
-	// CorsExposeHeaders 暴露的响应头，如：["Content-Length", "X-Request-Id"]
-	// 使用 ["*"] 表示暴露全部响应头
+	// CorsExposeHeaders 配置跨域可读取的响应头，运行时自动补充限流响应头。
+	// 空列表或 ["*"] 为无凭证跨域请求启用通配符。
 	CorsExposeHeaders []string `mapstructure:"cors_expose_headers"`
 	// CorsMaxAge 预检请求（OPTIONS）缓存时间（秒），默认 43200（12 小时）
 	CorsMaxAge int `mapstructure:"cors_max_age"`
@@ -47,53 +53,32 @@ type AppConfig struct {
 	// AllowDegradedStartup 是否允许 service 在依赖初始化失败时降级启动。
 	// true 时仅 HTTP 服务会继续启动，由 readiness 与路由守卫体现未就绪状态。
 	AllowDegradedStartup bool `mapstructure:"allow_degraded_startup"`
-	// EnableResetSystemCron 控制系统重建任务首次同步时的默认启用状态。
-	// 默认 false；已有任务按 task_definitions.status 运行，不受此初始化默认值覆盖。
-	EnableResetSystemCron bool `mapstructure:"enable_reset_system_cron"`
-	// RateLimitDriver 限流驱动: memory(单实例默认) / redis(多实例分布式)
-	RateLimitDriver string `mapstructure:"rate_limit_driver"`
-	// RateLimitEnabled 是否启用全局 IP 级速率限制，默认开启
-	RateLimitEnabled bool `mapstructure:"rate_limit_enabled"`
-	// RateLimitRPS 每 IP 每秒允许的请求数（令牌桶速率），默认 20
-	RateLimitRPS float64 `mapstructure:"rate_limit_rps"`
-	// RateLimitBurst 每 IP 突发请求上限（令牌桶容量），默认 40
-	RateLimitBurst int `mapstructure:"rate_limit_burst"`
-	// LoginRateLimitEnabled 是否启用登录接口 IP 级速率限制，默认开启
-	LoginRateLimitEnabled bool `mapstructure:"login_rate_limit_enabled"`
-	// LoginRateLimitRPS 登录接口每 IP 每秒允许的请求数（令牌桶速率），默认 1
-	LoginRateLimitRPS float64 `mapstructure:"login_rate_limit_rps"`
-	// LoginRateLimitBurst 登录接口每 IP 突发请求上限（令牌桶容量），默认 5
-	LoginRateLimitBurst int `mapstructure:"login_rate_limit_burst"`
 }
 
+// App 提供应用环境、请求大小和跨域等配置的默认值。
 var App = AppConfig{
-	MaxRequestBodyMB:      16,
-	MaxUploadBodyMB:       256,
-	AppEnv:                "local", // 默认本地环境
-	Debug:                 true,    // 默认开启调试模式
-	Language:              "zh_CN", // 默认中文
-	WatchConfig:           false,   // 默认关闭配置热更新
-	BasePath:              getDefaultPath(),
-	BaseURL:               "",                    // 默认空，需要配置
-	Timezone:              nil,                   // 默认使用系统时区
-	TrustedProxies:        []string{"127.0.0.1"}, // 默认只信任本地
-	CorsOrigins:           []string{},            // 默认空数组，不放行跨域来源；使用 ["*"] 表示允许所有源
-	CorsMethods:           []string{},            // 默认空数组，使用默认方法列表；使用 ["*"] 表示允许全部已支持方法
-	CorsHeaders:           []string{},            // 默认空数组，按请求头自动放行预检头；使用 ["*"] 表示允许全部请求头
-	CorsExposeHeaders:     []string{},            // 默认空数组，默认暴露全部响应头；使用 ["*"] 明确表示暴露全部响应头
-	CorsMaxAge:            43200,                 // 默认 12 小时（43200 秒）
-	CorsCredentials:       false,                 // 默认不允许携带凭证
-	AllowDegradedStartup:  false,                 // 默认关闭降级启动，依赖初始化失败时直接退出
-	EnableResetSystemCron: false,                 // 默认关闭高风险系统重建定时任务
-	RateLimitDriver:       "memory",              // 默认单实例内存限流
-	RateLimitEnabled:      true,                  // 默认开启全局限流
-	RateLimitRPS:          20,                    // 默认每 IP 每秒 20 请求
-	RateLimitBurst:        40,                    // 默认每 IP 突发上限 40
-	LoginRateLimitEnabled: true,                  // 默认开启登录接口限流
-	LoginRateLimitRPS:     1,                     // 默认登录接口每 IP 每秒 1 请求
-	LoginRateLimitBurst:   5,                     // 默认登录接口每 IP 突发上限 5
+	MaxRequestBodyMB:       16,
+	MaxUploadBodyMB:        256,
+	RequestBodyReadTimeout: 30 * time.Second,
+	UploadBodyReadTimeout:  5 * time.Minute,
+	AppEnv:                 "local", // 默认本地环境
+	Debug:                  true,    // 默认开启调试模式
+	Language:               "zh_CN", // 默认中文
+	WatchConfig:            false,   // 默认关闭配置热更新
+	BasePath:               getDefaultPath(),
+	BaseURL:                "",                    // 默认空，需要配置
+	Timezone:               nil,                   // 默认使用系统时区
+	TrustedProxies:         []string{"127.0.0.1"}, // 默认只信任本地
+	CorsOrigins:            []string{},            // 默认空数组，不放行跨域来源；使用 ["*"] 表示允许所有源
+	CorsMethods:            []string{},            // 默认空数组，使用默认方法列表；使用 ["*"] 表示允许全部已支持方法
+	CorsHeaders:            []string{},            // 默认空数组，按请求头自动放行预检头；使用 ["*"] 表示允许全部请求头
+	CorsExposeHeaders:      []string{},            // 默认空列表，使用通配符并支持读取限流响应头
+	CorsMaxAge:             43200,                 // 默认 12 小时（43200 秒）
+	CorsCredentials:        false,                 // 默认不允许携带凭证
+	AllowDegradedStartup:   false,                 // 默认关闭降级启动，依赖初始化失败时直接退出
 }
 
+// getDefaultPath 根据运行环境选择应用的默认基础目录。
 func getDefaultPath() (path string) {
 	// 初始化时优先按 GO_ENV 处理：
 	// - development: 当前工作目录

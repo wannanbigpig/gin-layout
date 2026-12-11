@@ -10,26 +10,28 @@ import (
 
 // Api 权限路由表
 type Api struct {
-	ContainsDeleteBaseModel
-	Code            string `json:"code"`         // 权限唯一code
-	GroupCode       string `json:"group_code"`   // 分组code
-	Name            string `json:"name"`         // 权限名称
-	NameI18n        string `json:"-"`            // 内置权限名称多语言快照
-	Description     string `json:"description"`  // 描述
-	DescriptionI18n string `json:"-"`            // 内置权限描述多语言快照
-	Method          string `json:"method"`       // 接口请求方法
-	Route           string `json:"route"`        // 接口路由
-	Func            string `json:"func"`         // 接口方法
-	FuncPath        string `json:"func_path"`    // 接口方法路径
-	IsAuth          uint8  `json:"is_auth"`      // 接口鉴权模式 0:无需登录 1:需要登录 2:需要登录且需要API权限
-	IsEffective     uint8  `json:"is_effective"` // 是否有效 0:否 1:是
-	Sort            int    `json:"sort"`         // 排序，数字越大优先级越高
+	ContainsDeleteBaseModel        // 记录主键、时间戳和软删除标记
+	Code                    string `json:"code"`         // 权限唯一code
+	GroupCode               string `json:"group_code"`   // 分组code
+	Name                    string `json:"name"`         // 权限名称
+	NameI18n                string `json:"-"`            // 内置权限名称多语言快照
+	Description             string `json:"description"`  // 描述
+	DescriptionI18n         string `json:"-"`            // 内置权限描述多语言快照
+	Method                  string `json:"method"`       // 声明的 HTTP 方法，ANY 表示多种方法共用此接口权限
+	Route                   string `json:"route"`        // 接口路由
+	Func                    string `json:"func"`         // 接口方法
+	FuncPath                string `json:"func_path"`    // 接口方法路径
+	IsAuth                  uint8  `json:"is_auth"`      // 路由凭证策略的兼容值，0=不校验访问令牌（可另需刷新 Cookie 或 WebSocket 票据），1=访问令牌，2=访问令牌及接口授权
+	IsEffective             uint8  `json:"is_effective"` // 接口有效标志，0=无效，1=有效
+	Sort                    int    `json:"sort"`         // 接口权限列表默认按权重降序展示，数值越大越靠前
 }
 
+// NewApi 创建接口权限模型，并将通用模型方法绑定到该实例。
 func NewApi() *Api {
 	return BindModel(&Api{})
 }
 
+// apiRegisterConflictUpdateColumns 列出路由同步时允许覆盖的元数据，保留既有记录的排序。
 var apiRegisterConflictUpdateColumns = []string{"name", "name_i18n", "description", "description_i18n", "method", "route", "func", "group_code", "func_path", "is_auth", "is_effective", "updated_at"}
 
 // TableName 获取表名
@@ -37,7 +39,7 @@ func (m *Api) TableName() string {
 	return "api"
 }
 
-// InitRegisters 注册接口，写入到DB
+// InitRegisters 按编码更新路由元数据，并在同一事务内停用本轮未同步的接口。
 func (m *Api) InitRegisters(data []map[string]any, date string) error {
 	self, err := m.self()
 	if err != nil {
@@ -55,7 +57,13 @@ func (m *Api) InitRegisters(data []map[string]any, date string) error {
 		if err != nil {
 			return err
 		}
-		return tx.Model(self).Where("updated_at != ?", date).Update("is_effective", 0).Error
+		// 同一秒内可能从具体方法切换为 ANY，只有本轮清单内的编码仍有效。
+		codes := make([]any, len(data))
+		for i, row := range data {
+			codes[i] = row["code"]
+		}
+		return tx.Model(self).Where("is_effective = 1 AND code NOT IN ?", codes).
+			Updates(map[string]any{"is_effective": 0, "updated_at": date}).Error
 	})
 }
 

@@ -12,9 +12,10 @@ import (
 
 // TaskCenterController 任务中心控制器。
 type TaskCenterController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
+// NewTaskCenterController 创建任务定义、执行记录和手动操作的控制器。
 func NewTaskCenterController() *TaskCenterController {
 	return &TaskCenterController{}
 }
@@ -124,6 +125,20 @@ func (api TaskCenterController) CronStateList(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// CronRecordIncidents 查询周期定时任务记录异常及其可用状态。
+func (api TaskCenterController) CronRecordIncidents(c *gin.Context) {
+	var params form.CronRecordIncidentQuery
+	if err := validator.CheckQueryParams(c, &params); err != nil {
+		return
+	}
+	result, err := taskcenter.NewTaskCenterService().ListCronRecordIncidents(c.Request.Context(), &params)
+	if err != nil {
+		api.Err(c, err)
+		return
+	}
+	api.Success(c, result)
+}
+
 // RecordPolicy 更新任务执行明细记录策略。
 func (api TaskCenterController) RecordPolicy(c *gin.Context) {
 	params := form.NewTaskRecordPolicyForm()
@@ -219,10 +234,13 @@ func (api TaskCenterController) Cancel(c *gin.Context) {
 	service := taskcenter.NewTaskCenterService()
 	before, _ := service.TaskRunAuditSnapshot(params.RunID)
 	result, err := service.CancelTask(c.Request.Context(), params.RunID, uid, account, params.Reason)
+	if result != nil {
+		// 数据库中的取消申请可能已提交，即使本次发送队列信号失败也保留变更审计。
+		middleware.SetAuditChangeDiffRaw(c, taskcenter.BuildCancelAuditDiff(before, result))
+	}
 	if err != nil {
 		api.Err(c, err)
 		return
 	}
-	middleware.SetAuditChangeDiffRaw(c, taskcenter.BuildCancelAuditDiff(before, result))
 	api.Success(c, result)
 }

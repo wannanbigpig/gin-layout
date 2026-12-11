@@ -19,7 +19,7 @@ import (
 
 // LoginController 登录控制器
 type LoginController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewLoginController 创建登录控制器实例
@@ -121,6 +121,12 @@ func (api LoginController) SMSLogin(c *gin.Context) {
 		return
 	}
 	loginService.SetRefreshCookie(c, result.RefreshToken)
+	middleware.SetAuditChangeDiffRaw(c, auditdiff.Marshal(auditdiff.BuildFieldDiff(nil, map[string]any{
+		"action":                "login",
+		"authentication_method": "sms",
+	}, []auditdiff.FieldRule{
+		{Field: "action", Label: "操作"}, {Field: "authentication_method", Label: "认证方式"},
+	})))
 	api.Success(c, result)
 }
 
@@ -148,6 +154,7 @@ func (api LoginController) Logout(c *gin.Context) {
 	api.Success(c, nil)
 }
 
+// Refresh 使用刷新 Cookie 续签登录凭证并返回新的访问令牌。
 func (api LoginController) Refresh(c *gin.Context) {
 	loginService := auth.NewLoginService()
 	refreshToken, err := loginService.RefreshTokenFromCookie(c)

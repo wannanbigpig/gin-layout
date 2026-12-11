@@ -68,23 +68,39 @@ func TestEnqueueAuditLogDelegatesToPublisher(t *testing.T) {
 	}
 }
 
-func TestEnqueueAuditLogFailureDoesNotPanic(t *testing.T) {
-	// 先清掉前序用例可能泄漏的 worker，保证干净起点。
+// TestEnqueueAuditLogPersistsAfterPublishFailure 普通发布错误也应降级落库，排空缓冲后能找回同一条请求记录。
+func TestEnqueueAuditLogPersistsAfterPublishFailure(t *testing.T) {
 	resetAuditFallbackBufferForTesting()
+	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Queue.Enable = true
+	})
+	defer restoreConfig()
+
+	const requestID = "req-2"
+	publishCalled := false
+	var persistedIDs []string
 	restoreDeps := setAuditQueueDepsForTesting(auditQueueDeps{
-		Enqueue: func(ctx context.Context, kind string, snapshot *auditsvc.AuditLogSnapshot) error {
+		Enqueue: func(context.Context, string, *auditsvc.AuditLogSnapshot) error {
+			publishCalled = true
 			return errors.New("enqueue failed")
 		},
-		PersistBatch: func(ctx context.Context, snapshots []*auditsvc.AuditLogSnapshot) error {
+		PersistBatch: func(_ context.Context, snapshots []*auditsvc.AuditLogSnapshot) error {
+			for _, snapshot := range snapshots {
+				persistedIDs = append(persistedIDs, snapshot.RequestID)
+			}
 			return nil
 		},
 	})
 	defer restoreDeps()
-	// 注意 defer 为 LIFO：reset 在 restoreDeps 之前执行，确保停止 worker / drain 时仍是本用例的 no-op 依赖，
-	// 不会在依赖还原成真实落库函数后触发真实 DB 写入。
 	defer resetAuditFallbackBufferForTesting()
 
-	enqueueAuditLog(nil, "request", &auditsvc.AuditLogSnapshot{RequestID: "req-2"})
+	enqueueAuditLog(nil, "request", &auditsvc.AuditLogSnapshot{RequestID: requestID})
+	if drained, pending := StopAuditLogQueueDrain(time.Second); !drained {
+		t.Fatalf("审计记录未排空，剩余 %d 条", pending)
+	}
+	if !publishCalled || len(persistedIDs) != 1 || persistedIDs[0] != requestID {
+		t.Fatalf("入队调用 = %v，降级持久化记录 = %v", publishCalled, persistedIDs)
+	}
 }
 
 func TestEnqueueAuditLogResetsUnavailableFlagAfterSuccess(t *testing.T) {

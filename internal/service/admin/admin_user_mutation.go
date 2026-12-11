@@ -5,20 +5,24 @@ import (
 	"errors"
 	"strings"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	casbinx "github.com/wannanbigpig/gin-layout/internal/access/casbin"
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/service"
 	"github.com/wannanbigpig/gin-layout/internal/service/access"
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
+	"github.com/wannanbigpig/gin-layout/internal/service/workorder"
 	"github.com/wannanbigpig/gin-layout/internal/sms"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 	utils2 "github.com/wannanbigpig/gin-layout/pkg/utils"
 )
 
+// loadAdminUserForSuperAdminCheck 根据操作人 ID 读取管理员账户，供超级管理员管理权限检查使用。
 var loadAdminUserForSuperAdminCheck = func(id uint) (*model.AdminUser, error) {
 	user := model.NewAdminUsers()
 	if err := user.GetById(id); err != nil {
@@ -92,7 +96,7 @@ func (s *AdminUserService) saveAdminUserMutation(params *adminUserEditParams) er
 		mutationFailedCode = e.UpdateUserFailed
 		excludeID = params.Id
 	} else {
-		// 先返回明确的权限错误，事务内会再次锁定校验以防授权状态并发变化。
+		// 先返回明确的权限错误，持有权限版本行锁后会重新校验操作者的身份。
 		if err := s.authorizeAdminUserMutation(adminUserModel, params); err != nil {
 			return err
 		}
@@ -107,7 +111,7 @@ func (s *AdminUserService) saveAdminUserMutation(params *adminUserEditParams) er
 	}
 
 	pendingRevocations := make([]userTokenRevocation, 0, 2)
-	err = access.RunInTransaction(db, func(tx *gorm.DB) error {
+	err = access.RunPermissionTransaction(db, func(tx *gorm.DB) error {
 		adminUserModel.SetDB(tx)
 		oldStatus := adminUserModel.Status
 		oldIsSuperAdmin := adminUserModel.IsSuperAdmin
@@ -134,6 +138,10 @@ func (s *AdminUserService) saveAdminUserMutation(params *adminUserEditParams) er
 			return err
 		}
 
+		if err := s.requirePositionWriteScope(tx, params.Id, params.DeptIds); err != nil {
+			return err
+		}
+
 		validateParams := map[string]interface{}{
 			"username": params.Username,
 			"email":    params.Email,
@@ -141,34 +149,28 @@ func (s *AdminUserService) saveAdminUserMutation(params *adminUserEditParams) er
 		if (params.PhoneNumber != nil || params.CountryCode != nil) && adminUserModel.PhoneNumber != "" {
 			validateParams["full_phone_number"] = adminUserModel.FullPhoneNumber
 		}
-		if err := s.validateUniqueFieldsWithLock(tx, validateParams, excludeID); err != nil {
+		if err := s.validateUniqueFields(tx, validateParams, excludeID); err != nil {
 			return err
 		}
 		if isUpdate {
 			if err := tx.Model(&model.AdminUser{}).
 				Where("id = ? AND deleted_at = 0", adminUserModel.ID).
 				Updates(adminUserUpdateValues(adminUserModel, params)).Error; err != nil {
-				return err
+				return adminUserUniqueWriteError(err)
 			}
 		} else if err := adminUserModel.Save(); err != nil {
-			return err
+			return adminUserUniqueWriteError(err)
 		}
 		if params.Avatar != nil {
-			refService := service.NewFileReferenceService(tx)
-			if oldAvatar != "" && oldAvatar != adminUserModel.Avatar {
-				if err := refService.ReleaseReference(oldAvatar, "admin_user", adminUserModel.ID, "avatar"); err != nil {
-					return err
-				}
-			}
-			if adminUserModel.Avatar != "" {
-				if err := refService.BindReference(adminUserModel.Avatar, "admin_user", adminUserModel.ID, "avatar"); err != nil {
-					return err
-				}
+			if err := service.NewFileReferenceService(tx).ReplaceReference(oldAvatar, adminUserModel.Avatar, "admin_user", adminUserModel.ID, "avatar"); err != nil {
+				return err
 			}
 		}
 
 		phoneChanged := isUpdate && adminUserModel.FullPhoneNumber != oldFullPhoneNumber
 		if revocation := adminUserMutationRevocation(adminUserModel.ID, oldStatus, oldIsSuperAdmin, phoneChanged, params); revocation != nil {
+			// 本入口在首次普通读之前已锁定目标账号，登录和刷新也必须先取得同一账号锁。
+			revocation.accountLockedBeforeSnapshot = true
 			if err := s.prepareUserTokenRevocation(tx, revocation); err != nil {
 				return err
 			}
@@ -185,7 +187,7 @@ func (s *AdminUserService) saveAdminUserMutation(params *adminUserEditParams) er
 	if err := s.handleMutationError(err, mutationFailedCode); err != nil {
 		return err
 	}
-	revokeErr := s.revokeUserTokensAfterCommit(pendingRevocations)
+	s.revokeUserTokensAfterCommit(pendingRevocations)
 	reloadErr := access.NewPermissionSyncCoordinator().ReloadPolicyCacheWithCode(mutationFailedCode)
 	if reloadErr != nil {
 		return reloadErr
@@ -193,15 +195,17 @@ func (s *AdminUserService) saveAdminUserMutation(params *adminUserEditParams) er
 	if params.Id > 0 && params.DeptIds != nil {
 		access.NewDataScopeFilter().InvalidateCache(context.Background(), adminUserModel.ID)
 	}
-	return s.handleMutationError(revokeErr, mutationFailedCode)
+	return nil
 }
 
+// loadAdminUserForUpdate 加写锁读取未删除的管理员，供事务内校验和更新使用。
 func loadAdminUserForUpdate(tx *gorm.DB, user *model.AdminUser, id uint) error {
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("id = ? AND deleted_at = 0", id).
 		First(user).Error
 }
 
+// adminUserUpdateValues 按请求实际提供的字段构造管理员更新值。
 func adminUserUpdateValues(user *model.AdminUser, params *adminUserEditParams) map[string]any {
 	values := make(map[string]any)
 	if params.Username != nil {
@@ -235,6 +239,7 @@ func adminUserUpdateValues(user *model.AdminUser, params *adminUserEditParams) m
 	return values
 }
 
+// adminUserMutationRevocation 根据账号状态、登录凭据和超级管理员标记的变动决定是否撤销会话及撤销原因。
 func adminUserMutationRevocation(userID uint, oldStatus, oldIsSuperAdmin uint8, phoneChanged bool, params *adminUserEditParams) *userTokenRevocation {
 	if params.Id == 0 {
 		return nil
@@ -264,6 +269,7 @@ func (s *AdminUserService) authorizeAdminUserMutation(target *model.AdminUser, p
 	return nil
 }
 
+// actorCanManageSuperAdmin 根据当前操作人身份判断其是否有权管理超级管理员。
 func (s *AdminUserService) actorCanManageSuperAdmin(tx ...*gorm.DB) bool {
 	actorID := s.GetAdminUserId()
 	if actorID == global.SuperAdminId {
@@ -273,10 +279,12 @@ func (s *AdminUserService) actorCanManageSuperAdmin(tx ...*gorm.DB) bool {
 		return false
 	}
 	if currentTx := access.FirstTx(tx); currentTx != nil {
-		var actor struct{ IsSuperAdmin uint8 }
+		// 超级身份变更也持有权限版本行锁，调用方在持锁后读取当前身份。
+		var actor struct {
+			IsSuperAdmin uint8 // 操作者的账号身份，0=普通管理员，1=超级管理员
+		}
 		if err := currentTx.Model(&model.AdminUser{}).
 			Select("is_super_admin").
-			Clauses(clause.Locking{Strength: "SHARE"}).
 			Where("id = ? AND deleted_at = 0", actorID).
 			Take(&actor).Error; err != nil {
 			return false
@@ -339,7 +347,7 @@ func (s *AdminUserService) applyUpdateFields(adminUserModel *model.AdminUser, pa
 	}
 	if params.IsSuperAdmin != nil {
 		if *params.IsSuperAdmin == global.No && adminUserModel.ID == global.SuperAdminId {
-			return e.NewBusinessError(e.SuperAdminCannotModify)
+			return e.NewBusinessErrorWithKey(e.SuperAdminCannotModify, e.MsgKeyAuthSuperAdminIdentityReadOnly)
 		}
 		adminUserModel.IsSuperAdmin = *params.IsSuperAdmin
 	}
@@ -435,6 +443,7 @@ func (s *AdminUserService) UpdateProfile(uid uint, params *form.UpdateProfile) e
 	return s.updateProfileWithDB(db, uid, params)
 }
 
+// updateProfileWithDB 在指定数据库中更新个人资料，修改登录凭据时校验身份并安排会话撤销。
 func (s *AdminUserService) updateProfileWithDB(db *gorm.DB, uid uint, params *form.UpdateProfile) error {
 	if params == nil || params.PhoneNumber != nil || params.CountryCode != nil {
 		return e.NewBusinessError(e.InvalidParameter, "请使用独立的换绑手机号功能")
@@ -459,6 +468,12 @@ func (s *AdminUserService) updateProfileWithDB(db *gorm.DB, uid uint, params *fo
 	}
 	pendingRevocations := make([]userTokenRevocation, 0, 1)
 	err := access.RunInTransaction(db, func(tx *gorm.DB) error {
+		if params.Email != nil && *params.Email != "" {
+			// 后台账号写入也先锁权限版本行。须在读取账号和建立一致性快照前加锁，才能看见上一事务认领的邮箱。
+			if err := casbinx.LockPermissionMutation(tx); err != nil {
+				return err
+			}
+		}
 		adminUserModel.SetDB(tx)
 		if err := loadAdminUserForUpdate(tx, adminUserModel, uid); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -487,7 +502,7 @@ func (s *AdminUserService) updateProfileWithDB(db *gorm.DB, uid uint, params *fo
 		validateParams := map[string]interface{}{
 			"email": params.Email,
 		}
-		if err := s.validateUniqueFieldsWithLock(tx, validateParams, uid); err != nil {
+		if err := s.validateUniqueFields(tx, validateParams, uid); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.AdminUser{}).
@@ -496,19 +511,11 @@ func (s *AdminUserService) updateProfileWithDB(db *gorm.DB, uid uint, params *fo
 			return err
 		}
 		if params.Avatar != nil {
-			refService := service.NewFileReferenceService(tx)
-			if oldAvatar != "" && oldAvatar != adminUserModel.Avatar {
-				if err := refService.ReleaseReference(oldAvatar, "admin_user", uid, "avatar"); err != nil {
-					return err
-				}
-			}
-			if adminUserModel.Avatar != "" {
-				if err := refService.BindReference(adminUserModel.Avatar, "admin_user", uid, "avatar"); err != nil {
-					return err
-				}
+			if err := service.NewFileReferenceService(tx).ReplaceReference(oldAvatar, adminUserModel.Avatar, "admin_user", uid, "avatar"); err != nil {
+				return err
 			}
 		}
-		if revocation := profilePasswordRevocation(uid, passwordChanged); revocation != nil {
+		if revocation := profileCredentialRevocation(uid, passwordChanged, false); revocation != nil {
 			if err := s.prepareUserTokenRevocation(tx, revocation); err != nil {
 				return err
 			}
@@ -519,9 +526,11 @@ func (s *AdminUserService) updateProfileWithDB(db *gorm.DB, uid uint, params *fo
 	if err := s.handleMutationError(err, e.UpdateUserFailed); err != nil {
 		return err
 	}
-	return s.handleMutationError(s.revokeUserTokensAfterCommit(pendingRevocations), e.UpdateUserFailed)
+	s.revokeUserTokensAfterCommit(pendingRevocations)
+	return nil
 }
 
+// verifyProfileCurrentPassword 修改登录凭据时核验当前密码并区分密码缺失与不匹配。
 func verifyProfileCurrentPassword(user *model.AdminUser, params *form.UpdateProfile, credentialChanged bool) error {
 	if !credentialChanged {
 		return nil
@@ -535,6 +544,7 @@ func verifyProfileCurrentPassword(user *model.AdminUser, params *form.UpdateProf
 	return nil
 }
 
+// profileCredentialRevocation 为用户主动修改密码或换绑手机号生成会话撤销记录。
 func profileCredentialRevocation(uid uint, passwordChanged, phoneChanged bool) *userTokenRevocation {
 	if !passwordChanged && !phoneChanged {
 		return nil
@@ -550,24 +560,15 @@ func profileCredentialRevocation(uid uint, passwordChanged, phoneChanged bool) *
 	}
 }
 
-// profilePasswordRevocation 保留原有内部测试与调用契约。
-func profilePasswordRevocation(uid uint, passwordChanged bool) *userTokenRevocation {
-	return profileCredentialRevocation(uid, passwordChanged, false)
-}
-
-// validateUniqueFieldsWithLock 验证唯一字段（用户名、手机号、邮箱），使用数据库锁防止并发冲突。
-// 参数：
-//   - tx: 事务实例
-//   - params: 待验证的字段值 map
-//   - excludeId: 排除的当前用户 ID（更新场景）
-func (s *AdminUserService) validateUniqueFieldsWithLock(tx *gorm.DB, params map[string]interface{}, excludeId uint) error {
+// validateUniqueFields 按原顺序预检用户名、完整手机号和邮箱。查询非空邮箱前，调用方须先锁定权限版本行。
+func (s *AdminUserService) validateUniqueFields(tx *gorm.DB, params map[string]interface{}, excludeId uint) error {
 	checkModel := model.NewAdminUsers()
 	checkModel.SetDB(tx)
 
 	// 验证用户名唯一性
 	if usernameVal, ok := params["username"]; ok {
 		if username, ok := usernameVal.(*string); ok && username != nil && *username != "" {
-			exists, err := checkModel.ExistsWithLockExcludeId("username", *username, excludeId)
+			exists, err := checkModel.ExistsExcludeId("username", *username, excludeId)
 			if err != nil {
 				return err
 			}
@@ -580,7 +581,7 @@ func (s *AdminUserService) validateUniqueFieldsWithLock(tx *gorm.DB, params map[
 	// 验证手机号唯一性（使用模型最终的完整手机号，覆盖仅修改国家代码的场景）。
 	if fullPhoneNumberVal, ok := params["full_phone_number"]; ok {
 		if fullPhoneNumber, ok := fullPhoneNumberVal.(string); ok && fullPhoneNumber != "" {
-			exists, err := checkModel.ExistsWithLockExcludeId("full_phone_number", fullPhoneNumber, excludeId)
+			exists, err := checkModel.ExistsExcludeId("full_phone_number", fullPhoneNumber, excludeId)
 			if err != nil {
 				return err
 			}
@@ -593,7 +594,7 @@ func (s *AdminUserService) validateUniqueFieldsWithLock(tx *gorm.DB, params map[
 	// 验证邮箱唯一性
 	if emailVal, ok := params["email"]; ok {
 		if email, ok := emailVal.(*string); ok && email != nil && *email != "" {
-			exists, err := checkModel.ExistsWithLockExcludeId("email", *email, excludeId)
+			exists, err := checkModel.ExistsExcludeId("email", *email, excludeId)
 			if err != nil {
 				return err
 			}
@@ -604,6 +605,22 @@ func (s *AdminUserService) validateUniqueFieldsWithLock(tx *gorm.DB, params map[
 	}
 
 	return nil
+}
+
+// adminUserUniqueWriteError 将账号唯一索引的写入冲突转换为原有业务错误，其他错误由调用方处理。
+func adminUserUniqueWriteError(err error) error {
+	var duplicate *mysqlDriver.MySQLError
+	if !errors.As(err, &duplicate) || duplicate.Number != 1062 {
+		return err
+	}
+	switch {
+	case strings.HasSuffix(duplicate.Message, "'admin_user.adu_username_active_u'"), strings.HasSuffix(duplicate.Message, "'adu_username_active_u'"):
+		return e.NewBusinessError(e.UserExists)
+	case strings.HasSuffix(duplicate.Message, "'admin_user.adu_phone_active_u'"), strings.HasSuffix(duplicate.Message, "'adu_phone_active_u'"):
+		return e.NewBusinessError(e.PhoneNumberExists)
+	default:
+		return err
+	}
 }
 
 // Delete 删除用户。
@@ -627,13 +644,19 @@ func (s *AdminUserService) Delete(id uint) error {
 		revokedCode:   model.RevokedCodeOther,
 		revokedReason: "管理员删除用户",
 	}}
-	err = access.RunInTransaction(db, func(tx *gorm.DB) error {
+	err = access.RunPermissionTransaction(db, func(tx *gorm.DB) error {
 		adminUserModel.SetDB(tx)
 		// 与 login/refresh 及其他账号安全变更保持 user -> session 的加锁顺序。
 		if err := loadAdminUserForUpdate(tx, adminUserModel, id); err != nil {
 			return err
 		}
 		if err := s.authorizeAdminUserMutation(adminUserModel, &adminUserEditParams{Id: id}, tx); err != nil {
+			return err
+		}
+		if err := s.requirePositionWriteScope(tx, id, nil); err != nil {
+			return err
+		}
+		if err := workorder.ProtectAccountWithOpenOrders(tx, id); err != nil {
 			return err
 		}
 		adminUserDeptMap.SetDB(tx)
@@ -671,11 +694,11 @@ func (s *AdminUserService) Delete(id uint) error {
 		return s.handleMutationError(err, e.DeleteUserFailed)
 	}
 
-	revokeErr := s.revokeUserTokensAfterCommit(pendingRevocations)
+	s.revokeUserTokensAfterCommit(pendingRevocations)
 	reloadErr := access.NewPermissionSyncCoordinator().ReloadPolicyCacheWithCode(e.DeleteUserFailed)
 	if reloadErr != nil {
 		return reloadErr
 	}
 	access.NewDataScopeFilter().InvalidateCache(context.Background(), id)
-	return s.handleMutationError(revokeErr, e.DeleteUserFailed)
+	return nil
 }

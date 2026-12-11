@@ -11,27 +11,37 @@ import (
 )
 
 var (
-	tableName     string
-	yamlFile      string
-	moduleName    string
-	menuPID       uint
-	menuTitle     string
+	// tableName 指定 --table 模式下用于反推 CRUD 结构的 MySQL 表。
+	tableName string
+	// yamlFile 指定 --from 模式下描述模块与字段的 YAML 文件。
+	yamlFile string
+	// moduleName 覆盖表结构或 YAML 定义中的模块名，用于命名生成的代码。
+	moduleName string
+	// menuPID 指定生成菜单的父节点 ID，大于零时覆盖模块定义中的值。
+	menuPID uint
+	// menuTitle 覆盖模块定义中的菜单标题。
+	menuTitle string
+	// menuTitleI18n 保存菜单多语言标题的 JSON 对象，键为语言标签。
 	menuTitleI18n string
-	dryRun        bool
-	withFrontend  bool
-	frontendDir   string
+	// dryRun 控制生成器是否仅预览待生成文件。
+	dryRun bool
+	// withFrontend 控制是否同时生成管理前端的 CRUD 文件。
+	withFrontend bool
+	// frontendDir 指定前端代码的目标项目，留空时使用后端项目同级的 x-l-admin-vue3 目录。
+	frontendDir string
 
 	// Cmd gen 命令入口。
 	Cmd = &cobra.Command{
 		Use:   "gen",
 		Short: "Generate CRUD code from table or YAML spec",
 		Example: `go-layout command gen --table=product --menu-pid=10 --menu-title=商品管理
-go-layout command gen --from=gen/specs/product.yaml
+go-layout command gen --from=docs/examples/scaffold-product.yml --dry-run
 go-layout command gen --table=product --dry-run`,
 		RunE: runGen,
 	}
 )
 
+// init 注册代码生成命令的数据来源、输出范围及预览选项。
 func init() {
 	Cmd.Flags().StringVar(&tableName, "table", "", "MySQL table name (reverse engineer from INFORMATION_SCHEMA)")
 	Cmd.Flags().StringVar(&yamlFile, "from", "", "YAML spec file path")
@@ -44,6 +54,7 @@ func init() {
 	Cmd.Flags().StringVar(&frontendDir, "frontend-dir", "", "Frontend project directory (default: auto detect)")
 }
 
+// runGen 从表结构或 YAML 构建模块定义，并按命令选项生成或预览文件。
 func runGen(cmd *cobra.Command, args []string) error {
 	if tableName == "" && yamlFile == "" {
 		return fmt.Errorf("either --table or --from is required")
@@ -104,6 +115,8 @@ func runGen(cmd *cobra.Command, args []string) error {
 	// 创建生成器
 	gen := NewGenerator(schema, goModule, projectRoot, dryRun, withFrontend, frontendDir)
 
+	gen.existingTable = yamlFile == ""
+
 	// 执行生成
 	fmt.Printf("Generating CRUD for module: %s (table: %s)\n", schema.Module, schema.TableName)
 	fmt.Println("---")
@@ -114,10 +127,12 @@ func runGen(cmd *cobra.Command, args []string) error {
 
 	fmt.Println("\nDone! Please:")
 	fmt.Println("1. Add the controller to internal/routers/deps.go")
-	fmt.Printf("2. Add %sGroup(deps) to adminAuthGroup in admin_router.go\n", schema.Module)
+	fmt.Printf("2. Define %sGroup in internal/routers/admin_permission_router.go and register it in the Children of adminPermissionGroup in internal/routers/admin_router.go\n", schema.Module)
 	fmt.Println("3. Run: go run main.go -c ./config.yaml command api-route -y")
 	fmt.Println("4. Run: go run main.go -c ./config.yaml command rebuild-user-permissions -y")
-	fmt.Println("5. Run the migration: go run main.go -c ./config.yaml command migrate up")
+	if !gen.existingTable {
+		fmt.Println("5. Run the migration: go run main.go -c ./config.yaml command migrate up")
+	}
 
 	return nil
 }

@@ -11,7 +11,7 @@ import (
 
 // AdminLoginLogController 登录日志控制器
 type AdminLoginLogController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewAdminLoginLogController 创建登录日志控制器实例

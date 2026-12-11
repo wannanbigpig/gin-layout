@@ -13,12 +13,13 @@ import (
 )
 
 const (
+	// defaultUploadPath 通用上传接口使用的默认文件目录。
 	defaultUploadPath = "default"
 )
 
 // CommonController 通用控制器
 type CommonController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewCommonController 创建通用控制器实例

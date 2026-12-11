@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// TestBuildDeptDiffContainsRoleIDs 验证部门绑定角色发生变更时，审计差异记录角色 ID 字段。
 func TestBuildDeptDiffContainsRoleIDs(t *testing.T) {
 	raw := buildDeptDiff(
 		map[string]any{"id": uint(1), "role_ids": []uint{1}},

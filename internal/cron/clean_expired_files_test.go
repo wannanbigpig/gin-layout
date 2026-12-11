@@ -16,7 +16,7 @@ func TestCleanExpiredFilesHandlerUsesCursorAndDoesNotLoopOnFailure(t *testing.T)
 	now := time.Now()
 	for i := 1; i <= 205; i++ {
 		if err := db.Exec(`INSERT INTO upload_files (id, origin_name, expires_at) VALUES (?, ?, ?)`,
-			i, "file-"+filepath.Base(filepath.Join("tmp", "f")), now.Add(-time.Minute)).Error; err != nil {
+			i, "file-"+filepath.Base(filepath.Join("tmp", "f")), now.Add(-time.Duration(i%7+1)*time.Minute)).Error; err != nil {
 			t.Fatalf("insert expired file %d failed: %v", i, err)
 		}
 	}
@@ -69,6 +69,14 @@ func newCleanExpiredFilesTestDB(t *testing.T) *gorm.DB {
 		expires_at datetime
 	)`).Error; err != nil {
 		t.Fatalf("create upload_files failed: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE upload_sessions (
+		id integer primary key, file_id integer, expires_at datetime, status integer
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE file_object_deletions (id integer primary key, not_before datetime)`).Error; err != nil {
+		t.Fatal(err)
 	}
 	return db
 }

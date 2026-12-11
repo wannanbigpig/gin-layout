@@ -16,9 +16,9 @@ type MysqlConfig struct {
 	Port uint16 `mapstructure:"port"`
 	// Database 数据库名称
 	Database string `mapstructure:"database"`
-	// Charset 字符集，推荐 utf8mb4
+	// Charset 数据库连接字符集，支持 utf8mb4
 	Charset string `mapstructure:"charset"`
-	// TablePrefix 表名前缀，用于区分不同应用的表
+	// TablePrefix 业务表使用固定名称，此项必须为空；独立部署使用独立数据库
 	TablePrefix string `mapstructure:"table_prefix"`
 	// MaxIdleConns 最大空闲连接数
 	MaxIdleConns int `mapstructure:"max_idle_conns"`

@@ -19,10 +19,12 @@ import (
 )
 
 const (
+	// 未指定子命令时显示的使用提示。
 	welcomeMessage = "Welcome to go-layout. Use -h to see more commands"
 )
 
 var (
+	// rootCmd 注册 go-layout 的子命令，并在需要时加载配置、设置时区和初始化日志。
 	rootCmd = &cobra.Command{
 		Use:           "go-layout",
 		Short:         "go-layout",
@@ -47,9 +49,11 @@ based on the project can be quickly completed business development, out of the b
 			fmt.Printf("%s\n", welcomeMessage)
 		},
 	}
+	// configPath 保存 --config 指定的配置文件路径，留空时按默认路径查找。
 	configPath string
 )
 
+// init 注册根命令的参数、子命令和运行时配置重载处理器。
 func init() {
 	runtime.RegisterConfigReloadHandlers()
 	registerFlags()
@@ -61,6 +65,7 @@ func registerFlags() {
 	rootCmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "The absolute path of the configuration file")
 }
 
+// shouldSkipBootstrap 判断当前 CLI 操作是否可以跳过应用依赖初始化。
 func shouldSkipBootstrap(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return false

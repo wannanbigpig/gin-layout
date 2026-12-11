@@ -6,13 +6,18 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
+	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/token"
 )
 
+// TestRecordLoginLogLoginCommitsUserAndLogTogether 验证成功登录时登录记录和用户最近登录 IP 一同持久化。
 func TestRecordLoginLogLoginCommitsUserAndLogTogether(t *testing.T) {
 	db := newLoginRecordTestDB(t, true)
 	if err := db.Exec(`INSERT INTO admin_user(id, deleted_at, username, password, status, is_super_admin, last_ip, last_login) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -52,6 +57,7 @@ func TestRecordLoginLogLoginCommitsUserAndLogTogether(t *testing.T) {
 	}
 }
 
+// TestRecordLoginLogLoginRollsBackWhenUserUpdateFails 验证更新用户登录信息失败时回滚同次登录记录。
 func TestRecordLoginLogLoginRollsBackWhenUserUpdateFails(t *testing.T) {
 	db := newLoginRecordTestDB(t, false)
 	if err := db.Exec(`INSERT INTO admin_user(id, deleted_at, username, password, status, is_super_admin, last_ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -81,6 +87,7 @@ func TestRecordLoginLogLoginRollsBackWhenUserUpdateFails(t *testing.T) {
 	}
 }
 
+// TestRecordLoginLogRejectsStaleAuthenticatedUserSnapshot 验证认证后密码已变更时拒绝创建会话。
 func TestRecordLoginLogRejectsStaleAuthenticatedUserSnapshot(t *testing.T) {
 	db := newLoginRecordTestDB(t, true)
 	if err := db.Exec(`INSERT INTO admin_user(id, deleted_at, username, password, status, is_super_admin, last_ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -112,6 +119,7 @@ func TestRecordLoginLogRejectsStaleAuthenticatedUserSnapshot(t *testing.T) {
 	}
 }
 
+// TestRecordSMSLoginRejectsChangedPhoneSnapshot 验证手机号在认证后发生变更时拒绝记录成功的短信登录。
 func TestRecordSMSLoginRejectsChangedPhoneSnapshot(t *testing.T) {
 	db := newLoginRecordTestDB(t, true)
 	if err := db.Exec(`INSERT INTO admin_user(id, deleted_at, username, password, full_phone_number, status, is_super_admin, last_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -129,8 +137,10 @@ func TestRecordSMSLoginRejectsChangedPhoneSnapshot(t *testing.T) {
 	}
 }
 
+// TestEnqueueLoginLogAfterStopFallsBackWithoutPanic 验证日志队列停止后拒绝入队，且不会重启消费者。
 func TestEnqueueLoginLogAfterStopFallsBackWithoutPanic(t *testing.T) {
 	resetLoginLogWorkerForTest()
+	t.Cleanup(resetLoginLogWorkerForTest)
 	StopLoginLogWorker(time.Second)
 
 	defer func() {
@@ -141,16 +151,79 @@ func TestEnqueueLoginLogAfterStopFallsBackWithoutPanic(t *testing.T) {
 	if enqueueLoginLogAsync(&model.AdminLoginLogs{Username: "admin"}) {
 		t.Fatal("expected enqueue to return false after worker stopped")
 	}
-	done := make(chan struct{})
-	go func() {
-		loginLogWorkerWg.Wait()
-		close(done)
-	}()
+	loginLogQueueMu.RLock()
+	defer loginLogQueueMu.RUnlock()
+	require.Nil(t, loginLogWorkerDone, "expected no worker to be started after stop")
+}
+
+// TestStopLoginLogWorkerWaitsForBufferedWrites 验证慢落库期间每个停止调用都等待，且已经入队的失败登录日志全部写入。
+func TestStopLoginLogWorkerWaitsForBufferedWrites(t *testing.T) {
+	db := newLoginRecordTestDB(t, true)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	resetLoginLogWorkerForTest()
+	t.Cleanup(resetLoginLogWorkerForTest)
+	core, logs := observer.New(zap.WarnLevel)
+	t.Cleanup(log.ReplaceLoggerForTesting(zap.New(core)))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:slow-login-log", func(tx *gorm.DB) {
+		if entry, ok := tx.Statement.Dest.(*model.AdminLoginLogs); ok && entry.Username == "first" {
+			close(started)
+			<-release
+		}
+	}))
+	svc := NewLoginServiceWithDeps(LoginServiceDeps{LoginLogDB: db})
+	svc.RecordLoginFailLog("first", "invalid credentials", LoginLogInfo{})
 	select {
-	case <-done:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("expected no worker to be started after stop")
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("login log worker did not reach the first write")
 	}
+	svc.RecordLoginFailLog("buffered", "invalid credentials", LoginLogInfo{})
+
+	const warnAfter = 10 * time.Millisecond
+	stop := func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			StopLoginLogWorker(warnAfter)
+			close(done)
+		}()
+		return done
+	}
+	first := stop()
+	require.Eventually(t, func() bool {
+		loginLogQueueMu.RLock()
+		defer loginLogQueueMu.RUnlock()
+		return loginLogWorkerState.stopped
+	}, time.Second, time.Millisecond, "stop did not close the queue")
+	second := stop()
+	for i, done := range []<-chan struct{}{first, second} {
+		select {
+		case <-done:
+			t.Errorf("stop call %d returned while the database write was blocked", i+1)
+		case <-time.After(3 * warnAfter):
+		}
+	}
+	require.Equal(t, 1, logs.FilterMessage("login log async worker is still draining").Len())
+
+	unblock()
+	for i, done := range []<-chan struct{}{first, second} {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatalf("stop call %d did not return after the database write was released", i+1)
+		}
+	}
+	var names []string
+	require.NoError(t, db.Model(&model.AdminLoginLogs{}).Order("id").Pluck("username", &names).Error)
+	require.Equal(t, []string{"first", "buffered"}, names)
+	StopLoginLogWorker(0)
 }
 
 func resetLoginLogWorkerForTest() {
@@ -158,7 +231,7 @@ func resetLoginLogWorkerForTest() {
 	loginLogQueueMu.Lock()
 	loginLogQueue = nil
 	loginLogWorkerState.stopped = false
-	loginLogWorkerWg = sync.WaitGroup{}
+	loginLogWorkerDone = nil
 	loginLogQueueOnce = sync.Once{}
 	loginLogQueueMu.Unlock()
 }
@@ -198,6 +271,7 @@ func newLoginRecordTestDB(t *testing.T, withLastLoginColumn bool) *gorm.DB {
 		uid integer,
 		username text,
 		jwt_id text,
+		session_id text not null default '',
 		access_token text,
 		refresh_token text,
 		token_hash text,
@@ -223,6 +297,7 @@ func newLoginRecordTestDB(t *testing.T, withLastLoginColumn bool) *gorm.DB {
 	return db
 }
 
+// TestSuccessfulSessionPersistsBeforeReturnWithoutServiceDBOverride 验证未单独设置服务数据库时，成功会话在方法返回前已可查询。
 func TestSuccessfulSessionPersistsBeforeReturnWithoutServiceDBOverride(t *testing.T) {
 	db := newLoginRecordTestDB(t, true)
 	entry := model.NewAdminLoginLogs()
@@ -243,6 +318,7 @@ func TestSuccessfulSessionPersistsBeforeReturnWithoutServiceDBOverride(t *testin
 	}
 }
 
+// TestSuccessfulSessionInsertFailureRollsBackLastLogin 验证会话写入失败时保留用户原先的登录 IP。
 func TestSuccessfulSessionInsertFailureRollsBackLastLogin(t *testing.T) {
 	db := newLoginRecordTestDB(t, true)
 	if err := db.Exec(`INSERT INTO admin_user(id, deleted_at, username, last_ip) VALUES (1, 0, 'admin', 'old')`).Error; err != nil {

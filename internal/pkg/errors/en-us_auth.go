@@ -1,5 +1,6 @@
 package errors
 
+// init 注册认证模块的英文错误提示。
 func init() {
 	mergeEnUSText(map[int]string{
 		UserPasswordWrong:       "Incorrect password",
@@ -21,7 +22,7 @@ func init() {
 		UpdateUserFailed:        "Failed to update user, please try again",
 		DeleteUserFailed:        "Failed to delete user, please try again",
 		QueryUserDeptFailed:     "Failed to query user department association",
-		SuperAdminMustKeepRole:  "Default super admin must keep super admin role",
+		SuperAdminMustKeepRole:  "Role assignments for the default administrator cannot be changed",
 		LoginAccountLocked:      "Account is locked, please try again later",
 		RefreshTokenInvalid:     "Refresh token is invalid or expired",
 		CurrentPasswordRequired: "Current password is required when changing password",
@@ -29,13 +30,15 @@ func init() {
 		SMSCredentialInvalid:    "Phone number or SMS code is incorrect",
 		SMSLoginDisabled:        "SMS login is disabled",
 		SMSProviderFailed:       "Failed to send SMS; check provider configuration",
+		UserHasOpenWorkOrders:   "This account still has open work orders. Transfer applicant responsibility or reassign the current step in Work Orders first.",
 	})
 
 	mergeEnUSTextKey(map[string]string{
-		MsgKeyAuthSessionExpired:        "Session expired, please log in again",
-		MsgKeyAuthPermissionInitFailed:  "Permission engine initialization failed",
-		MsgKeyAuthPermissionCheckFailed: "Permission check failed",
-		MsgKeyAuthAPIOperationDenied:    "No permission to operate this API",
-		MsgKeyAuthAccountLocked:         "Account is locked, please try again in %d minutes",
+		MsgKeyAuthSessionExpired:             "Session expired, please log in again",
+		MsgKeyAuthPermissionInitFailed:       "Permission engine initialization failed",
+		MsgKeyAuthPermissionCheckFailed:      "Permission check failed",
+		MsgKeyAuthAPIOperationDenied:         "No permission to operate this API",
+		MsgKeyAuthAccountLocked:              "Account is locked, please try again in %d minutes",
+		MsgKeyAuthSuperAdminIdentityReadOnly: "The default administrator's super admin status cannot be changed",
 	})
 }

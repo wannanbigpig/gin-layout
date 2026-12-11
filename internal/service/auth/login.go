@@ -26,12 +26,17 @@ import (
 const loginLogAsyncBufferSize = 256
 
 var (
-	loginLogQueueMu     sync.RWMutex
-	loginLogQueueOnce   sync.Once
-	loginLogQueue       chan *model.AdminLoginLogs
-	loginLogWorkerWg    sync.WaitGroup
+	// loginLogQueueMu 保护登录日志队列和停用标志，使投递和关闭队列互斥。
+	loginLogQueueMu sync.RWMutex
+	// loginLogQueueOnce 保证首次需要异步写入登录日志时只启动一个消费者。
+	loginLogQueueOnce sync.Once
+	// loginLogQueue 缓冲待落库的登录日志，队列已满时由调用方同步写入。
+	loginLogQueue chan *model.AdminLoginLogs
+	// loginLogWorkerDone 在消费者退出时关闭，所有停服调用等待同一个完成信号。
+	loginLogWorkerDone chan struct{}
+	// loginLogWorkerState 记录登录日志异步写入是否已停用，停用后禁止新建队列或继续入队。
 	loginLogWorkerState struct {
-		stopped bool
+		stopped bool // 是否已停止接收异步登录日志
 	}
 )
 
@@ -45,50 +50,47 @@ func initLoginLogWorker() {
 			return
 		}
 		loginLogQueue = make(chan *model.AdminLoginLogs, loginLogAsyncBufferSize)
-		loginLogWorkerWg.Add(1)
-		go runLoginLogWorker(loginLogQueue)
+		loginLogWorkerDone = make(chan struct{})
+		go runLoginLogWorker(loginLogQueue, loginLogWorkerDone)
 	})
 }
 
-// StopLoginLogWorker 关闭登录日志异步队列并等待 worker 退出。
-// 如果 worker 从未启动（懒初始化未触发），则为 no-op。
-// timeout 控制等待 worker 处理完剩余条目的最大时长。
-func StopLoginLogWorker(timeout time.Duration) {
+// StopLoginLogWorker 停止接收异步记录并等待所有已接收条目完成写入尝试。
+// warnAfter 仅用于首次停服的慢排空告警，未启动的消费者无需等待。
+func StopLoginLogWorker(warnAfter time.Duration) {
 	loginLogQueueMu.Lock()
-	if loginLogWorkerState.stopped {
-		loginLogQueueMu.Unlock()
-		return
-	}
-	loginLogWorkerState.stopped = true
-	queue := loginLogQueue
-	if queue != nil {
-		close(queue)
+	queue, done := loginLogQueue, loginLogWorkerDone
+	firstStop := !loginLogWorkerState.stopped
+	if firstStop {
+		loginLogWorkerState.stopped = true
+		if queue != nil {
+			close(queue)
+		}
 	}
 	loginLogQueueMu.Unlock()
 
-	if queue == nil {
+	if done == nil {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		loginLogWorkerWg.Wait()
-		close(done)
-	}()
-	if timeout <= 0 {
-		<-done
-		return
-	}
-	select {
-	case <-done:
-	case <-time.After(timeout):
-		if log.Logger != nil {
-			log.Logger.Warn("login log async worker drain timed out", zap.Duration("timeout", timeout))
+	if firstStop && warnAfter > 0 {
+		timer := time.NewTimer(warnAfter)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+			if log.Logger != nil {
+				log.Logger.Warn("login log async worker is still draining", zap.Duration("warn_after", warnAfter), zap.Int("buffered", len(queue)))
+			}
 		}
 	}
+	// 告警后继续等待，避免服务在消费者仍使用数据库时关闭连接或退出。
+	<-done
 }
 
-func runLoginLogWorker(queue <-chan *model.AdminLoginLogs) {
-	defer loginLogWorkerWg.Done()
+// runLoginLogWorker 消费已接收的登录日志，队列排空并退出后通知停服等待者。
+func runLoginLogWorker(queue <-chan *model.AdminLoginLogs, done chan<- struct{}) {
+	defer close(done)
 	defer func() {
 		if r := recover(); r != nil && log.Logger != nil {
 			log.Logger.Error("login log async worker panic",
@@ -100,6 +102,7 @@ func runLoginLogWorker(queue <-chan *model.AdminLoginLogs) {
 	}
 }
 
+// writeLoginLogAsync 将异步消费到的登录日志写入数据库，并记录写入异常。
 func writeLoginLogAsync(entry *model.AdminLoginLogs) {
 	defer func() {
 		if r := recover(); r != nil && log.Logger != nil {
@@ -143,7 +146,7 @@ func enqueueLoginLogAsync(entry *model.AdminLoginLogs) bool {
 
 // LoginService 登录授权服务。
 type LoginService struct {
-	service.Base
+	service.Base // 当前请求上下文及操作管理员身份
 	// configProvider 提供运行时配置读取入口。
 	configProvider func() *config.Conf
 	// blacklistLookupFn 查询 token 是否在 Redis 黑名单中。
@@ -198,6 +201,7 @@ func NewLoginServiceWithDeps(deps LoginServiceDeps) *LoginService {
 	return s
 }
 
+// ensureRuntimeDeps 为登录服务补齐配置与令牌状态查询等运行依赖。
 func (s *LoginService) ensureRuntimeDeps() {
 	if s.configProvider == nil {
 		s.configProvider = config.GetConfig
@@ -223,6 +227,7 @@ func (s *LoginService) ensureRuntimeDeps() {
 	}
 }
 
+// currentConfig 读取登录认证当前使用的配置。
 func (s *LoginService) currentConfig() *config.Conf {
 	s.ensureRuntimeDeps()
 	return config.GetConfigFrom(s.configProvider)
@@ -233,7 +238,7 @@ func (s *LoginService) Login(username, password string, logInfo LoginLogInfo) (*
 	startTime := time.Now()
 	if err := s.ensureLoginAllowed(username); err != nil {
 		logInfo.ExecutionTime = int(time.Since(startTime).Milliseconds())
-		if handleErr := s.HandleLoginFailure(username, s.extractErrorMessage(err), logInfo, false); handleErr != nil {
+		if handleErr := s.HandleLoginFailure(username, s.ExtractErrorMessage(err), logInfo, false); handleErr != nil {
 			return nil, handleErr
 		}
 		return nil, err
@@ -242,7 +247,7 @@ func (s *LoginService) Login(username, password string, logInfo LoginLogInfo) (*
 	adminUser, err := s.validateUser(username, password)
 	if err != nil {
 		logInfo.ExecutionTime = int(time.Since(startTime).Milliseconds())
-		if handleErr := s.HandleLoginFailure(username, s.extractErrorMessage(err), logInfo, s.shouldCountLockFailure(err)); handleErr != nil {
+		if handleErr := s.HandleLoginFailure(username, s.ExtractErrorMessage(err), logInfo, s.shouldCountLockFailure(err)); handleErr != nil {
 			return nil, handleErr
 		}
 		return nil, err
@@ -266,7 +271,7 @@ func (s *LoginService) Login(username, password string, logInfo LoginLogInfo) (*
 	if err := s.persistLoginLog(loginLog, true, adminUser); err != nil {
 		return nil, e.NewBusinessError(e.LoginFailed)
 	}
-	if err := s.clearLoginFailState(username); err != nil && !isTableNotFoundErr(err) {
+	if err := s.clearLoginFailState(username, nil); err != nil && !isTableNotFoundErr(err) {
 		log.Logger.Warn("清理登录失败计数失败", zap.String("username", username), zap.Error(err))
 	}
 
@@ -304,7 +309,7 @@ func (s *LoginService) LoginWithVerifiedUser(adminUser *model.AdminUser, logInfo
 	if err := s.persistLoginLog(loginLog, true, adminUser); err != nil {
 		return nil, e.NewBusinessError(e.LoginFailed)
 	}
-	if err := s.clearLoginFailState(adminUser.Username); err != nil && !isTableNotFoundErr(err) {
+	if err := s.clearLoginFailState(adminUser.Username, nil); err != nil && !isTableNotFoundErr(err) {
 		log.Logger.Warn("清理登录失败计数失败", zap.String("username", adminUser.Username), zap.Error(err))
 	}
 	return &TokenResponse{AccessToken: accessToken, RefreshToken: refreshToken, TokenType: tokenTypeBearer, ExpiresAt: claims.ExpiresAt.Unix()}, nil
@@ -318,7 +323,7 @@ func (s *LoginService) validateUser(username, password string) (*model.AdminUser
 		case e.IsDependencyNotReady(err):
 			return nil, e.NewDependencyNotReadyError()
 		case stderrors.Is(err, gorm.ErrRecordNotFound):
-			return nil, e.NewBusinessError(e.UserDoesNotExist)
+			return nil, e.NewBusinessError(e.UserPasswordWrong)
 		default:
 			return nil, err
 		}
@@ -341,6 +346,7 @@ func (s *LoginService) recordLoginLog(adminUser *model.AdminUser, claims token.A
 	return s.persistLoginLog(loginLog, logType == model.LoginTypeLogin, adminUser)
 }
 
+// persistLoginLog 在事务内记录登录结果，并按需更新管理员的最近登录信息。
 func (s *LoginService) persistLoginLog(loginLog *model.AdminLoginLogs, updateLastLogin bool, expectedUsers ...*model.AdminUser) error {
 	if loginLog == nil {
 		return nil
@@ -378,16 +384,17 @@ func (s *LoginService) persistLoginLog(loginLog *model.AdminLoginLogs, updateLas
 	return err
 }
 
+// validateAuthenticatedUserSnapshot 加锁核对认证时的账号快照，防止按已变更的账号状态签发会话。
 func validateAuthenticatedUserSnapshot(tx *gorm.DB, expected *model.AdminUser) error {
 	if tx == nil || expected == nil || expected.ID == 0 {
 		return e.NewBusinessError(e.NotLogin)
 	}
 	var current struct {
-		ID           uint
-		Username     string
-		Password     string
-		Status       uint8
-		IsSuperAdmin uint8
+		ID           uint   // 登录管理员 ID
+		Username     string // 管理员登录账号
+		Password     string // 用于比对登录凭据的密码摘要
+		Status       uint8  // 账号状态，0=停用，1=启用
+		IsSuperAdmin uint8  // 账号身份，0=普通管理员，1=超级管理员
 	}
 	if err := tx.Model(&model.AdminUser{}).
 		Select("id", "username", "password", "status", "is_super_admin").
@@ -416,6 +423,7 @@ func validateAuthenticatedUserSnapshot(tx *gorm.DB, expected *model.AdminUser) e
 	return nil
 }
 
+// loadAdminUserForAuthentication 在指定事务中读取并锁定认证所需的管理员身份字段。
 func loadAdminUserForAuthentication(tx *gorm.DB, userID uint) (*model.AdminUser, error) {
 	if tx == nil || userID == 0 {
 		return nil, gorm.ErrRecordNotFound

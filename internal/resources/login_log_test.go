@@ -9,6 +9,14 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 )
 
+func TestLoginLogSelfCredentialChangeLabel(t *testing.T) {
+	log := model.AdminLoginLogs{RevokedCode: 6, RevokedReason: "本人换绑手机号"}
+	resource := NewAdminLoginLogTransformer().ToStruct(&log)
+	if resource.RevokedCode != 6 || resource.RevokedCodeName != "本人变更登录凭据（密码或手机号）" || resource.RevokedReason != log.RevokedReason {
+		t.Fatalf("unexpected revocation details: %+v", resource.AdminLoginLogBaseResources)
+	}
+}
+
 func TestAdminLoginLogTransformerOnlyExposeTokenHashesInDetail(t *testing.T) {
 	now := utils.FormatDate{Time: time.Now()}
 	resource := NewAdminLoginLogTransformer().ToStruct(&model.AdminLoginLogs{

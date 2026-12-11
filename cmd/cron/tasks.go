@@ -8,11 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
-
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/wannanbigpig/gin-layout/data"
@@ -20,53 +19,93 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/cronexpr"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/service/taskcenter"
 )
 
+// loadCronTaskDefinitions 为调度器读取数据库中的定时任务定义，测试时可替换读取函数。
 var loadCronTaskDefinitions = loadCronTaskDefinitionsFromDB
 
+// cronDefinitionSyncInterval 定义调度器从数据库核对任务配置的周期。
 const cronDefinitionSyncInterval = 5 * time.Second
+
+// cronRuntimeCacheMaxAge 限制高风险任务可继续使用的本地定义快照年龄。
 const cronRuntimeCacheMaxAge = cronDefinitionSyncInterval * 3
 
 const (
-	cronRuntimeSyncSuccess = "success"
-	cronRuntimeSyncFailed  = "failed"
+	// 最近一次任务定义同步成功。
+	cronRuntimeSyncSuccess = model.TaskRunStatusSuccess
+	// 最近一次任务定义同步失败。
+	cronRuntimeSyncFailed = model.TaskRunStatusFailed
 )
 
+// cronTaskDefinition 是调度器从任务定义表加载的运行配置。
 type cronTaskDefinition struct {
-	TaskCode   string
-	TaskName   string
-	CronSpec   string
-	Handler    string
-	Status     uint8
+	// 任务中心用来关联定义和执行记录的编码。
+	TaskCode string
+	// 调度日志中的任务名称。
+	TaskName string
+	// 数据库保存的触发表达式。
+	CronSpec string
+	// 用于从内置处理器注册表定位执行函数的名称。
+	Handler string
+	// 任务定义状态，1=启用，0=停用。
+	Status uint8
+	// 风险标记，1=高风险，0=普通。
 	IsHighRisk uint8
 }
 
+// runtimeCronTask 记录本实例已注册的任务条目及最近一次定义同步情况。
 type runtimeCronTask struct {
+	// 本次注册实际使用的任务定义快照。
 	definition cronTaskDefinition
-	entryID    cron.EntryID
-	loadedAt   time.Time
-	syncErr    string
+	// 本地 cron 注册条目的 ID，用于替换或移除该条目。
+	entryID cron.EntryID
+	// 最近一次成功加载该定义的时间，用于检查高风险任务是否过期。
+	loadedAt time.Time
+	// 最近一次加载或应用定义的错误，空值表示无错误。
+	syncErr string
 }
 
+// runtimeStateUpdate 保存一次需要写回数据库的调度状态变化。
 type runtimeStateUpdate struct {
-	definition   cronTaskDefinition
+	// 本次写回状态所对应的任务定义。
+	definition cronTaskDefinition
+	// 注册状态，1=本实例保有调度条目，0=没有条目。最近一次同步结果由 syncStatus 单独记录。
 	activeStatus uint8
-	syncStatus   string
-	syncErr      error
+	// 当前条目实际使用的表达式。登记新配置失败时仍指向之前的条目。
+	activeCronSpec string
+	// 当前调度器计划的下次触发时间。零值表示没有下一次调度。
+	nextRunAt time.Time
+	// 本次同步结果，3=成功，4=失败。
+	syncStatus uint8
+	// 需要一并写入运行状态的错误原因。
+	syncErr error
 }
 
+// runtimeCronRegistry 管理本实例的 cron 条目，使其与数据库中的任务定义保持同步。
 type runtimeCronRegistry struct {
-	mu        sync.RWMutex
-	crontab   *cron.Cron
-	ctx       context.Context
-	logger    *cronLogger
-	tasks     map[string]runtimeCronTask
+	reconcileMu sync.Mutex // 串行读取、应用和记录定义，避免旧查询覆盖新状态。
+	// 保护任务快照和已写入的状态键。
+	mu sync.RWMutex
+	// 当前进程的调度器。
+	crontab *cron.Cron
+	// 本实例调度任务共享的运行上下文。
+	ctx context.Context
+	// 记录调度器及任务执行信息。
+	logger *cronLogger
+	// 按任务编码索引本实例的调度条目。
+	tasks map[string]runtimeCronTask
+	// 最近已落库的状态，用于跳过重复写入。
 	stateKeys map[string]string
-	instance  string
+	// 区分不同调度进程写入的实例标识。
+	instance string
+	// 读取写回调度状态所使用的数据库。
+	stateDB func() (*gorm.DB, error)
 }
 
+// startRuntimeDefinitionSync 首次加载定时任务定义，并启动周期同步和变更订阅。
 func startRuntimeDefinitionSync(ctx context.Context, crontab *cron.Cron) {
 	registry := newRuntimeCronRegistry(ctx, crontab, &cronLogger{})
 	registry.reconcileOnce(ctx)
@@ -74,6 +113,7 @@ func startRuntimeDefinitionSync(ctx context.Context, crontab *cron.Cron) {
 	go registry.subscribeTaskDefinitionChanges(ctx)
 }
 
+// newRuntimeCronRegistry 为当前调度实例建立任务注册表和运行状态缓存。
 func newRuntimeCronRegistry(ctx context.Context, crontab *cron.Cron, logger *cronLogger) *runtimeCronRegistry {
 	if ctx == nil {
 		ctx = context.Background()
@@ -85,9 +125,11 @@ func newRuntimeCronRegistry(ctx context.Context, crontab *cron.Cron, logger *cro
 		tasks:     make(map[string]runtimeCronTask),
 		stateKeys: make(map[string]string),
 		instance:  cronSchedulerInstanceID(),
+		stateDB:   func() (*gorm.DB, error) { return model.GetDB() },
 	}
 }
 
+// loop 按指定间隔同步任务定义，收到上下文取消信号后退出。
 func (r *runtimeCronRegistry) loop(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = cronDefinitionSyncInterval
@@ -104,10 +146,13 @@ func (r *runtimeCronRegistry) loop(ctx context.Context, interval time.Duration) 
 	}
 }
 
+// reconcileOnce 对比数据库定义和已注册任务，串行调整调度条目并写回运行状态。
 func (r *runtimeCronRegistry) reconcileOnce(ctx context.Context) {
 	if r == nil || r.crontab == nil {
 		return
 	}
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
 	definitions, err := loadCronTaskDefinitions(ctx)
 	if err != nil {
 		log.Logger.Warn("同步定时任务定义失败", zap.Error(err))
@@ -167,6 +212,7 @@ func (r *runtimeCronRegistry) reconcileOnce(ctx context.Context) {
 				zap.String("schedule", definition.CronSpec),
 				zap.Error(err))
 			if exists {
+				// 新定义注册失败时保留旧条目，记录失败状态供高风险任务在触发前检查。
 				current.syncErr = err.Error()
 				r.tasks[code] = current
 				updates = r.appendRuntimeStateUpdateIfChanged(updates, definition, model.TaskStatusEnabled, cronRuntimeSyncFailed, err)
@@ -189,13 +235,14 @@ func (r *runtimeCronRegistry) reconcileOnce(ctx context.Context) {
 
 	recorded := make([]runtimeStateUpdate, 0, len(updates))
 	for _, update := range updates {
-		if r.recordRuntimeState(ctx, update.definition, update.activeStatus, update.syncStatus, update.syncErr) {
+		if r.recordRuntimeState(ctx, update) {
 			recorded = append(recorded, update)
 		}
 	}
 	r.markRuntimeStatesRecorded(recorded)
 }
 
+// addTask 按数据库中的执行器和调度表达式注册任务，返回 cron 条目 ID。
 func (r *runtimeCronRegistry) addTask(definition cronTaskDefinition) (cron.EntryID, error) {
 	if err := cronexpr.Validate(definition.CronSpec); err != nil {
 		return 0, err
@@ -238,6 +285,7 @@ func (r *runtimeCronRegistry) addTask(definition cronTaskDefinition) (cron.Entry
 	return entryID, nil
 }
 
+// taskCanRun 在触发时复查任务启用状态和表达式，高风险任务还要求同步状态正常且缓存未过期。
 func (r *runtimeCronRegistry) taskCanRun(taskCode, cronSpec string) bool {
 	taskCode = strings.TrimSpace(taskCode)
 	cronSpec = strings.TrimSpace(cronSpec)
@@ -272,6 +320,7 @@ func (r *runtimeCronRegistry) taskCanRun(taskCode, cronSpec string) bool {
 	return true
 }
 
+// markSyncFailure 为已加载的任务记录定义同步失败的状态和原因。
 func (r *runtimeCronRegistry) markSyncFailure(ctx context.Context, syncErr error) {
 	if r == nil || syncErr == nil {
 		return
@@ -286,13 +335,14 @@ func (r *runtimeCronRegistry) markSyncFailure(ctx context.Context, syncErr error
 	r.mu.Unlock()
 	recorded := make([]runtimeStateUpdate, 0, len(updates))
 	for _, update := range updates {
-		if r.recordRuntimeState(ctx, update.definition, update.activeStatus, update.syncStatus, update.syncErr) {
+		if r.recordRuntimeState(ctx, update) {
 			recorded = append(recorded, update)
 		}
 	}
 	r.markRuntimeStatesRecorded(recorded)
 }
 
+// subscribeTaskDefinitionChanges 订阅 Redis 任务变更通知，收到通知后重新核对调度表。
 func (r *runtimeCronRegistry) subscribeTaskDefinitionChanges(ctx context.Context) {
 	var subscription redisutil.DynamicSubscription
 	defer subscription.Close()
@@ -327,7 +377,8 @@ func (r *runtimeCronRegistry) subscribeTaskDefinitionChanges(ctx context.Context
 	}
 }
 
-func (r *runtimeCronRegistry) appendRuntimeStateUpdateIfChanged(updates []runtimeStateUpdate, definition cronTaskDefinition, activeStatus uint8, syncStatus string, syncErr error) []runtimeStateUpdate {
+// appendRuntimeStateUpdateIfChanged 比较上次写入的状态，只把有变化的任务加入待更新列表。
+func (r *runtimeCronRegistry) appendRuntimeStateUpdateIfChanged(updates []runtimeStateUpdate, definition cronTaskDefinition, activeStatus uint8, syncStatus uint8, syncErr error) []runtimeStateUpdate {
 	update := runtimeStateUpdate{
 		definition:   definition,
 		activeStatus: activeStatus,
@@ -335,12 +386,17 @@ func (r *runtimeCronRegistry) appendRuntimeStateUpdateIfChanged(updates []runtim
 		syncErr:      syncErr,
 	}
 	code := strings.TrimSpace(definition.TaskCode)
+	if task, ok := r.tasks[code]; ok && activeStatus == model.TaskStatusEnabled {
+		update.activeCronSpec = strings.TrimSpace(task.definition.CronSpec)
+		update.nextRunAt = r.crontab.Entry(task.entryID).Next
+	}
 	if code == "" || r.stateKeys[code] == runtimeStateKey(update) {
 		return updates
 	}
 	return append(updates, update)
 }
 
+// markRuntimeStatesRecorded 缓存已成功写入的任务状态，供后续同步去重。
 func (r *runtimeCronRegistry) markRuntimeStatesRecorded(updates []runtimeStateUpdate) {
 	if len(updates) == 0 {
 		return
@@ -356,29 +412,29 @@ func (r *runtimeCronRegistry) markRuntimeStatesRecorded(updates []runtimeStateUp
 	}
 }
 
+// runtimeStateKey 将任务定义、调度状态和同步错误组合成用于识别变化的键。
 func runtimeStateKey(update runtimeStateUpdate) string {
 	errText := ""
 	if update.syncErr != nil {
 		errText = truncateRuntimeSyncError(update.syncErr.Error())
 	}
-	activeCronSpec := ""
-	if update.activeStatus == model.TaskStatusEnabled {
-		activeCronSpec = strings.TrimSpace(update.definition.CronSpec)
-	}
-	return fmt.Sprintf("%s|%s|%d|%s|%s|%s",
+	return fmt.Sprintf("%s|%s|%d|%s|%d|%d|%s",
 		strings.TrimSpace(update.definition.TaskCode),
 		strings.TrimSpace(update.definition.CronSpec),
 		update.activeStatus,
-		activeCronSpec,
+		update.activeCronSpec,
+		update.nextRunAt.Unix(),
 		update.syncStatus,
 		errText)
 }
 
-func (r *runtimeCronRegistry) recordRuntimeState(ctx context.Context, definition cronTaskDefinition, activeStatus uint8, syncStatus string, syncErr error) bool {
-	if r == nil || strings.TrimSpace(definition.TaskCode) == "" {
+// recordRuntimeState 将任务在当前调度实例上的运行状态写入数据库并返回是否成功。
+func (r *runtimeCronRegistry) recordRuntimeState(ctx context.Context, update runtimeStateUpdate) bool {
+	code := strings.TrimSpace(update.definition.TaskCode)
+	if r == nil || code == "" {
 		return false
 	}
-	db, err := model.GetDB()
+	db, err := r.stateDB()
 	if err != nil {
 		return false
 	}
@@ -391,23 +447,25 @@ func (r *runtimeCronRegistry) recordRuntimeState(ctx context.Context, definition
 
 	now := utils.FormatDate{Time: time.Now()}
 	state := model.NewCronTaskState()
-	state.TaskCode = strings.TrimSpace(definition.TaskCode)
-	state.CronSpec = strings.TrimSpace(definition.CronSpec)
-	state.ActiveStatus = activeStatus
-	if activeStatus == model.TaskStatusEnabled {
-		state.ActiveCronSpec = strings.TrimSpace(definition.CronSpec)
+	state.TaskCode = code
+	state.CronSpec = strings.TrimSpace(update.definition.CronSpec)
+	state.ActiveStatus = update.activeStatus
+	state.ActiveCronSpec = update.activeCronSpec
+	if !update.nextRunAt.IsZero() {
+		state.NextRunAt = &utils.FormatDate{Time: update.nextRunAt}
 	}
 	state.LastSyncAt = &now
-	state.LastSyncStatus = syncStatus
+	state.LastSyncStatus = update.syncStatus
 	state.SchedulerInstance = r.instance
-	if syncErr != nil {
-		state.LastSyncError = truncateRuntimeSyncError(syncErr.Error())
+	if update.syncErr != nil {
+		state.LastSyncError = truncateRuntimeSyncError(update.syncErr.Error())
 	}
 
 	assignments := []string{
 		"cron_spec",
 		"active_status",
 		"active_cron_spec",
+		"next_run_at",
 		"last_sync_at",
 		"last_sync_status",
 		"last_sync_error",
@@ -419,14 +477,16 @@ func (r *runtimeCronRegistry) recordRuntimeState(ctx context.Context, definition
 		DoUpdates: clause.AssignmentColumns(assignments),
 	}).Create(state).Error; err != nil {
 		log.Logger.Warn("记录定时任务运行同步状态失败",
-			zap.String("task_code", definition.TaskCode),
+			zap.String("task_code", code),
 			zap.Error(err))
 		return false
 	}
 	return true
 }
 
+// truncateRuntimeSyncError 截短过长的调度同步错误，限制写入状态记录的文本长度。
 func truncateRuntimeSyncError(raw string) string {
+	// 最多保留 8 KiB 原始错误内容，超出部分用截断标记代替。
 	const limit = 8 * 1024
 	if len(raw) <= limit {
 		return raw
@@ -434,6 +494,7 @@ func truncateRuntimeSyncError(raw string) string {
 	return raw[:limit] + "...(truncated)"
 }
 
+// cronSchedulerInstanceID 组合主机名、进程号和启动时的时间戳以区分调度实例。
 func cronSchedulerInstanceID() string {
 	host, err := os.Hostname()
 	if err != nil {
@@ -442,21 +503,19 @@ func cronSchedulerInstanceID() string {
 	return fmt.Sprintf("%s:%d:%d", host, os.Getpid(), time.Now().UnixNano())
 }
 
+// loadCronTaskDefinitionsFromDB 从任务定义表加载定时任务，并转换为调度器使用的结构。
 func loadCronTaskDefinitionsFromDB(ctx context.Context) ([]cronTaskDefinition, error) {
 	db, err := model.GetDB()
 	if err != nil {
 		return nil, err
 	}
-	if !db.Migrator().HasTable(model.NewTaskDefinition().TableName()) {
-		return nil, nil
-	}
 
 	rows := make([]struct {
-		Code       string
-		CronSpec   string
-		Handler    string
-		Status     uint8
-		IsHighRisk uint8
+		Code       string // 调度定义的唯一编码。
+		CronSpec   string // 含秒的 cron 表达式。
+		Handler    string // 注册到调度器的处理器标识。
+		Status     uint8  // 定义状态，0=停用，1=启用。
+		IsHighRisk uint8  // 执行风险，0=普通，1=高风险。
 	}, 0)
 	if err := db.WithContext(ctx).Model(&model.TaskDefinition{}).
 		Select("code", "cron_spec", "handler", "status", "is_high_risk").
@@ -478,6 +537,7 @@ func loadCronTaskDefinitionsFromDB(ctx context.Context) ([]cronTaskDefinition, e
 	return definitions, nil
 }
 
+// taskNameFromCode 从任务编码提取展示名，在存在时去除 cron: 前缀。
 func taskNameFromCode(code string) string {
 	code = strings.TrimSpace(code)
 	if strings.HasPrefix(code, "cron:") {

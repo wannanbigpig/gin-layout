@@ -2,6 +2,7 @@ package todo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/sms"
 )
 
+// TestReminderRunCreatesDueSoonAndOverdueMessagesIdempotently 验证即将到期与逾期分别产生提醒，重复扫描不会增加消息或推送。
 func TestReminderRunCreatesDueSoonAndOverdueMessagesIdempotently(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -60,8 +62,18 @@ func TestReminderRunCreatesDueSoonAndOverdueMessagesIdempotently(t *testing.T) {
 	if messages[1].Topic != model.MessageTopicTodoOverdue {
 		t.Fatalf("unexpected overdue message: %#v", messages[1])
 	}
+	for _, message := range messages {
+		var data struct {
+			ReminderType uint8 `json:"reminder_type"`
+		}
+		if err := json.Unmarshal([]byte(message.Payload), &data); err != nil || data.ReminderType != message.Topic {
+			t.Fatalf("reminder payload %q differs from topic %d: %v", message.Payload, message.Topic, err)
+		}
+	}
+
 }
 
+// TestReminderRunRescheduledTodoCreatesNewReminderCycle 验证修改待办到期日后可以创建新一轮提醒。
 func TestReminderRunRescheduledTodoCreatesNewReminderCycle(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -88,6 +100,7 @@ func TestReminderRunRescheduledTodoCreatesNewReminderCycle(t *testing.T) {
 	}
 }
 
+// TestReminderNotifyRechecksCurrentTodoState 验证实际通知前重新检查状态，已完成的待办不会产生提醒。
 func TestReminderNotifyRechecksCurrentTodoState(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -114,6 +127,7 @@ func TestReminderNotifyRechecksCurrentTodoState(t *testing.T) {
 	}
 }
 
+// TestReminderFallsBackFromLegacyUnsafeActionURL 验证历史待办含不安全的跳转地址时，提醒消息采用安全的站内路径。
 func TestReminderFallsBackFromLegacyUnsafeActionURL(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -138,6 +152,7 @@ func TestReminderFallsBackFromLegacyUnsafeActionURL(t *testing.T) {
 	}
 }
 
+// TestReminderSMSRequiresExplicitUserPreference 验证用户未主动开启短信时不会创建短信投递记录或调用发送。
 func TestReminderSMSRequiresExplicitUserPreference(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -158,6 +173,7 @@ func TestReminderSMSRequiresExplicitUserPreference(t *testing.T) {
 	}
 }
 
+// TestReminderSMSRequiresSystemChannelSwitch 验证系统短信通道关闭时仍可产生站内提醒，同时跳过短信投递。
 func TestReminderSMSRequiresSystemChannelSwitch(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -184,6 +200,7 @@ func TestReminderSMSRequiresSystemChannelSwitch(t *testing.T) {
 	}
 }
 
+// TestReminderSMSAcceptedIsPersistedAndIdempotent 验证受理的短信记录持久化且手机号脱敏，重复扫描不会再次发送。
 func TestReminderSMSAcceptedIsPersistedAndIdempotent(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -219,13 +236,17 @@ func TestReminderSMSAcceptedIsPersistedAndIdempotent(t *testing.T) {
 	}
 }
 
+// TestReminderSMSUnknownIsNeverAutomaticallyRetried 验证发送结果未知时首次运行报告失败，后续扫描不会重发。
 func TestReminderSMSUnknownIsNeverAutomaticallyRetried(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
 	seedReminderUser(t, db, 7, model.AdminUserStatusEnabled)
 	seedReminderTodo(t, db, 7, "unknown", model.TodoStatusPending, now.Add(30*time.Minute))
 	seedReminderPreference(t, db, 7, true, true)
-	sender := &fakeReminderSMSSender{result: sms.SendResult{State: sms.SendStateUnknown}, err: errors.New("timeout")}
+	sender := &fakeReminderSMSSender{
+		result: sms.SendResult{State: sms.SendStateUnknown, ProviderRequestID: "req-unknown", ProviderMessageID: "msg-unknown", ProviderCode: "InternalError"},
+		err:    errors.New("provider outcome unknown"),
+	}
 	svc := newReminderSMSTestService(db, func() time.Time { return now }, sender)
 	options := ReminderOptions{LeadTime: time.Hour, CatchupWindow: time.Hour, SMSEnabled: true}
 
@@ -233,6 +254,7 @@ func TestReminderSMSUnknownIsNeverAutomaticallyRetried(t *testing.T) {
 	if err == nil || first.SMSUnknown != 1 {
 		t.Fatalf("unknown outcome must fail the run and be counted: result=%#v err=%v", first, err)
 	}
+	now = now.Add(10 * time.Minute)
 	if _, err := svc.Run(context.Background(), options); err != nil {
 		t.Fatalf("terminal unknown must not fail later scans: %v", err)
 	}
@@ -240,11 +262,14 @@ func TestReminderSMSUnknownIsNeverAutomaticallyRetried(t *testing.T) {
 		t.Fatalf("unknown delivery must not retry, calls=%d", sender.calls)
 	}
 	var delivery model.SMSDelivery
-	if err := db.First(&delivery).Error; err != nil || delivery.Status != model.SMSDeliveryStatusUnknown {
+	if err := db.First(&delivery).Error; err != nil || delivery.Status != model.SMSDeliveryStatusUnknown ||
+		delivery.NextAttemptAt != nil || delivery.AttemptCount != 1 ||
+		delivery.ProviderRequestID != "req-unknown" || delivery.ProviderMessageID != "msg-unknown" || delivery.ProviderCode != "InternalError" {
 		t.Fatalf("unexpected unknown delivery: %#v err=%v", delivery, err)
 	}
 }
 
+// TestReminderSMSStaleSendingBecomesUnknownWithoutRetry 验证长期停留在发送中的短信转为结果未知，避免再次投递。
 func TestReminderSMSStaleSendingBecomesUnknownWithoutRetry(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -280,6 +305,7 @@ func TestReminderSMSStaleSendingBecomesUnknownWithoutRetry(t *testing.T) {
 	}
 }
 
+// TestReminderSMSKnownFailureRetriesAtMostThreeTimes 验证已知发送失败累计尝试三次后终止，后续扫描不再发送。
 func TestReminderSMSKnownFailureRetriesAtMostThreeTimes(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -310,6 +336,7 @@ func TestReminderSMSKnownFailureRetriesAtMostThreeTimes(t *testing.T) {
 	}
 }
 
+// TestReminderPreferenceDefaultsAndRequiresPhoneForSMS 验证默认提醒偏好、开启短信时的手机号要求以及旧请求对已有提前量的保留。
 func TestReminderPreferenceDefaultsAndRequiresPhoneForSMS(t *testing.T) {
 	db := newReminderTestDB(t)
 	seedReminderUser(t, db, 7, model.AdminUserStatusEnabled)
@@ -369,6 +396,7 @@ func TestReminderPreferenceDefaultsAndRequiresPhoneForSMS(t *testing.T) {
 	}
 }
 
+// TestReminderRunIncludesSevenDayLeadBoundary 验证提前七天的提醒包含恰好位于窗口边界的待办。
 func TestReminderRunIncludesSevenDayLeadBoundary(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.Local)
@@ -389,6 +417,7 @@ func TestReminderRunIncludesSevenDayLeadBoundary(t *testing.T) {
 	}
 }
 
+// TestReminderRunUsesEachAssigneeLeadTime 验证同一次扫描按每位执行人的个人提前量决定是否发送。
 func TestReminderRunUsesEachAssigneeLeadTime(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -425,7 +454,7 @@ type fakeReminderSMSSender struct {
 	calls  int
 }
 
-func (f *fakeReminderSMSSender) Send(context.Context, string, string, map[string]string) (sms.SendResult, error) {
+func (f *fakeReminderSMSSender) Send(context.Context, uint8, string, map[string]string) (sms.SendResult, error) {
 	f.calls++
 	return f.result, f.err
 }
@@ -484,27 +513,27 @@ func newReminderTestDB(t *testing.T) *gorm.DB {
 			id integer primary key autoincrement, assignee_id integer not null default 0, creator_id integer not null default 0,
 			group_id integer not null default 0,
 			source_type text not null default 'manual', source_key text not null default '', title text not null default '', description text,
-			priority text not null default 'normal', status text not null default 'pending', action_url text not null default '', due_at datetime,
+			priority integer not null default 2, status integer not null default 1, action_url text not null default '', due_at datetime,
 			completed_at datetime, canceled_at datetime, created_at datetime, updated_at datetime, deleted_at integer not null default 0
 		)`,
 		`CREATE TABLE sys_messages (
 			id integer primary key autoincrement, user_id integer not null default 0, sender_id integer not null default 0,
-			batch_id text not null default '', category text not null default '', topic text not null default '', title text not null default '',
-			content text, payload text, action_url text not null default '', action_label text not null default '', recipient_type text not null default '',
+			batch_id text not null default '', category text not null default '', topic integer not null default 0, title text not null default '',
+			content text, payload text, action_url text not null default '', action_label text not null default '', recipient_type integer not null default 0,
 			recipient_ids text, send_immediately integer not null default 1, send_at datetime, sent_at datetime, is_read integer not null default 0,
-			read_at datetime, deleted_at datetime, created_at datetime, updated_at datetime, UNIQUE(user_id, batch_id)
+			read_at datetime, deleted_at integer not null default 0, created_at datetime, updated_at datetime, UNIQUE(user_id, batch_id)
 		)`,
 		`CREATE TABLE notification_preferences (
-			id integer primary key autoincrement, user_id integer not null default 0, scene text not null default '',
+			id integer primary key autoincrement, user_id integer not null default 0, scene integer not null default 0,
 			in_app_enabled integer not null default 1, sms_enabled integer not null default 0,
 			lead_minutes integer not null default 1440,
 			created_at datetime, updated_at datetime, UNIQUE(user_id, scene)
 		)`,
 		`CREATE TABLE sms_deliveries (
-			id integer primary key autoincrement, idempotency_key text not null default '' unique, scene text not null default '',
-			user_id integer not null default 0, business_type text not null default '', business_id integer not null default 0,
+			id integer primary key autoincrement, idempotency_key text not null default '' unique, scene integer not null default 0,
+			user_id integer not null default 0, business_type integer not null default 0, business_id integer not null default 0,
 			business_version text not null default '', variables text, recipient_masked text not null default '',
-			status text not null default 'pending', attempt_count integer not null default 0, max_attempts integer not null default 3,
+			status integer not null default 1, attempt_count integer not null default 0, max_attempts integer not null default 3,
 			next_attempt_at datetime, last_attempt_at datetime, accepted_at datetime, provider text not null default '',
 			provider_request_id text not null default '', provider_message_id text not null default '', provider_code text not null default '',
 			last_error text not null default '', created_at datetime, updated_at datetime
@@ -526,7 +555,7 @@ func seedReminderUser(t *testing.T, db *gorm.DB, id uint, status uint8) {
 	}
 }
 
-func seedReminderTodo(t *testing.T, db *gorm.DB, userID uint, title, status string, dueAt time.Time) *model.UserTodo {
+func seedReminderTodo(t *testing.T, db *gorm.DB, userID uint, title string, status uint8, dueAt time.Time) *model.UserTodo {
 	t.Helper()
 	item := model.NewUserTodo()
 	item.AssigneeID = userID
@@ -539,7 +568,7 @@ func seedReminderTodo(t *testing.T, db *gorm.DB, userID uint, title, status stri
 	item.DueAt = nil
 	if err := db.Exec(`INSERT INTO user_todos
 		(assignee_id, creator_id, source_type, source_key, title, priority, status, action_url, due_at, deleted_at)
-		VALUES (?, ?, 'manual', ?, ?, 'normal', ?, '', ?, 0)`, userID, userID, title, title, status, dueAt).Error; err != nil {
+		VALUES (?, ?, 'manual', ?, ?, ?, ?, '', ?, 0)`, userID, userID, title, title, item.Priority, status, dueAt).Error; err != nil {
 		t.Fatalf("seed todo: %v", err)
 	}
 	if err := db.Order("id DESC").First(item).Error; err != nil {

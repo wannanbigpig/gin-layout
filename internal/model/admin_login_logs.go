@@ -1,8 +1,11 @@
 package model
 
 import (
+	"context"
+	"slices"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/wannanbigpig/gin-layout/internal/global"
@@ -12,7 +15,7 @@ import (
 
 // 登录操作类型常量
 const (
-	LoginTypeLogin   uint8 = 1 // 登录操作
+	LoginTypeLogin   uint8 = 1 // 密码登录
 	LoginTypeRefresh uint8 = 2 // 刷新token
 	LoginTypeSMS     uint8 = 3 // 短信验证码登录
 )
@@ -38,8 +41,8 @@ var LoginTypeDict modelDict.Dict = map[uint8]string{
 
 // 是否被撤销常量（使用 global.Yes/No，这里定义别名以便使用）
 const (
-	IsRevokedNo  = global.No  // 否
-	IsRevokedYes = global.Yes // 是
+	IsRevokedNo  = global.No  // 会话未撤销
+	IsRevokedYes = global.Yes // 会话已撤销
 )
 
 // 撤销原因码常量
@@ -49,7 +52,7 @@ const (
 	RevokedCodeTokenRefresh        uint8 = 3 // 系统刷新token
 	RevokedCodeUserDisable         uint8 = 4 // 用户禁用（针对某个设备下线操作）
 	RevokedCodeOther               uint8 = 5 // 其他原因
-	RevokedCodePasswordChangeSelf  uint8 = 6 // 用户自己修改密码
+	RevokedCodePasswordChangeSelf  uint8 = 6 // 用户自行变更登录凭据（密码或手机号）
 	RevokedCodePasswordChangeAdmin uint8 = 7 // 管理员修改密码
 )
 
@@ -60,38 +63,48 @@ var RevokedCodeDict modelDict.Dict = map[uint8]string{
 	RevokedCodeTokenRefresh:        "系统刷新token",
 	RevokedCodeUserDisable:         "用户禁用（针对某个设备下线操作）",
 	RevokedCodeOther:               "其他原因",
-	RevokedCodePasswordChangeSelf:  "用户自己修改密码",
+	RevokedCodePasswordChangeSelf:  "本人变更登录凭据（密码或手机号）",
 	RevokedCodePasswordChangeAdmin: "管理员修改密码",
 }
 
 // AdminLoginLogs 登录日志表
 type AdminLoginLogs struct {
-	ContainsDeleteBaseModel
-	UID              uint              `json:"uid"`                // 用户ID（登录失败时为0）
-	Username         string            `json:"username"`           // 登录账号
-	JwtID            string            `json:"jwt_id"`             // JWT唯一标识(jti claim)
-	AccessToken      string            `json:"access_token"`       // 访问令牌
-	RefreshToken     string            `json:"refresh_token"`      // 刷新令牌
-	TokenHash        string            `json:"token_hash"`         // Token的SHA256哈希值
-	RefreshTokenHash string            `json:"refresh_token_hash"` // Refresh Token的哈希值
-	IP               string            `json:"ip"`                 // 登录IP(支持IPv6)
-	UserAgent        string            `json:"user_agent"`         // 用户代理（浏览器/设备信息）
-	OS               string            `json:"os"`                 // 操作系统
-	Browser          string            `json:"browser"`            // 浏览器
-	ExecutionTime    int               `json:"execution_time"`     // 登录耗时（毫秒）
-	LoginStatus      uint8             `json:"login_status"`       // 登录状态：1=成功, 0=失败
-	LoginFailReason  string            `json:"login_fail_reason"`  // 登录失败原因
-	Type             uint8             `json:"type"`               // 操作类型：1=登录操作, 2=刷新token
-	IsRevoked        uint8             `json:"is_revoked"`         // 是否被撤销：0=否, 1=是
-	RevokedCode      uint8             `json:"revoked_code"`       // 撤销原因码：1=用户主动登出（退出登录）, 2=系统强制登出（账号被封）, 3=系统刷新token, 4=用户禁用（针对某个设备下线操作） 5=其他原因
-	RevokedReason    string            `json:"revoked_reason"`     // 撤销原因
-	RevokedAt        *utils.FormatDate `json:"revoked_at"`         // 撤销时间
-	TokenExpires     *utils.FormatDate `json:"token_expires"`      // Token过期时间
-	RefreshExpires   *utils.FormatDate `json:"refresh_expires"`    // Refresh Token过期时间
+	ContainsDeleteBaseModel                   // 记录主键、时间戳和软删除标记
+	UID                     uint              `json:"uid"`                // 登录账号所属管理员 ID，0=未关联管理员
+	Username                string            `json:"username"`           // 登录账号
+	JwtID                   string            `json:"jwt_id"`             // JWT唯一标识(jti claim)
+	SessionID               string            `json:"-"`                  // 同一设备登录期间跨令牌刷新保持不变的会话 ID，空表示无记录
+	AccessToken             string            `json:"access_token"`       // 登录时签发的访问令牌密文
+	RefreshToken            string            `json:"refresh_token"`      // 会话刷新令牌密文
+	TokenHash               string            `json:"token_hash"`         // Token的SHA256哈希值
+	RefreshTokenHash        string            `json:"refresh_token_hash"` // Refresh Token的哈希值
+	IP                      string            `json:"ip"`                 // 登录IP(支持IPv6)
+	UserAgent               string            `json:"user_agent"`         // 用户代理（浏览器/设备信息）
+	OS                      string            `json:"os"`                 // 操作系统
+	Browser                 string            `json:"browser"`            // 浏览器
+	ExecutionTime           int               `json:"execution_time"`     // 登录耗时（毫秒）
+	LoginStatus             uint8             `json:"login_status"`       // 登录结果，0=失败，1=成功
+	LoginFailReason         string            `json:"login_fail_reason"`  // 登录失败原因，成功时为空
+	Type                    uint8             `json:"type"`               // 登录操作，1=密码登录，2=刷新令牌，3=短信验证码登录
+	IsRevoked               uint8             `json:"is_revoked"`         // 会话撤销标志，0=未撤销，1=已撤销
+	RevokedCode             uint8             `json:"revoked_code"`       // 撤销原因，0=未记录，1=主动退出，2=系统强制下线，3=令牌刷新，4=禁用用户或设备，5=其他，6=本人变更登录凭据，7=管理员修改密码
+	RevokedReason           string            `json:"revoked_reason"`     // 撤销原因
+	RevokedAt               *utils.FormatDate `json:"revoked_at"`         // 撤销时间
+	TokenExpires            *utils.FormatDate `json:"token_expires"`      // Token过期时间
+	RefreshExpires          *utils.FormatDate `json:"refresh_expires"`    // Refresh Token过期时间
 }
 
+// NewAdminLoginLogs 创建管理员登录日志模型，并将通用模型方法绑定到该实例。
 func NewAdminLoginLogs() *AdminLoginLogs {
 	return BindModel(&AdminLoginLogs{})
+}
+
+// DeviceSessionID 返回跨刷新的设备会话标识，兼容尚未回填的登录记录。
+func (m *AdminLoginLogs) DeviceSessionID() string {
+	if m.SessionID != "" {
+		return m.SessionID
+	}
+	return m.JwtID
 }
 
 // TableName 获取表名
@@ -143,7 +156,9 @@ func (m *AdminLoginLogs) IsTokenRevokedByJwtID(jwtID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var row struct{ IsRevoked uint8 }
+	var row struct {
+		IsRevoked uint8 // 登录会话的撤销状态，0=未撤销，1=已撤销
+	}
 	err = db.Select("is_revoked").Where("jwt_id = ? AND deleted_at = 0 AND login_status = ?", jwtID, LoginStatusSuccess).Take(&row).Error
 	return row.IsRevoked == IsRevokedYes, err
 }
@@ -154,9 +169,47 @@ func (m *AdminLoginLogs) FindActiveByRefreshTokenHashForUpdate(refreshTokenHash 
 	if err != nil {
 		return err
 	}
+	// 刷新事务持有会话行锁直到旧令牌撤销，使并发刷新只能有一次认领成功。
 	return db.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("refresh_token_hash = ? AND deleted_at = 0 AND is_revoked = ? AND login_status = ? AND refresh_expires IS NOT NULL AND refresh_expires > ?",
 			refreshTokenHash, IsRevokedNo, LoginStatusSuccess, now).First(m).Error
+}
+
+// LockRefreshSessionRowsByID 按主键顺序锁定同一刷新令牌的会话，选出首条当前可刷新的记录。
+// 调用方应先取得账号锁，候选查询应使用自持事务的首个普通快照。
+func (m *AdminLoginLogs) LockRefreshSessionRowsByID(refreshTokenHash string, now time.Time) ([]uint, error) {
+	db, err := m.GetDB()
+	if err != nil {
+		return nil, err
+	}
+	var ids []uint
+	if err := unrevokedSessionRows(db).Where("refresh_token_hash = ?", refreshTokenHash).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	var found bool
+	for _, id := range ids {
+		var row struct {
+			ID          uint   // 登录会话 ID
+			UID         uint   // 会话所属管理员 ID
+			JwtID       string // 旧访问令牌标识
+			SessionID   string // 设备会话标识，空时以旧访问令牌标识为起点
+			Refreshable bool   // 当前会话已登录成功且刷新令牌未到期
+		}
+		result := sessionRowByPrimaryKey(db, id).
+			Select("id, uid, jwt_id, session_id, (login_status = ? AND refresh_expires IS NOT NULL AND refresh_expires > ?) AS refreshable", LoginStatusSuccess, now).
+			Where("refresh_token_hash = ?", refreshTokenHash).Clauses(clause.Locking{Strength: "UPDATE"}).Find(&row)
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if !found && result.RowsAffected > 0 && row.Refreshable {
+			m.ID, m.UID, m.JwtID, m.SessionID = row.ID, row.UID, row.JwtID, row.SessionID
+			found = true
+		}
+	}
+	if !found {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return ids, nil
 }
 
 // UpdateRevokedStatusByJwtIds 批量更新 token 撤销状态。
@@ -168,13 +221,8 @@ func (m *AdminLoginLogs) UpdateRevokedStatusByJwtIds(jwtIds []string, revokedCod
 	if err != nil {
 		return err
 	}
-	return db.Model(&AdminLoginLogs{}).Where("jwt_id IN ? AND deleted_at = 0 AND is_revoked = ?", jwtIds, IsRevokedNo).
-		Updates(map[string]interface{}{
-			"is_revoked":     IsRevokedYes,
-			"revoked_code":   revokedCode,
-			"revoked_reason": revokedReason,
-			"revoked_at":     revokedAt,
-		}).Error
+	_, err = revokeSessionMatches(db, "jwt_id IN ?", jwtIds, sessionRevocationValues(revokedCode, revokedReason, revokedAt))
+	return err
 }
 
 // UpdateRevokedStatusByIds 按登录日志行批量撤销会话。
@@ -207,14 +255,72 @@ func (m *AdminLoginLogs) RevokeActiveByRefreshTokenHash(refreshTokenHash string,
 	if err != nil {
 		return 0, err
 	}
-	result := db.Model(&AdminLoginLogs{}).Where("refresh_token_hash = ? AND deleted_at = 0 AND is_revoked = ?", refreshTokenHash, IsRevokedNo).
-		Updates(map[string]interface{}{
-			"is_revoked":     IsRevokedYes,
-			"revoked_code":   revokedCode,
-			"revoked_reason": revokedReason,
-			"revoked_at":     revokedAt,
-		})
-	return result.RowsAffected, result.Error
+	return revokeSessionMatches(db, "refresh_token_hash = ?", refreshTokenHash, sessionRevocationValues(revokedCode, revokedReason, revokedAt))
+}
+
+// RevokeRefreshSessionsByID 在刷新事务内撤销已按主键锁定的同令牌会话。
+func (m *AdminLoginLogs) RevokeRefreshSessionsByID(ids []uint, hash string, reason string, at utils.FormatDate) (int64, error) {
+	db, err := m.GetDB()
+	if err != nil {
+		return 0, err
+	}
+	return revokeSessionRowsByID(db, ids, "refresh_token_hash = ?", hash, sessionRevocationValues(RevokedCodeTokenRefresh, reason, at))
+}
+
+// unrevokedSessionRows 限定撤销操作只处理未软删且未撤销的会话。
+func unrevokedSessionRows(db *gorm.DB) *gorm.DB {
+	return db.Model(&AdminLoginLogs{}).Where("deleted_at = 0 AND is_revoked = ?", IsRevokedNo)
+}
+
+// sessionRowByPrimaryKey 按会话主键取得单条待校验或待撤销记录，避免先锁凭据二级索引。
+func sessionRowByPrimaryKey(db *gorm.DB, id uint) *gorm.DB {
+	return sessionPrimaryIndex(unrevokedSessionRows(db).Where("id = ?", id))
+}
+
+// sessionPrimaryIndex 让 MySQL 通过会话主键取锁，避免使用待维护的二级索引定位记录。
+func sessionPrimaryIndex(query *gorm.DB) *gorm.DB {
+	if query.Dialector.Name() == "mysql" {
+		return query.Table("`admin_login_logs` FORCE INDEX (`PRIMARY`)")
+	}
+	return query
+}
+
+// sessionRevocationValues 生成一次会话撤销共用的状态、原因及时间字段。
+func sessionRevocationValues(code uint8, reason string, at utils.FormatDate) map[string]any {
+	return map[string]any{"is_revoked": IsRevokedYes, "revoked_code": code, "revoked_reason": reason, "revoked_at": at}
+}
+
+// revokeSessionMatches 按凭据枚举候选后在同一事务内按主键重检并撤销。
+func revokeSessionMatches(db *gorm.DB, predicate string, credential any, updates map[string]any) (int64, error) {
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		// 外层事务可能已经固定旧快照，保留能命中快照之后提交记录的当前写入。
+		result := unrevokedSessionRows(db).Where(predicate, credential).Updates(updates)
+		return result.RowsAffected, result.Error
+	}
+	var affected int64
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var ids []uint
+		if err := unrevokedSessionRows(tx).Where(predicate, credential).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		var err error
+		affected, err = revokeSessionRowsByID(tx, ids, predicate, credential, updates)
+		return err
+	})
+	return affected, err
+}
+
+// revokeSessionRowsByID 按候选主键升序执行条件更新，凭据和撤销状态均以当前记录为准。
+func revokeSessionRowsByID(tx *gorm.DB, ids []uint, predicate string, credential any, updates map[string]any) (int64, error) {
+	var affected int64
+	for _, id := range ids {
+		result := sessionRowByPrimaryKey(tx, id).Where(predicate, credential).Updates(updates)
+		if result.Error != nil {
+			return 0, result.Error
+		}
+		affected += result.RowsAffected
+	}
+	return affected, nil
 }
 
 // FindActiveTokensByUserId 查询用户未过期的活跃 token 列表。
@@ -236,9 +342,85 @@ func (m *AdminLoginLogs) FindActiveTokensByUserIdForUpdate(userID uint, now time
 		return nil, err
 	}
 	var sessions []AdminLoginLogs
-	err = db.Select("id", "jwt_id", "token_expires", "refresh_expires").
+	err = activeSessionsForUser(unrevokedSessionRows(db), userID, now).
+		Select("id", "jwt_id", "token_expires", "refresh_expires").
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("uid = ? AND deleted_at = 0 AND is_revoked = ? AND login_status = ? AND ((token_expires IS NOT NULL AND token_expires > ?) OR (refresh_expires IS NOT NULL AND refresh_expires > ?))", userID, IsRevokedNo, LoginStatusSuccess, now, now).
 		Find(&sessions).Error
 	return sessions, err
+}
+
+// LockActiveSessionsByID 依主键顺序读取当前仍有效的会话，调用方须在建立读取快照前锁定账号主键。
+func (m *AdminLoginLogs) LockActiveSessionsByID(userID uint, now time.Time) ([]AdminLoginLogs, error) {
+	db, err := m.GetDB()
+	if err != nil {
+		return nil, err
+	}
+	return lockSessionRows(db, false, func(q *gorm.DB) *gorm.DB { return activeSessionsForUser(q, userID, now) })
+}
+
+// LockActiveDeviceSessions 锁定同一设备的活跃令牌。自管事务在首次普通读前锁定账号，已建立外层快照时使用当前读枚举。
+func (m *AdminLoginLogs) LockActiveDeviceSessions(anchor *AdminLoginLogs, now time.Time, currentCandidates bool) ([]AdminLoginLogs, error) {
+	db, err := m.GetDB()
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := lockSessionRows(db, currentCandidates, func(q *gorm.DB) *gorm.DB {
+		q = q.Where("uid = ? AND login_status = ?", anchor.UID, LoginStatusSuccess)
+		if anchor.SessionID == "" {
+			// 旧行以 JWT ID 识别，保留同一 JWT 历史重复记录及从它轮换的新行。
+			return q.Where("(session_id = ? OR (session_id = '' AND jwt_id = ?))", anchor.JwtID, anchor.JwtID)
+		}
+		return q.Where("session_id = ?", anchor.SessionID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sessions, func(session AdminLoginLogs) bool {
+		accessExpired := session.TokenExpires == nil || !session.TokenExpires.Time.After(now)
+		refreshExpired := session.RefreshExpires == nil || !session.RefreshExpires.Time.After(now)
+		return accessExpired && refreshExpired
+	}), nil
+}
+
+// lockSessionRows 枚举未撤销记录候选主键后逐条加锁，普通入口避免按会话二级索引持锁。
+func lockSessionRows(db *gorm.DB, currentCandidates bool, scope func(*gorm.DB) *gorm.DB) ([]AdminLoginLogs, error) {
+	var ids []uint
+	candidates := scope(unrevokedSessionRows(db)).Order("id ASC")
+	if currentCandidates {
+		// 调用方的既有快照可能早于最新轮换，候选以当前已提交记录为准。
+		candidates = candidates.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := candidates.Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	sessions := make([]AdminLoginLogs, 0, len(ids))
+	for _, id := range ids {
+		var session AdminLoginLogs
+		result := scope(sessionRowByPrimaryKey(db, id)).
+			Select("id", "jwt_id", "token_expires", "refresh_expires").
+			Clauses(clause.Locking{Strength: "UPDATE"}).Find(&session)
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if result.RowsAffected > 0 {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions, nil
+}
+
+// RevokeLockedAccountSessionsByID 按已锁定的会话主键批量撤销，避免写入时改走二级索引。
+func (m *AdminLoginLogs) RevokeLockedAccountSessionsByID(ctx context.Context, ids []uint, userID uint, code uint8, reason string, revokedAt utils.FormatDate) error {
+	db, err := m.GetDB()
+	if err != nil {
+		return err
+	}
+	return sessionPrimaryIndex(unrevokedSessionRows(db.WithContext(ctx))).
+		Where("id IN ? AND uid = ?", ids, userID).
+		Updates(sessionRevocationValues(code, reason, revokedAt)).Error
+}
+
+// activeSessionsForUser 限定成功登录且仍有有效访问令牌或刷新令牌的未撤销会话。
+func activeSessionsForUser(query *gorm.DB, userID uint, now time.Time) *gorm.DB {
+	return query.Where("uid = ? AND login_status = ? AND ((token_expires IS NOT NULL AND token_expires > ?) OR (refresh_expires IS NOT NULL AND refresh_expires > ?))", userID, LoginStatusSuccess, now, now)
 }

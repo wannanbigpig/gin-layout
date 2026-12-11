@@ -7,8 +7,10 @@ import (
 )
 
 var (
+	// varcharPattern 从 MySQL VARCHAR(n) 声明中提取最大字符数。
 	varcharPattern = regexp.MustCompile(`(?i)varchar\((\d+)\)`)
-	charPattern    = regexp.MustCompile(`(?i)char\((\d+)\)`)
+	// charPattern 从 MySQL CHAR(n) 声明中提取固定字符数。
+	charPattern = regexp.MustCompile(`(?i)char\((\d+)\)`)
 )
 
 // MapMySQLToGo 将 MySQL 列类型映射为 Go 类型。
@@ -20,7 +22,7 @@ func MapMySQLToGo(colType string, enumValues string) string {
 
 	switch {
 	case strings.Contains(ct, "json"):
-		return "datatypes.JSON"
+		return "utils.JSONValue"
 	case strings.Contains(ct, "datetime") || strings.Contains(ct, "timestamp"):
 		return "utils.FormatDate"
 	case strings.Contains(ct, "text") || strings.Contains(ct, "longtext") || strings.Contains(ct, "mediumtext"):

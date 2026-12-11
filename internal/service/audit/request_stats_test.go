@@ -38,6 +38,7 @@ func newRequestStatsTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// TestRecordDailyRequestStatIncrementsCounters 验证当日请求数、失败数、总耗时和各耗时区间正确累加。
 func TestRecordDailyRequestStatIncrementsCounters(t *testing.T) {
 	db := newRequestStatsTestDB(t)
 	now := time.Date(2026, 6, 12, 10, 30, 0, 0, time.Local)
@@ -83,6 +84,7 @@ func TestRecordDailyRequestStatIncrementsCounters(t *testing.T) {
 	}
 }
 
+// TestRecordDailyRequestStatSkipsWebSocket 验证 WebSocket 连接不会计入普通请求的每日统计。
 func TestRecordDailyRequestStatSkipsWebSocket(t *testing.T) {
 	db := newRequestStatsTestDB(t)
 	now := time.Date(2026, 6, 12, 10, 30, 0, 0, time.Local)

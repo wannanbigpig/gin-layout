@@ -1,6 +1,14 @@
 package form
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
 
 func TestCreateSysDictTypeRejectsInvalidStatus(t *testing.T) {
 	err := bindJSONBody(t, `{"type_code":"test_type","type_name_i18n":{"zh-CN":"测试字典"},"status":2}`, NewCreateSysDictTypeForm())
@@ -35,5 +43,32 @@ func TestCreateSysDictItemRejectsInvalidDefaultFlag(t *testing.T) {
 	err := bindJSONBody(t, body, NewCreateSysDictItemForm())
 	if err == nil {
 		t.Fatal("expected is_default=2 to fail validation")
+	}
+}
+
+func TestDictionaryValueFormEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		numeric bool
+	}{
+		{"0", true},
+		{"001", false},
+	} {
+		form := url.Values{"type_code": {"test"}, "label_i18n": {`{"zh-CN":"测试"}`}, "value": {tc.value}}
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+		ctx.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		params := NewCreateSysDictItemForm()
+		if err := ctx.ShouldBind(params); err != nil {
+			t.Fatal(err)
+		}
+		text, number := params.Value.Columns(tc.numeric)
+		if tc.numeric {
+			if text != nil || number == nil || *number != 0 {
+				t.Fatalf("number form value %q: text=%v number=%v", tc.value, text, number)
+			}
+		} else if number != nil || text == nil || *text != tc.value {
+			t.Fatalf("text form value %q: text=%v number=%v", tc.value, text, number)
+		}
 	}
 }

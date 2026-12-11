@@ -18,11 +18,12 @@ const (
 	monitorPushInterval = 2 * time.Second
 )
 
+// monitorPushState 保存监控频道推送协程的启动状态、取消函数和退出信号。
 var monitorPushState = struct {
-	mu      sync.Mutex
-	started bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	mu      sync.Mutex         // 保护监控广播协程的启动状态和退出信号
+	started bool               // 监控广播协程是否已启动
+	cancel  context.CancelFunc // 通知当前广播协程退出
+	done    chan struct{}      // 广播协程退出时关闭的信号
 }{}
 
 // EnsureMonitorPushStarted 确保监控数据推送已启动。
@@ -76,6 +77,7 @@ func StopMonitorPush(timeout time.Duration) {
 	}
 }
 
+// runMonitorPushLoop 有订阅者时定期采集并推送监控快照，直到上下文取消。
 func runMonitorPushLoop(ctx context.Context) {
 	ticker := time.NewTicker(monitorPushInterval)
 	defer ticker.Stop()

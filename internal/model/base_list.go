@@ -11,30 +11,38 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 )
 
-// BaseModelInterface 定义一个接口约束，包含所需的方法。
+// BaseModelInterface 约束通用列表查询所接受的模型指针及其计数、分页和连接方法。
 type BaseModelInterface[T any] interface {
+	// Count 按条件和绑定参数统计模型记录数。
 	Count(condition string, args ...any) (int64, error)
+	// Paginate 返回可应用到 GORM 查询的分页条件。
 	Paginate(page, perPage int) func(*gorm.DB) *gorm.DB
+	// TableName 返回列表查询所用业务模型的表名。
 	TableName() string
+	// GetDB 获取当前模型使用的数据库连接，可指定查询所绑定的模型。
 	GetDB(...any) (*gorm.DB, error)
 	*T
 }
 
 // ListOptionalParams 定义列表查询的可选参数。
 type ListOptionalParams struct {
-	SelectFields  []string
-	Preload       map[string]func(db *gorm.DB) *gorm.DB
-	AllPreLoad    bool
-	OrderBy       string
-	OrderAllowMap map[string]struct{}
-	Joins         []string
-	Distinct      string
-	CountDistinct string
+	SelectFields  []string                              // 列表需要返回的列
+	Preload       map[string]func(db *gorm.DB) *gorm.DB // 按关联名称预加载，可为各关联指定查询条件
+	AllPreLoad    bool                                  // 预加载全部直接关联，启用后忽略 Preload 的逐项设置
+	OrderBy       string                                // 列表排序，默认按 id 降序
+	OrderAllowMap map[string]struct{}                   // 可排序的列名集合，留空时仅校验标识符格式
+	Joins         []string                              // 查询调用方定义的关联子句
+	Distinct      string                                // 列表结果用于去重的列
+	CountDistinct string                                // 统计总数时用于去重的列，适用于一对多关联
 }
 
+// orderByPattern 匹配单个排序列及其可选表名、排序方向。
 var orderByPattern = regexp.MustCompile(`(?i)^([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?(?:\s+(asc|desc))?$`)
+
+// selectFieldPattern 匹配普通列名或带表名的列名，用于校验去重字段。
 var selectFieldPattern = regexp.MustCompile(`(?i)^([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?$`)
 
+// normalizeOrderBy 校验排序列及方向，并按允许字段整理为可用于查询的排序表达式。
 func normalizeOrderBy(orderBy string, allowed map[string]struct{}) (string, error) {
 	orderBy = strings.TrimSpace(orderBy)
 	if orderBy == "" {
@@ -49,6 +57,7 @@ func normalizeOrderBy(orderBy string, allowed map[string]struct{}) (string, erro
 			continue
 		}
 
+		// 排序列和方向不能通过 SQL 占位符绑定，先限制表达式形状，再校验调用方允许的列。
 		matches := orderByPattern.FindStringSubmatch(part)
 		if len(matches) == 0 {
 			return "", fmt.Errorf("invalid order by clause: %s", part)
@@ -58,6 +67,7 @@ func normalizeOrderBy(orderBy string, allowed map[string]struct{}) (string, erro
 		column := field
 		if matches[2] != "" {
 			column = matches[2]
+			field += "." + column
 		}
 
 		if len(allowed) > 0 {
@@ -79,6 +89,7 @@ func normalizeOrderBy(orderBy string, allowed map[string]struct{}) (string, erro
 	return strings.Join(res, ", "), nil
 }
 
+// normalizeSelectFields 校验并整理逗号分隔的查询字段，拒绝不符合格式的表达式。
 func normalizeSelectFields(fields string) (string, error) {
 	fields = strings.TrimSpace(fields)
 	if fields == "" {
@@ -109,6 +120,7 @@ func normalizeSelectFields(fields string) (string, error) {
 	return strings.Join(res, ", "), nil
 }
 
+// buildListQuery 根据连接、筛选和去重选项构造列表查询，供分页和计数复用。
 func buildListQuery[T any, M BaseModelInterface[T]](model M, condition string, args []any, listParams ListOptionalParams) (*gorm.DB, error) {
 	query, err := model.GetDB(model)
 	if err != nil {
@@ -168,7 +180,9 @@ func buildListQuery[T any, M BaseModelInterface[T]](model M, condition string, a
 	return query, nil
 }
 
+// countListTotal 根据列表条件统计记录总数，支持按指定字段去重计数。
 func countListTotal[T any, M BaseModelInterface[T]](model M, baseQuery *gorm.DB, condition string, args []any, listParams ListOptionalParams) (int64, error) {
+	// 关联表可能使同一业务记录出现多行，按调用方给定的列去重后再统计。
 	if listParams.CountDistinct != "" {
 		countDistinctFields, err := normalizeSelectFields(listParams.CountDistinct)
 		if err != nil {

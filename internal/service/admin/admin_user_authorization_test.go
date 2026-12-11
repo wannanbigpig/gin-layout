@@ -8,6 +8,7 @@ import (
 	"testing"
 )
 
+// TestAdminUserMutationSuperAdminBoundary 验证不同身份的操作者对普通管理员和超级管理员的编辑权限。
 func TestAdminUserMutationSuperAdminBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name                               string
@@ -44,6 +45,7 @@ func TestAdminUserMutationSuperAdminBoundary(t *testing.T) {
 }
 func bytePtr(v uint8) *uint8 { return &v }
 
+// TestOrdinaryAdminCreateExplicitZeroPassesAuthorization 验证普通管理员创建非超级管理员时，显式传 0 能通过授权并进入用户名校验。
 func TestOrdinaryAdminCreateExplicitZeroPassesAuthorization(t *testing.T) {
 	s := NewAdminUserService()
 	s.SetAdminUserId(10)

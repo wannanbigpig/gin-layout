@@ -10,6 +10,7 @@ import (
 )
 
 const (
+	// 定时提醒补扫历史到期事项的默认时间窗口，单位为分钟。
 	defaultTodoReminderCatchupMinutes = 7 * 24 * 60
 )
 
@@ -31,6 +32,7 @@ func TodoReminderHandler(ctx context.Context, _ map[string]any) error {
 	return err
 }
 
+// reminderMinutes 从系统配置读取提醒分钟数，并检查是否在允许范围内。
 func reminderMinutes(key string, fallback int) (int, error) {
 	value, err := sys_config.IntValueStrict(key, fallback)
 	if err != nil {

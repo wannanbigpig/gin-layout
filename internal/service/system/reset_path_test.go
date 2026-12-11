@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// TestGetMigrationsPathPrefersEnvPath 验证环境变量指向有效的迁移目录时优先使用该路径。
 func TestGetMigrationsPathPrefersEnvPath(t *testing.T) {
 	tempDir := t.TempDir()
 	migrationsDir := filepath.Join(tempDir, "migrations")

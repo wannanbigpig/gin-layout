@@ -4,11 +4,14 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 )
 
+// TestShouldCountLockFailure 验证密码和验证码错误计入锁定次数，依赖故障和通用登录失败不计入。
 func TestShouldCountLockFailure(t *testing.T) {
 	service := NewLoginService()
 	cases := []struct {
@@ -31,6 +34,7 @@ func TestShouldCountLockFailure(t *testing.T) {
 	}
 }
 
+// TestApplyLoginFailStateLocksWhenThresholdReached 验证连续失败达到阈值后记录锁定截止时间和最近失败时间。
 func TestApplyLoginFailStateLocksWhenThresholdReached(t *testing.T) {
 	state := &model.LoginSecurityState{
 		FailCount: 4,
@@ -55,6 +59,7 @@ func TestApplyLoginFailStateLocksWhenThresholdReached(t *testing.T) {
 	}
 }
 
+// TestApplyLoginFailStateResetsExpiredLock 验证已过期的锁定状态会重置，本次失败从一次重新累计。
 func TestApplyLoginFailStateResetsExpiredLock(t *testing.T) {
 	now := time.Now()
 	state := &model.LoginSecurityState{
@@ -77,6 +82,7 @@ func TestApplyLoginFailStateResetsExpiredLock(t *testing.T) {
 	}
 }
 
+// TestLoginAllowedPreservesFailuresUntilThresholdAndClearsExpiredLock 验证连续失败累计至锁定阈值，并在锁定到期后清除计数。
 func TestLoginAllowedPreservesFailuresUntilThresholdAndClearsExpiredLock(t *testing.T) {
 	db := newSessionTestDB(t)
 	if err := db.Exec(`CREATE TABLE login_security_state (id integer primary key autoincrement, username text unique, fail_count integer default 0, lock_until datetime, last_failed_at datetime, created_at datetime, updated_at datetime)`).Error; err != nil {
@@ -113,5 +119,32 @@ func TestLoginAllowedPreservesFailuresUntilThresholdAndClearsExpiredLock(t *test
 	}
 	if state.FailCount != 0 || state.LockUntil != nil {
 		t.Fatalf("expired lock not cleared: %#v", state)
+	}
+
+	// 模拟本请求读到旧锁后，另一请求清除旧锁并开始累计新的失败。
+	if err := db.Model(&state).Updates(map[string]any{"fail_count": 5, "lock_until": time.Now().Add(-time.Minute)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const hook = "test:record_fresh_login_failure_before_cleanup"
+	if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "login_security_state" && tx.Error == nil {
+			if err := db.Model(&state).Updates(map[string]any{"fail_count": 1, "lock_until": nil}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckLoginAllowed("admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Query().Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&state).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state.FailCount != 1 || state.LockUntil != nil {
+		t.Fatalf("expired lock cleanup overwrote the newer failure: %#v", state)
 	}
 }

@@ -1,5 +1,6 @@
 package errors
 
+// init 注册认证模块的中文错误提示。
 func init() {
 	mergeZhCNText(map[int]string{
 		UserPasswordWrong:       "用户密码错误",
@@ -21,7 +22,7 @@ func init() {
 		UpdateUserFailed:        "更新用户失败，请重试",
 		DeleteUserFailed:        "删除用户失败，请重试",
 		QueryUserDeptFailed:     "查询用户部门关联失败",
-		SuperAdminMustKeepRole:  "系统默认超级管理员必须保留超级管理员角色",
+		SuperAdminMustKeepRole:  "默认管理员账号的角色绑定不可修改",
 		LoginAccountLocked:      "账号已被锁定，请稍后重试",
 		RefreshTokenInvalid:     "刷新令牌无效或已过期",
 		CurrentPasswordRequired: "修改密码时必须填写当前密码",
@@ -29,13 +30,15 @@ func init() {
 		SMSCredentialInvalid:    "手机号或短信验证码错误",
 		SMSLoginDisabled:        "短信登录未启用",
 		SMSProviderFailed:       "短信发送失败，请检查供应商配置",
+		UserHasOpenWorkOrders:   "此账号仍有未办结的工单，请先在工单中心移交申请责任或转派当前办理节点。",
 	})
 
 	mergeZhCNTextKey(map[string]string{
-		MsgKeyAuthSessionExpired:        "登录已失效，请重新登录",
-		MsgKeyAuthPermissionInitFailed:  "权限验证初始化失败",
-		MsgKeyAuthPermissionCheckFailed: "权限验证失败",
-		MsgKeyAuthAPIOperationDenied:    "暂无接口操作权限",
-		MsgKeyAuthAccountLocked:         "账号已被锁定，请在 %d 分钟后重试",
+		MsgKeyAuthSessionExpired:             "登录已失效，请重新登录",
+		MsgKeyAuthPermissionInitFailed:       "权限验证初始化失败",
+		MsgKeyAuthPermissionCheckFailed:      "权限验证失败",
+		MsgKeyAuthAPIOperationDenied:         "暂无接口操作权限",
+		MsgKeyAuthAccountLocked:              "账号已被锁定，请在 %d 分钟后重试",
+		MsgKeyAuthSuperAdminIdentityReadOnly: "默认管理员账号的超级管理员身份不可修改",
 	})
 }

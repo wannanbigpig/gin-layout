@@ -32,6 +32,7 @@ func (r *exportPreflightRecorder) Finish(context.Context, *model.TaskRun, taskce
 	return nil
 }
 
+// TestSubmitAsyncExportRejectsEmptyBeforeCreatingTask 验证无可导出数据时返回 HTTP 400 和无数据提示，并跳过任务入队。
 func TestSubmitAsyncExportRejectsEmptyBeforeCreatingTask(t *testing.T) {
 	recorder := &exportPreflightRecorder{}
 	defer taskcenter.SetRecorderForTesting(recorder)()

@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
@@ -19,7 +20,7 @@ import (
 
 // ApiService 处理 API 权限的维护与查询。
 type ApiService struct {
-	service.Base
+	service.Base // 当前请求上下文及操作管理员身份
 }
 
 // NewApiService 创建 API 服务实例。
@@ -27,19 +28,16 @@ func NewApiService() *ApiService {
 	return &ApiService{}
 }
 
-// apiOptionsLimit 选择器返回的最大条数。
-const apiOptionsLimit = 500
-
 // Options 接口权限选择器：按名称/路由模糊搜索，供菜单编辑时下拉选择器使用。
-func (s *ApiService) Options(keyword string, isAuth *int8, locale ...string) ([]resources.ApiOptionResources, error) {
+func (s *ApiService) Options(params *form.PermissionOptions, locale ...string) ([]resources.ApiOptionResources, error) {
 	qb := query_builder.New()
-	if keyword != "" {
+	if keyword := params.Keyword; keyword != "" {
 		qb.AddCondition("(name like ? OR name_i18n like ? OR route like ? OR code = ?)", "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", keyword)
 	}
-	qb.AddEq("is_auth", isAuth)
+	qb.AddEq("is_auth", params.IsAuth)
 	conditionStr, args := qb.Build()
 
-	_, collection, err := model.ListPageE(model.NewApi(), 1, apiOptionsLimit, conditionStr, args, model.ListOptionalParams{
+	_, collection, err := model.ListPageE(model.NewApi(), params.Page, global.MaxPerPage, conditionStr, args, model.ListOptionalParams{
 		SelectFields: []string{"id", "name", "name_i18n", "code", "method", "route"},
 		OrderBy:      "sort desc, id desc",
 	})
@@ -85,6 +83,7 @@ func (s *ApiService) Update(params *form.UpdatePermission) error {
 	return nil
 }
 
+// validateAuthModeUpdate 校验编辑请求中的认证模式与路由声明一致，拒绝手动改写。
 func validateAuthModeUpdate(current uint8, requested *int8) error {
 	if requested == nil || uint8(*requested) == current {
 		return nil

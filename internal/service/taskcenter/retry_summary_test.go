@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// TestRetrySummariesBatchLatestRows 验证两次查询即可批量取得不同重试链的最近执行记录及状态计数。
 func TestRetrySummariesBatchLatestRows(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	for _, run := range []model.TaskRun{

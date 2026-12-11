@@ -13,7 +13,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
-// RecordDailyRequestStat increments the real HTTP request counter before audit-log sampling.
+// RecordDailyRequestStat 在审计采样前累计真实 HTTP 请求数。
 func RecordDailyRequestStat(snapshot *AuditLogSnapshot) error {
 	return RecordDailyRequestStatContext(context.Background(), snapshot)
 }
@@ -33,6 +33,7 @@ func RecordDailyRequestStatContext(ctx context.Context, snapshot *AuditLogSnapsh
 	return recordDailyRequestStat(db, snapshot, time.Now())
 }
 
+// recordDailyRequestStat 将本次 HTTP 请求的状态与耗时汇入当天的请求统计。
 func recordDailyRequestStat(db *gorm.DB, snapshot *AuditLogSnapshot, now time.Time) error {
 	if db == nil || snapshot == nil || snapshot.RequestID == "" {
 		return nil
@@ -87,6 +88,7 @@ func recordDailyRequestStat(db *gorm.DB, snapshot *AuditLogSnapshot, now time.Ti
 	}).Create(stat).Error
 }
 
+// assignDurationBucket 按耗时选择统计区间，标记本次请求所属的耗时桶。
 func assignDurationBucket(stat *model.DailyRequestStats, durationMs uint64) {
 	if stat == nil {
 		return
@@ -105,6 +107,7 @@ func assignDurationBucket(stat *model.DailyRequestStats, durationMs uint64) {
 	}
 }
 
+// errorRequestIncrement 根据业务操作结果和 HTTP 响应状态计算错误请求计数的增量。
 func errorRequestIncrement(snapshot *AuditLogSnapshot) uint64 {
 	if snapshot == nil {
 		return 0
@@ -115,6 +118,7 @@ func errorRequestIncrement(snapshot *AuditLogSnapshot) uint64 {
 	return 0
 }
 
+// marshalCountMap 将计数分布编码为 JSON，空分布使用空对象。
 func marshalCountMap(values map[string]uint64) string {
 	if len(values) == 0 {
 		return "{}"
@@ -126,6 +130,7 @@ func marshalCountMap(values map[string]uint64) string {
 	return string(raw)
 }
 
+// mergeDistributionExpr 生成按状态码累加 JSON 分布计数的数据库表达式，状态码为零时保留原值。
 func mergeDistributionExpr(db *gorm.DB, column string, status int) any {
 	if status == 0 {
 		return gorm.Expr(column)

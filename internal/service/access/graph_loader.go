@@ -26,7 +26,7 @@ func (s *UserPermissionSyncService) collectUserPolicies(userID uint, tx ...*gorm
 		return nil, nil
 	}
 
-	roleIDs, err := s.userRoleIDs(userID, tx...)
+	roleIDs, err := s.EffectiveRoleIDs(userID, tx...)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +58,7 @@ func (s *UserPermissionSyncService) collectUserPolicies(userID uint, tx ...*gorm
 
 // -------------------- 批量用户权限同步链路 --------------------
 
+// collectPoliciesForUsers 批量加载用户的角色、菜单与接口关系，按用户汇总应同步的授权策略。
 func (s *UserPermissionSyncService) collectPoliciesForUsers(userIDs []uint, tx *gorm.DB) (map[uint][][]string, error) {
 	uniqueIDs := UniqueUintSlice(userIDs)
 	result := make(map[uint][][]string, len(uniqueIDs))
@@ -112,6 +113,13 @@ func (s *UserPermissionSyncService) collectPoliciesForUsers(userIDs []uint, tx *
 			}
 			userRoleMap[userID] = UniqueUintSlice(userRoleMap[userID])
 		}
+	}
+	positionRoles, err := positionRolesByUser(tx, activeUserIDs)
+	if err != nil {
+		return nil, err
+	}
+	for uid, roles := range positionRoles {
+		userRoleMap[uid] = append(userRoleMap[uid], roles...)
 	}
 	if len(userRoleMap) == 0 {
 		return result, nil
@@ -179,36 +187,56 @@ func (s *UserPermissionSyncService) collectPoliciesForUsers(userIDs []uint, tx *
 	return result, nil
 }
 
-func (s *UserPermissionSyncService) userRoleIDs(userID uint, tx ...*gorm.DB) ([]uint, error) {
-	roleMapModel := model.NewAdminUserRoleMap()
-	deptMapModel := model.NewAdminUserDeptMap()
-	deptRoleMapModel := model.NewDeptRoleMap()
-	if t := FirstTx(tx); t != nil {
-		roleMapModel.SetDB(t)
-		deptMapModel.SetDB(t)
-		deptRoleMapModel.SetDB(t)
+// EffectiveRoleIDs 合并直接、部门及有效岗位授予的角色。
+func (s *UserPermissionSyncService) EffectiveRoleIDs(uid uint, tx ...*gorm.DB) ([]uint, error) {
+	db := FirstTx(tx)
+	if db == nil {
+		var err error
+		db, err = model.GetDB()
+		if err != nil {
+			return nil, err
+		}
 	}
-
-	directRoleIDs, err := roleMapModel.RoleIdsByUid(userID)
+	legacyIDs, _, err := legacyRolesAndDepartments(db, uid)
 	if err != nil {
 		return nil, err
 	}
+	return effectiveRoleIDs(db, uid, legacyIDs)
+}
 
-	deptIDs, err := deptMapModel.DeptIdsByUid(userID)
+// effectiveRoleIDs 合并直接、部门和有效岗位角色，返回去重后的角色 ID。
+func effectiveRoleIDs(db *gorm.DB, uid uint, legacyIDs []uint) ([]uint, error) {
+	positions, err := positionRolesByUser(db, []uint{uid})
 	if err != nil {
 		return nil, err
 	}
+	return UniqueUintSlice(append(legacyIDs, positions[uid]...)), nil
+}
 
-	deptRoleIDs, err := deptRoleMapModel.RoleIdsByDeptIds(deptIDs)
+// legacyRolesAndDepartments 单独保留直接/部门角色及用户成员部门，用于计算原有数据范围。
+func legacyRolesAndDepartments(db *gorm.DB, userID uint) ([]uint, []uint, error) {
+	roleMap := model.NewAdminUserRoleMap()
+	roleMap.SetDB(db)
+	direct, err := roleMap.RoleIdsByUid(userID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	roleModel := model.NewRole()
-	if t := FirstTx(tx); t != nil {
-		roleModel.SetDB(t)
+	members := model.NewAdminUserDeptMap()
+	members.SetDB(db)
+	depts, err := members.DeptIdsByUid(userID)
+	if err != nil {
+		return nil, nil, err
 	}
-	return roleModel.EnabledIdsByIds(UniqueUintSlice(append(directRoleIDs, deptRoleIDs...)))
+	deptRoles := model.NewDeptRoleMap()
+	deptRoles.SetDB(db)
+	inherited, err := deptRoles.RoleIdsByDeptIds(depts)
+	if err != nil {
+		return nil, nil, err
+	}
+	role := model.NewRole()
+	role.SetDB(db)
+	ids, err := role.EnabledIdsByIds(UniqueUintSlice(append(direct, inherited...)))
+	return ids, depts, err
 }
 
 // RoleMenuIDs 根据角色列表解析出启用状态的菜单 ID。
@@ -232,6 +260,7 @@ func (s *UserPermissionSyncService) RoleMenuIDs(roleIDs []uint, tx ...*gorm.DB) 
 	return menuModel.EnabledIdsByIds(UniqueUintSlice(menuIDs))
 }
 
+// expandMenuIDsWithParents 将菜单及其祖先菜单汇总为去重的 ID 列表。
 func (s *UserPermissionSyncService) expandMenuIDsWithParents(menuIDs []uint, tx ...*gorm.DB) ([]uint, error) {
 	if len(menuIDs) == 0 {
 		return nil, nil
@@ -277,8 +306,10 @@ func (s *UserPermissionSyncService) UserKey(userID uint) string {
 
 // -------------------- 角色 / 菜单聚合上下文 --------------------
 
+// roleMenuIDMap 按角色 ID 索引直接分配的菜单 ID，用于批量生成权限。
 type roleMenuIDMap map[uint][]uint
 
+// expandUserRoles 分别去重每个用户的角色，并汇总后续批量查询所需的角色 ID。
 func expandUserRoles(userRoleMap map[uint][]uint) (map[uint][]uint, []uint) {
 	userExpandedRoles := make(map[uint][]uint, len(userRoleMap))
 	allRoleIDs := make([]uint, 0, len(userRoleMap)*2)
@@ -290,6 +321,7 @@ func expandUserRoles(userRoleMap map[uint][]uint) (map[uint][]uint, []uint) {
 	return userExpandedRoles, UniqueUintSlice(allRoleIDs)
 }
 
+// filterUserRolesByEnabledSet 仅保留各用户处于启用状态的角色，同时汇总保留下来的角色 ID。
 func filterUserRolesByEnabledSet(userRoles map[uint][]uint, enabled map[uint]struct{}) (map[uint][]uint, []uint) {
 	filtered := make(map[uint][]uint, len(userRoles))
 	allRoleIDs := make([]uint, 0, len(userRoles))
@@ -305,6 +337,7 @@ func filterUserRolesByEnabledSet(userRoles map[uint][]uint, enabled map[uint]str
 	return filtered, UniqueUintSlice(allRoleIDs)
 }
 
+// buildUserPolicies 将角色可访问的已启用菜单转换为用户的接口策略并去重。
 func buildUserPolicies(roleIDs []uint, roleMenuMap roleMenuIDMap, enabledMenus map[uint]struct{}, menuPolicies map[uint][][]string) [][]string {
 	menuSet := make(map[uint]struct{})
 	for _, roleID := range roleIDs {

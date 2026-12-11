@@ -2,16 +2,24 @@ package routers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/wannanbigpig/gin-layout/config"
+	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/data"
+	"github.com/wannanbigpig/gin-layout/internal/middleware"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/response"
+	"github.com/wannanbigpig/gin-layout/internal/queue"
 	accesssvc "github.com/wannanbigpig/gin-layout/internal/service/access"
 	"github.com/wannanbigpig/gin-layout/pkg/utils"
 )
@@ -29,6 +37,36 @@ func TestSetRoutersRegistersApiMetadata(t *testing.T) {
 	}
 	if menuRoute.Auth != AuthModeAuth {
 		t.Fatalf("unexpected auth flag: %d", menuRoute.Auth)
+	}
+}
+
+func TestAppBodyLimitUsesUploadBudgetForWorkOrder(t *testing.T) {
+	defer config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.MaxRequestBodyMB = 1
+		cfg.MaxUploadBodyMB = 4
+	})()
+	engine, err := SetRouters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path     string
+		rejected bool
+	}{
+		{"/admin/v1/work-order/upload", false},
+		{"/admin/v1/article/upload", false},
+		{"/admin/v1/work-order/submit", true},
+		{"/admin/v1/admin-user/avatar/upload", true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			request.ContentLength = 2 << 20
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			if (response.Code == http.StatusRequestEntityTooLarge) != tc.rejected {
+				t.Fatalf("body-limit rejection = %v, status = %d", tc.rejected, response.Code)
+			}
+		})
 	}
 }
 
@@ -364,128 +402,268 @@ func TestLoginCaptchaRouteRemainsAvailableWithoutMysql(t *testing.T) {
 	}
 }
 
-func TestSetRoutersGlobalRateLimitDefaultEnabled(t *testing.T) {
-	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
-		cfg.Mysql.Enable = false
-		cfg.RateLimitEnabled = true
-		cfg.RateLimitRPS = 1
-		cfg.RateLimitBurst = 1
-		cfg.LoginRateLimitEnabled = false
-	})
-	defer restoreConfig()
-
+func TestLoginCaptchaRateLimitLocale(t *testing.T) {
+	t.Cleanup(disableMysqlForRouterTest(t))
+	t.Cleanup(config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Cache.Driver = autoload.CacheDriverMemory
+	}))
 	engine, err := SetRouters()
 	if err != nil {
-		t.Fatalf("SetRouters returned error: %v", err)
+		t.Fatal(err)
 	}
-
-	first := httptest.NewRecorder()
-	firstReq := httptest.NewRequest(http.MethodGet, "/ping", nil)
-	firstReq.RemoteAddr = "10.10.0.1:1234"
-	engine.ServeHTTP(first, firstReq)
-	if first.Code != http.StatusOK {
-		t.Fatalf("expected first request status %d, got %d", http.StatusOK, first.Code)
+	getCaptcha := func(locale string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/admin/v1/login-captcha", nil)
+		req.Header.Set("Accept-Language", locale)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
 	}
-
-	second := httptest.NewRecorder()
-	secondReq := httptest.NewRequest(http.MethodGet, "/ping", nil)
-	secondReq.RemoteAddr = "10.10.0.1:1234"
-	engine.ServeHTTP(second, secondReq)
-	if second.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected second request status %d, got %d", http.StatusTooManyRequests, second.Code)
+	// 耗尽同一客户端的额度，之后切换语言应立即得到对应的限流文案。
+	for range 60 {
+		w := getCaptcha("zh-CN")
+		if w.Code != http.StatusOK {
+			t.Fatalf("captcha returned %d: %s", w.Code, w.Body.String())
+		}
 	}
-}
-
-func TestLoginRouteUsesDedicatedRateLimit(t *testing.T) {
-	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
-		cfg.Mysql.Enable = false
-		cfg.RateLimitEnabled = true
-		cfg.RateLimitRPS = 100
-		cfg.RateLimitBurst = 100
-		cfg.LoginRateLimitEnabled = true
-		cfg.LoginRateLimitRPS = 1
-		cfg.LoginRateLimitBurst = 1
-	})
-	defer restoreConfig()
-
-	engine, err := SetRouters()
-	if err != nil {
-		t.Fatalf("SetRouters returned error: %v", err)
-	}
-
-	first := httptest.NewRecorder()
-	firstReq := httptest.NewRequest(http.MethodPost, "/admin/v1/login", strings.NewReader(`{}`))
-	firstReq.Header.Set("Content-Type", "application/json")
-	firstReq.RemoteAddr = "10.10.0.2:1234"
-	engine.ServeHTTP(first, firstReq)
-	if first.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected first login request status %d, got %d", http.StatusServiceUnavailable, first.Code)
-	}
-
-	second := httptest.NewRecorder()
-	secondReq := httptest.NewRequest(http.MethodPost, "/admin/v1/login", strings.NewReader(`{}`))
-	secondReq.Header.Set("Content-Type", "application/json")
-	secondReq.RemoteAddr = "10.10.0.2:1234"
-	engine.ServeHTTP(second, secondReq)
-	if second.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected second login request status %d, got %d", http.StatusTooManyRequests, second.Code)
-	}
-
-	captcha := httptest.NewRecorder()
-	captchaReq := httptest.NewRequest(http.MethodGet, "/admin/v1/login-captcha", nil)
-	captchaReq.RemoteAddr = "10.10.0.2:1234"
-	engine.ServeHTTP(captcha, captchaReq)
-	if captcha.Code != http.StatusOK {
-		t.Fatalf("expected captcha request status %d, got %d", http.StatusOK, captcha.Code)
-	}
-}
-
-func TestSMSLoginRoutesUseDedicatedRateLimit(t *testing.T) {
-	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
-		cfg.RateLimitEnabled = false
-		cfg.LoginRateLimitEnabled = true
-		cfg.LoginRateLimitRPS = 1
-		cfg.LoginRateLimitBurst = 1
-	})
-	defer restore()
-
-	for _, route := range []string{"/admin/v1/login/sms/send-code", "/admin/v1/login/sms"} {
-		engine := gin.New()
-		engine.Use(loginRateLimitHandler())
-		engine.POST(route, func(c *gin.Context) { c.Status(http.StatusNoContent) })
-		first := httptest.NewRecorder()
-		engine.ServeHTTP(first, httptest.NewRequest(http.MethodPost, route, nil))
-		second := httptest.NewRecorder()
-		engine.ServeHTTP(second, httptest.NewRequest(http.MethodPost, route, nil))
-		if first.Code != http.StatusNoContent || second.Code != http.StatusTooManyRequests {
-			t.Fatalf("route %s expected 204 then 429, got %d then %d", route, first.Code, second.Code)
+	for _, tc := range []struct{ locale, message string }{
+		{"zh-CN", "请求过于频繁，请稍后再试"},
+		{"en-US", "Too Many Requests"},
+	} {
+		w := getCaptcha(tc.locale)
+		var body response.Result
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusTooManyRequests || body.Code != http.StatusTooManyRequests || body.Msg != tc.message || w.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: HTTP %d, code=%d, msg=%q, Retry-After=%q", tc.locale, w.Code, body.Code, body.Msg, w.Header().Get("Retry-After"))
 		}
 	}
 }
 
-func TestLoginRateLimitCanBeDisabled(t *testing.T) {
-	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
-		cfg.Mysql.Enable = false
-		cfg.RateLimitEnabled = false
-		cfg.LoginRateLimitEnabled = false
-		cfg.LoginRateLimitRPS = 1
-		cfg.LoginRateLimitBurst = 1
-	})
-	defer restoreConfig()
-
-	engine, err := SetRouters()
+func TestEngineRateLimitPerMethodAndRoute(t *testing.T) {
+	t.Cleanup(disableMysqlForRouterTest(t))
+	t.Cleanup(config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Cache.Driver = autoload.CacheDriverMemory
+	}))
+	tree := AppRouteTree()
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	tree.Routes = append(tree.Routes, Any("items/:id", "按接口限流", ok))
+	engine, err := SetRoutersWithTree(tree)
 	if err != nil {
-		t.Fatalf("SetRouters returned error: %v", err)
+		t.Fatal(err)
 	}
 
-	for i := 0; i < 3; i++ {
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/admin/v1/login", strings.NewReader(`{}`))
-		request.Header.Set("Content-Type", "application/json")
+	check := func(method, path string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		request := httptest.NewRequest(method, path, nil)
 		request.RemoteAddr = "10.10.0.3:1234"
-		engine.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected disabled login limiter request %d status %d, got %d", i, http.StatusServiceUnavailable, recorder.Code)
+		request.Header.Set("Accept-Language", "en-US")
+		engine.ServeHTTP(w, request)
+		if w.Code != want {
+			t.Fatalf("%s %s returned %d, want %d", method, path, w.Code, want)
+		}
+		return w
+	}
+	for i := 1; i <= 60; i++ {
+		check(http.MethodGet, "/items/"+strconv.Itoa(i), http.StatusNoContent)
+	}
+	w := check(http.MethodGet, "/items/61", http.StatusTooManyRequests)
+	var body response.Result
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	fields, isObject := body.Data.(map[string]any)
+	if body.Code != http.StatusTooManyRequests || body.Msg != "Too Many Requests" || body.RequestId == "" || body.Cost == "" || !isObject || len(fields) != 0 {
+		t.Fatalf("unexpected 429 response: %s", w.Body.String())
+	}
+	if seconds, err := strconv.Atoi(w.Header().Get("Retry-After")); err != nil || seconds < 1 || seconds > 60 {
+		t.Fatalf("Retry-After = %q, want 1 to 60 seconds", w.Header().Get("Retry-After"))
+	}
+	check(http.MethodPost, "/items/61", http.StatusNoContent)
+	check(http.MethodGet, "/ping", http.StatusOK)
+	for range 60 {
+		check(http.MethodGet, "/unregistered", http.StatusNotFound)
+	}
+	check(http.MethodGet, "/unregistered", http.StatusTooManyRequests)
+
+	for _, path := range []string{"/admin/v1/login", "/admin/v1/login/sms/send-code", "/admin/v1/login/sms"} {
+		// 禁用 MySQL 后，未限流的请求都会到达依赖守卫并返回 503。
+		for i := 0; i < 60; i++ {
+			check(http.MethodPost, path, http.StatusServiceUnavailable)
+		}
+		check(http.MethodPost, path, http.StatusTooManyRequests)
+	}
+}
+
+func TestEngineRateLimitNamedExclusions(t *testing.T) {
+	t.Cleanup(config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Cache.Driver = autoload.CacheDriverMemory
+	}))
+	const name = "api-throttle"
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	bulk := RouteGroupDef{
+		Prefix: "bulk",
+		Routes: []RouteDef{GET("counter", "共享组额度", ok)},
+		Children: []RouteGroupDef{{
+			Prefix: "nested",
+			Routes: []RouteDef{
+				Any("work/:id", "继承组额度", ok),
+				GET("preview", "免除组额度", ok).WithoutMiddleware(name),
+			},
+		}},
+	}.WithoutMiddleware(name).UseNamedMiddleware(name, middleware.RateLimit(120, time.Minute, true))
+	tree := RouteGroupDef{
+		Security: SecurityPublic,
+		Routes: []RouteDef{
+			GET("entry/:id", "排除全局限流", ok).WithoutMiddleware(name),
+			POST("entry/:id", "使用全局限流", ok).WithoutMiddleware("other"),
+		},
+		Children: []RouteGroupDef{
+			bulk,
+			{Prefix: "bulk", Routes: []RouteDef{GET("sibling", "同前缀兄弟组", ok)}},
+		},
+	}
+	engine, err := SetRoutersWithTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		count  int
+		status int
+	}{
+		{http.MethodGet, "/entry/7", 61, http.StatusNoContent},
+		{http.MethodPost, "/entry/7", 60, http.StatusNoContent},
+		{http.MethodPost, "/entry/8", 1, http.StatusTooManyRequests},
+		// 已排除的 preview 不消耗共享额度，子组和父组随后仍可合计放行 120 次。
+		{http.MethodGet, "/bulk/nested/preview", 121, http.StatusNoContent},
+		{http.MethodTrace, "/bulk/nested/work/1", 61, http.StatusNoContent},
+		{http.MethodGet, "/bulk/nested/work/2", 58, http.StatusNoContent},
+		{http.MethodGet, "/bulk/counter", 1, http.StatusNoContent},
+		{http.MethodGet, "/bulk/counter", 1, http.StatusTooManyRequests},
+		{http.MethodGet, "/bulk/sibling", 60, http.StatusNoContent},
+		{http.MethodGet, "/bulk/sibling", 1, http.StatusTooManyRequests},
+	} {
+		for i := range tc.count {
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+			if w.Code != tc.status {
+				t.Fatalf("%s %s request %d returned %d, want %d", tc.method, tc.path, i+1, w.Code, tc.status)
+			}
+		}
+	}
+}
+
+func TestRegisterRoutesDoesNotMountEngineRateLimit(t *testing.T) {
+	engine := gin.New()
+	RegisterRoutes(engine, AppRouteTree())
+	for i := 1; i <= 61; i++ {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ping", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /ping request %d returned %d, want 200", i, w.Code)
+		}
+	}
+}
+
+func TestRouteRateLimitOverridesAndInheritsGroup(t *testing.T) {
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	override := GET("items/:id", "单路由限流", ok).
+		WithoutMiddleware("quota").UseNamedMiddleware("quota", middleware.RateLimit(2, time.Minute))
+	unlimited := GET("unlimited", "不限流", ok).WithoutMiddleware("quota")
+	tree := RouteGroupDef{
+		Security: SecurityPublic,
+		Routes:   []RouteDef{GET("root", "根组限流", ok)},
+		Children: []RouteGroupDef{
+			RouteGroupDef{
+				Prefix:   "group",
+				Routes:   []RouteDef{GET("first", "组限流", ok), override, unlimited},
+				Children: []RouteGroupDef{{Prefix: "nested", Routes: []RouteDef{GET("second", "继承组限流", ok)}}},
+			}.WithoutMiddleware("quota").UseNamedMiddleware("quota", middleware.RateLimit(1, time.Minute, true)),
+			RouteGroupDef{
+				Prefix: "group",
+				Routes: []RouteDef{GET("other", "组内独立限流", ok), GET("another", "组内独立限流", ok)},
+			}.WithoutMiddleware("quota").UseNamedMiddleware("quota", middleware.RateLimit(1, time.Minute)),
+		},
+	}.UseNamedMiddleware("quota", middleware.RateLimit(1, time.Minute, true))
+	engine, err := SetRoutersWithTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/group/first", http.StatusNoContent},
+		{"/group/nested/second", http.StatusTooManyRequests},
+		{"/group/items/1", http.StatusNoContent},
+		{"/group/items/2", http.StatusNoContent},
+		{"/group/items/3", http.StatusTooManyRequests},
+		{"/group/other", http.StatusNoContent},
+		{"/group/other", http.StatusTooManyRequests},
+		{"/group/another", http.StatusNoContent},
+		{"/group/another", http.StatusTooManyRequests},
+		{"/group/unlimited", http.StatusNoContent},
+		{"/group/unlimited", http.StatusNoContent},
+		{"/root", http.StatusNoContent},
+		{"/root", http.StatusTooManyRequests},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != tc.status {
+			t.Fatalf("GET %s returned %d, want %d", tc.path, w.Code, tc.status)
+		}
+	}
+}
+
+func TestSharedRateLimitBucketsBelongToEachMount(t *testing.T) {
+	server := miniredis.RunT(t)
+	t.Cleanup(config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Cache.Driver = autoload.CacheDriverRedis
+		cfg.Redis = autoload.RedisConfig{Enable: true, Host: server.Host(), Port: server.Port()}
+	}))
+	if err := data.ReloadRedis(config.GetConfig()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := data.CloseRedis(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	limit := middleware.RateLimit(1, time.Minute, true)
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	reused := RouteGroupDef{
+		Prefix: "leaf", Routes: []RouteDef{GET("a", "入口 A", ok), GET("b", "入口 B", ok)},
+	}.UseMiddleware(limit)
+	samePrefix := RouteGroupDef{
+		Prefix: "leaf", Routes: []RouteDef{GET("sibling", "同前缀兄弟组", ok)},
+	}.UseMiddleware(limit)
+	tree := RouteGroupDef{Security: SecurityPublic, Children: []RouteGroupDef{
+		RouteGroupDef{Prefix: "first", Children: []RouteGroupDef{reused}}.UseMiddleware(limit),
+		{Prefix: "second", Children: []RouteGroupDef{reused, samePrefix}},
+	}}
+	engine := gin.New()
+	RegisterRoutes(engine, tree)
+	for _, tc := range []struct {
+		path    string
+		status  int
+		buckets int
+	}{
+		{"/first/leaf/a", http.StatusNoContent, 2},
+		{"/first/leaf/b", http.StatusTooManyRequests, 2},
+		{"/second/leaf/a", http.StatusNoContent, 3},
+		{"/second/leaf/b", http.StatusTooManyRequests, 3},
+		{"/second/leaf/sibling", http.StatusNoContent, 4},
+		{"/second/leaf/sibling", http.StatusTooManyRequests, 4},
+	} {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if keys := server.Keys(); response.Code != tc.status || len(keys) != tc.buckets {
+			t.Fatalf("GET %s returned %d, Redis keys %v; want %d and %d buckets", tc.path, response.Code, keys, tc.status, tc.buckets)
 		}
 	}
 }
@@ -567,6 +745,27 @@ func disableDependenciesForReadinessTest(t *testing.T) func() {
 		if err := data.CloseMysql(); err != nil {
 			t.Fatalf("close mysql: %v", err)
 		}
+	}
+}
+
+type readinessPublisher struct {
+	queue.Publisher
+	err error
+}
+
+func (p *readinessPublisher) Ping() error { return p.err }
+
+func TestQueueReadinessChecksConfiguredPublisher(t *testing.T) {
+	cfg := &config.Conf{}
+	cfg.Queue.Enable = true
+	pub := &readinessPublisher{}
+	t.Cleanup(queue.SetPublisherForTesting(pub))
+	if status := buildQueueReadiness(cfg); !status.Enabled || !status.Ready {
+		t.Fatal(status)
+	}
+	pub.err = errors.New("broker unavailable")
+	if status := buildQueueReadiness(cfg); !status.Enabled || status.Ready {
+		t.Fatal(status)
 	}
 }
 

@@ -34,6 +34,7 @@ func TestPersistAuditLogsBatchHandlesEmptyAndNil(t *testing.T) {
 	}
 }
 
+// TestPersistAuditLogWithDBIsIdempotentByRequestID 验证重复提交同一请求的审计快照会更新原记录，库内只保留一行。
 func TestPersistAuditLogWithDBIsIdempotentByRequestID(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -43,12 +44,12 @@ func TestPersistAuditLogWithDBIsIdempotentByRequestID(t *testing.T) {
 		id integer primary key autoincrement,
 		created_at datetime, updated_at datetime,
 		request_id text not null unique, jwt_id text, operator_id integer,
-		ip text, user_agent text, os text, browser text, request_kind text,
+		ip text, user_agent text, os text, browser text, request_kind integer,
 		method text, base_url text, operation_name text, operation_status integer,
 		is_high_risk integer, operator_account text, operator_name text,
 		request_headers text, request_query text, request_body text, change_diff text,
 		response_status integer, response_body text, response_header text,
-		execution_time_us integer, execution_time_scope text
+		execution_time_us integer, execution_time_scope integer
 	)`).Error; err != nil {
 		t.Fatalf("create request logs: %v", err)
 	}
@@ -73,6 +74,7 @@ func TestPersistAuditLogWithDBIsIdempotentByRequestID(t *testing.T) {
 	}
 }
 
+// TestSnapshotToRequestLogNormalizesDatabaseBoundaries 验证过长的标识、文本及请求内容转换后符合数据库长度限制。
 func TestSnapshotToRequestLogNormalizesDatabaseBoundaries(t *testing.T) {
 	row := snapshotToRequestLog(&AuditLogSnapshot{
 		RequestID:          strings.Repeat("请", 80),
@@ -81,7 +83,7 @@ func TestSnapshotToRequestLogNormalizesDatabaseBoundaries(t *testing.T) {
 		BaseURL:            "/admin/v1/file/" + strings.Repeat("长", 200),
 		OperationName:      strings.Repeat("操", 300),
 		RequestHeaders:     strings.Repeat("头", requestLogTextMaxBytes),
-		ExecutionTimeScope: strings.Repeat("scope", 8),
+		ExecutionTimeScope: model.ExecutionTimeScopeConnection,
 	})
 
 	if got := utf8.RuneCountInString(row.RequestID); got != 64 {
@@ -105,8 +107,8 @@ func TestSnapshotToRequestLogNormalizesDatabaseBoundaries(t *testing.T) {
 	if !utf8.ValidString(row.RequestHeaders) || !strings.HasSuffix(row.RequestHeaders, truncatedAuditSuffix) {
 		t.Fatalf("request_headers should remain valid UTF-8 and carry truncation marker")
 	}
-	if got := utf8.RuneCountInString(row.ExecutionTimeScope); got != 16 {
-		t.Fatalf("execution_time_scope rune count = %d, want 16", got)
+	if got := row.ExecutionTimeScope; got != model.ExecutionTimeScopeConnection {
+		t.Fatalf("execution_time_scope = %d, want connection", got)
 	}
 
 	invalid := snapshotToRequestLog(&AuditLogSnapshot{RequestID: "req-invalid", BaseURL: "bad\xffpath"})
@@ -130,7 +132,7 @@ func TestSnapshotToRequestLogMapsAllFields(t *testing.T) {
 		UserAgent:          "ua",
 		OS:                 "mac",
 		Browser:            "chrome",
-		RequestKind:        "http",
+		RequestKind:        1,
 		Method:             "POST",
 		BaseURL:            "/api",
 		OperationName:      "op",
@@ -144,7 +146,7 @@ func TestSnapshotToRequestLogMapsAllFields(t *testing.T) {
 		ResponseBody:       "{r}",
 		ResponseHeader:     "{rh}",
 		ExecutionTimeUs:    12340,
-		ExecutionTimeScope: "request",
+		ExecutionTimeScope: 1,
 	}
 	row := snapshotToRequestLog(snap)
 	if !row.CreatedAt.Time.Equal(snap.OccurredAt) {

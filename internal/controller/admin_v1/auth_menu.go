@@ -13,7 +13,7 @@ import (
 
 // MenuController 菜单控制器
 type MenuController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewMenuController 创建菜单控制器实例

@@ -19,7 +19,7 @@ import (
 
 // LoginLogService 登录日志服务
 type AdminLoginLogService struct {
-	service.Base
+	service.Base // 当前请求上下文及操作管理员身份
 	// configProvider 提供运行时配置读取入口。
 	configProvider func() *config.Conf
 }
@@ -44,12 +44,14 @@ func NewAdminLoginLogServiceWithDeps(deps AdminLoginLogServiceDeps) *AdminLoginL
 	return s
 }
 
+// ensureRuntimeDeps 为登录日志服务补齐配置读取依赖。
 func (s *AdminLoginLogService) ensureRuntimeDeps() {
 	if s.configProvider == nil {
 		s.configProvider = config.GetConfig
 	}
 }
 
+// currentConfig 读取登录日志服务当前生效的配置。
 func (s *AdminLoginLogService) currentConfig() *config.Conf {
 	s.ensureRuntimeDeps()
 	return config.GetConfigFrom(s.configProvider)
@@ -119,6 +121,7 @@ func (s *AdminLoginLogService) Detail(id uint) (any, error) {
 	return transformer.ToStruct(loginLog), nil
 }
 
+// decryptLoginTokenIfNeeded 尝试用配置的密钥解密登录令牌，缺少密钥或解密失败时保留原值。
 func decryptLoginTokenIfNeeded(token, decryptKey string) string {
 	if token == "" || decryptKey == "" {
 		return token

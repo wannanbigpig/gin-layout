@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	stderrors "errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -28,6 +31,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestFileResourceDeleteReturnsReferencedError 删除被引用的文件时返回引用来源与字段，原文件仍可读取。
 func TestFileResourceDeleteReturnsReferencedError(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	uuid := fmt.Sprintf("%032x", time.Now().UnixNano())
@@ -54,7 +58,7 @@ func TestFileResourceDeleteReturnsReferencedError(t *testing.T) {
 		t.Fatalf("create upload file reference failed: %v", err)
 	}
 
-	err := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db}).Delete(file.ID, 1, "")
+	err := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db}).Delete(file.ID, 1, "", false)
 	var referencedErr *FileReferencedDeleteError
 	if !stderrors.As(err, &referencedErr) {
 		t.Fatalf("expected FileReferencedDeleteError, got %v", err)
@@ -79,6 +83,7 @@ func TestFileResourceDeleteReturnsReferencedError(t *testing.T) {
 	}
 }
 
+// TestFileListExportHasRowsUsesExportFilters 只有筛选条件确实命中文件时，才允许发起列表导出。
 func TestFileListExportHasRowsUsesExportFilters(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -103,6 +108,7 @@ func TestFileListExportHasRowsUsesExportFilters(t *testing.T) {
 	}
 }
 
+// TestValidateMultipartCompletePartsReturnsInvalidParameter 分片为空、编号重复或不连续时，合并参数校验统一返回 InvalidParameter。
 func TestValidateMultipartCompletePartsReturnsInvalidParameter(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -123,6 +129,7 @@ func TestValidateMultipartCompletePartsReturnsInvalidParameter(t *testing.T) {
 	}
 }
 
+// TestFileResourceSingleLookupPreservesDatabaseFailure 文件查询遇到数据库故障时保留技术错误，便于与文件不存在区分。
 func TestFileResourceSingleLookupPreservesDatabaseFailure(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	sqlDB, err := db.DB()
@@ -143,6 +150,7 @@ func TestFileResourceSingleLookupPreservesDatabaseFailure(t *testing.T) {
 	}
 }
 
+// TestFileResourceIncludeSubfolderPreservesDatabaseFailure 包含子目录的查询遇到数据库故障时向上返回技术错误。
 func TestFileResourceIncludeSubfolderPreservesDatabaseFailure(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	sqlDB, err := db.DB()
@@ -167,6 +175,7 @@ func TestFileResourceIncludeSubfolderPreservesDatabaseFailure(t *testing.T) {
 	}
 }
 
+// TestFileResourceBatchDeleteReturnsStatsAndReferenceFailures 批量删除只软删允许删除的文件，并在统计和失败明细中反映受保护的引用。
 func TestFileResourceBatchDeleteReturnsStatsAndReferenceFailures(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -200,7 +209,7 @@ func TestFileResourceBatchDeleteReturnsStatsAndReferenceFailures(t *testing.T) {
 		t.Fatalf("create referenced relation failed: %v", err)
 	}
 
-	result, err := service.BatchDelete([]uint{deletable.ID, referenced.ID}, 9, "batch")
+	result, err := service.BatchDelete([]uint{deletable.ID, referenced.ID}, 9, "batch", false)
 	if err != nil {
 		t.Fatalf("batch delete failed: %v", err)
 	}
@@ -231,6 +240,7 @@ func TestFileResourceBatchDeleteReturnsStatsAndReferenceFailures(t *testing.T) {
 	}
 }
 
+// TestFileResourceMoveFolderRejectsDescendant 目录不能移动到自身的后代目录。
 func TestFileResourceMoveFolderRejectsDescendant(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	root := model.UploadFileFolder{Name: "root", LogicalPath: "/root"}
@@ -248,6 +258,7 @@ func TestFileResourceMoveFolderRejectsDescendant(t *testing.T) {
 	}
 }
 
+// TestFileResourceMoveFilesReturnsStatsAndUpdatesLogicalPath 批量移动后，成功数量、文件所属目录和逻辑路径应一致。
 func TestFileResourceMoveFilesReturnsStatsAndUpdatesLogicalPath(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	folder := model.UploadFileFolder{Name: "docs", LogicalPath: "/docs"}
@@ -275,6 +286,7 @@ func TestFileResourceMoveFilesReturnsStatsAndUpdatesLogicalPath(t *testing.T) {
 	}
 }
 
+// TestFileResourceUpdateFileRenamesDisplayName 重命名更新逻辑名称及响应展示字段，同时保留物理存储位置。
 func TestFileResourceUpdateFileRenamesDisplayName(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	folder := model.UploadFileFolder{Name: "docs", LogicalPath: "/docs"}
@@ -321,6 +333,7 @@ func TestFileResourceUpdateFileRenamesDisplayName(t *testing.T) {
 	}
 }
 
+// TestFileResourceUpdateFileRejectsDuplicateName 同目录文件重命名发生冲突时返回 FileNameExists。
 func TestFileResourceUpdateFileRejectsDuplicateName(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	folder := model.UploadFileFolder{Name: "docs", LogicalPath: "/docs"}
@@ -342,6 +355,7 @@ func TestFileResourceUpdateFileRejectsDuplicateName(t *testing.T) {
 	}
 }
 
+// TestFileResourceUploadLocalRecordsLocationFields 本地公开上传记录逻辑路径、存储位置和上传信息，物理对象归属公共空间。
 func TestFileResourceUploadLocalRecordsLocationFields(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	config.Config.BasePath = t.TempDir()
@@ -383,6 +397,47 @@ func TestFileResourceUploadLocalRecordsLocationFields(t *testing.T) {
 	}
 }
 
+func TestFileResourceUploadLocalValidatesDetectedType(t *testing.T) {
+	db := newFileResourceSQLiteDB(t)
+	basePath := config.Config.BasePath
+	config.Config.BasePath = t.TempDir()
+	t.Cleanup(func() { config.Config.BasePath = basePath })
+	svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
+		DB: db,
+		ActiveStorageResolver: func(context.Context) (filestorage.Driver, filestorage.Config, string, error) {
+			return nil, filestorage.Config{
+				AllowedExtensions: []string{".txt", ".csv"},
+				AllowedMimeTypes:  []string{"text/plain", "text/csv"},
+			}, model.StorageDriverLocal, nil
+		},
+	})
+	params := &form.FileLocalUpload{IsPublic: global.Yes}
+
+	for _, contents := range [][]byte{[]byte("GIF87a"), {0, 1, 2, 3}} {
+		header := newMultipartFileHeader(t, "report.txt", contents)
+		header.Header.Set("Content-Type", "text/plain")
+		_, err := svc.UploadLocal([]*multipart.FileHeader{header}, params, 1)
+		var bizErr *e.BusinessError
+		if !stderrors.As(err, &bizErr) || bizErr.GetCode() != e.FileMimeTypeNotAllowed {
+			t.Fatalf("expected the actual file type to be rejected, got %v", err)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(config.Config.BasePath, "storage", "public", "file-resource", "*", "*"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("rejected files remained in storage: %v, %v", files, err)
+	}
+	var rows int64
+	if err := db.Model(&model.UploadFiles{}).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("rejected files were registered: %d, %v", rows, err)
+	}
+	csv := newMultipartFileHeader(t, "report.csv", []byte("name,count\nbook,3\n"))
+	result, err := svc.UploadLocal([]*multipart.FileHeader{csv}, params, 1)
+	if err != nil || result.Success != 1 {
+		t.Fatalf("expected a valid CSV without a specific Content-Type to upload, got %+v, %v", result, err)
+	}
+}
+
+// TestFileResourceUploadLocalReusesPhysicalObject 重复上传同一内容时复用同一个对象键和物理文件。
 func TestFileResourceUploadLocalReusesPhysicalObject(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	config.Config.BasePath = t.TempDir()
@@ -419,6 +474,7 @@ func TestFileResourceUploadLocalReusesPhysicalObject(t *testing.T) {
 	}
 }
 
+// TestFileResourceUploadLocalReturnsPartialSuccessForMultipleFiles 本地批量上传允许部分成功，分别返回成功项和失败原因，且仅保存成功文件。
 func TestFileResourceUploadLocalReturnsPartialSuccessForMultipleFiles(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	config.Config.BasePath = t.TempDir()
@@ -453,6 +509,7 @@ func TestFileResourceUploadLocalReturnsPartialSuccessForMultipleFiles(t *testing
 	}
 }
 
+// TestFileResourceDestroyKeepsPhysicalObjectUntilLastRecord 多条文件记录共享对象时，彻底删除最后一条才移除物理文件和对象记录。
 func TestFileResourceDestroyKeepsPhysicalObjectUntilLastRecord(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	basePath := t.TempDir()
@@ -512,6 +569,7 @@ func TestFileResourceDestroyKeepsPhysicalObjectUntilLastRecord(t *testing.T) {
 	}
 }
 
+// TestFileResourceUploadCredentialDoesNotReuseUnverifiedHash 客户端哈希即使命中现有对象，也必须先取得新的直传凭证和完成令牌。
 func TestFileResourceUploadCredentialDoesNotReuseUnverifiedHash(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("b", 64)
@@ -562,6 +620,7 @@ func TestFileResourceUploadCredentialDoesNotReuseUnverifiedHash(t *testing.T) {
 	}
 }
 
+// TestFileResourceUploadCredentialUsesProviderDirectUploadRequest 直传凭证保留存储驱动签发的 URL、方法、请求头和表单参数。
 func TestFileResourceUploadCredentialUsesProviderDirectUploadRequest(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	presigned := filestorage.PresignedUpload{
@@ -591,6 +650,7 @@ func TestFileResourceUploadCredentialUsesProviderDirectUploadRequest(t *testing.
 	}
 }
 
+// TestFileResourceUploadOptionsUseCapabilitiesInsteadOfDriverName 上传选项通过驱动实现的接口判断直传和分片能力。
 func TestFileResourceUploadOptionsUseCapabilitiesInsteadOfDriverName(t *testing.T) {
 	root := t.TempDir()
 	driver := filestorage.NewLocalDriver(filestorage.LocalConfig{PublicBasePath: root, PrivateBasePath: root}, root, root)
@@ -608,6 +668,7 @@ func TestFileResourceUploadOptionsUseCapabilitiesInsteadOfDriverName(t *testing.
 	}
 }
 
+// TestFileResourceUploadCredentialDoesNotReusePrivateObjectAcrossUsers 私有对象的哈希命中后，原所有者和其他用户都需重新取得上传凭证。
 func TestFileResourceUploadCredentialDoesNotReusePrivateObjectAcrossUsers(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("1", 64)
@@ -663,6 +724,7 @@ func TestFileResourceUploadCredentialDoesNotReusePrivateObjectAcrossUsers(t *tes
 	}
 }
 
+// TestFileResourceUploadCredentialBatchReturnsPerItemResults 批量签发凭证逐项返回上传要求和完成令牌。
 func TestFileResourceUploadCredentialBatchReturnsPerItemResults(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("b", 64)
@@ -716,6 +778,7 @@ func TestFileResourceUploadCredentialBatchReturnsPerItemResults(t *testing.T) {
 	}
 }
 
+// TestFileBatchFailuresDoNotExposeTechnicalErrors 批量上传、删除和销毁将底层故障转换为客户端可见的通用错误。
 func TestFileBatchFailuresDoNotExposeTechnicalErrors(t *testing.T) {
 	technicalErr := stderrors.New("dial tcp 10.0.0.8:3306: secret backend unavailable")
 	wantMessage := e.NewBusinessError(e.ServerErr).GetMessage()
@@ -744,6 +807,7 @@ func TestFileBatchFailuresDoNotExposeTechnicalErrors(t *testing.T) {
 	}
 }
 
+// TestFileBatchFailuresPreserveBusinessErrors 批量上传和删除的失败明细保留业务错误码及提示。
 func TestFileBatchFailuresPreserveBusinessErrors(t *testing.T) {
 	businessErr := e.NewBusinessError(e.FileTooLarge)
 
@@ -758,7 +822,8 @@ func TestFileBatchFailuresPreserveBusinessErrors(t *testing.T) {
 	}
 }
 
-func TestFileResourceCompleteDirectUploadRejectsMultiFileType(t *testing.T) {
+// TestFileResourceCompleteDirectUploadRejectsUnknownFileType 直传完成时拒绝未定义的文件类型。
+func TestFileResourceCompleteDirectUploadRejectsUnknownFileType(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("f", 64)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
@@ -791,13 +856,14 @@ func TestFileResourceCompleteDirectUploadRejectsMultiFileType(t *testing.T) {
 		Driver:        model.StorageDriverAliyunOSS,
 		Bucket:        credential.Bucket,
 		ObjectKey:     credential.ObjectKey,
-		FileType:      "pdf,word",
+		FileType:      255,
 	}, 1)
 	if err == nil {
-		t.Fatal("expected multi file_type direct complete to fail")
+		t.Fatal("expected direct complete to reject unknown file_type")
 	}
 }
 
+// TestFileResourceCompleteDirectUploadRejectsMimeMismatch 直传完成时拒绝实际内容与声明 MIME 不符的文件。
 func TestFileResourceCompleteDirectUploadRejectsMimeMismatch(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("a", 64)
@@ -838,6 +904,7 @@ func TestFileResourceCompleteDirectUploadRejectsMimeMismatch(t *testing.T) {
 	}
 }
 
+// TestFileResourceCompleteDirectUploadUsesSessionSizeForActualSizeCheck 直传以会话登记的大小核对实际对象，即使客户端报告了匹配对象的大小也会拒绝不一致的上传。
 func TestFileResourceCompleteDirectUploadUsesSessionSizeForActualSizeCheck(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("b", 64)
@@ -888,6 +955,7 @@ func TestFileResourceCompleteDirectUploadUsesSessionSizeForActualSizeCheck(t *te
 	}
 }
 
+// TestFileResourceMimeSniffFailsClosedOnStorageErrors 无法打开或读取对象时，内容类型校验返回错误并标记为无效。
 func TestFileResourceMimeSniffFailsClosedOnStorageErrors(t *testing.T) {
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
 		StorageDriverResolver: func(_ context.Context, driverName string) (filestorage.Driver, filestorage.Config, error) {
@@ -908,6 +976,7 @@ func TestFileResourceMimeSniffFailsClosedOnStorageErrors(t *testing.T) {
 	}
 }
 
+// TestFileResourceCompleteDirectUploadReuseUsesObjectFields 直传完成后从已验证的对象取得存储字段，并据此返回文件信息。
 func TestFileResourceCompleteDirectUploadReuseUsesObjectFields(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("plain text content")
@@ -960,11 +1029,12 @@ func TestFileResourceCompleteDirectUploadReuseUsesObjectFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("direct complete reuse failed: %v", err)
 	}
-	if result.FileType != "text" || result.ObjectKey != object.ObjectKey || result.Size != object.Size || result.Hash != object.Hash || result.MimeType != object.MimeType {
+	if result.FileType != model.FileTypeText || result.ObjectKey != object.ObjectKey || result.Size != object.Size || result.Hash != object.Hash || result.MimeType != object.MimeType {
 		t.Fatalf("expected direct complete to derive fields from object, got %#v", result)
 	}
 }
 
+// TestFileResourceCompleteDirectUploadRequiresValidCompleteToken 直传完成要求当前用户的有效令牌，提交的哈希和对象键须与会话一致。
 func TestFileResourceCompleteDirectUploadRequiresValidCompleteToken(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("8", 64)
@@ -1020,6 +1090,7 @@ func TestFileResourceCompleteDirectUploadRequiresValidCompleteToken(t *testing.T
 	}
 }
 
+// TestFileResourceCompleteDirectUploadVerifiesHashAndIsolatesFinalObject 校验直传内容哈希后，使用独立于临时签名位置的最终对象键。
 func TestFileResourceCompleteDirectUploadVerifiesHashAndIsolatesFinalObject(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("verified direct upload")
@@ -1058,6 +1129,7 @@ func TestFileResourceCompleteDirectUploadVerifiesHashAndIsolatesFinalObject(t *t
 	}
 }
 
+// TestFileResourceCompleteDirectUploadRejectsActualHashMismatch 直传内容哈希与会话不符时使会话过期，且不登记文件。
 func TestFileResourceCompleteDirectUploadRejectsActualHashMismatch(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("tampered direct upload")
@@ -1098,6 +1170,7 @@ func TestFileResourceCompleteDirectUploadRejectsActualHashMismatch(t *testing.T)
 	}
 }
 
+// TestFileResourceCompleteDirectUploadRestoresSessionAfterPutFailure 最终对象写入失败时，将会话恢复为待处理并保留原对象键供重试。
 func TestFileResourceCompleteDirectUploadRestoresSessionAfterPutFailure(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("retryable direct upload")
@@ -1129,10 +1202,11 @@ func TestFileResourceCompleteDirectUploadRestoresSessionAfterPutFailure(t *testi
 		t.Fatalf("query upload session failed: %v", err)
 	}
 	if session.Status != model.UploadSessionStatusPending || session.ObjectKey != credential.ObjectKey {
-		t.Fatalf("expected retryable pending session with original object, got status=%q object=%q", session.Status, session.ObjectKey)
+		t.Fatalf("expected retryable pending session with original object, got status=%d object=%q", session.Status, session.ObjectKey)
 	}
 }
 
+// TestFileResourceCompleteDirectUploadRevalidatesFinalObjectMime 最终对象的 MIME 校验失败时拒绝提交，并保留原始会话供重试。
 func TestFileResourceCompleteDirectUploadRevalidatesFinalObjectMime(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	malicious := []byte("<html>bad</html>")
@@ -1179,10 +1253,11 @@ func TestFileResourceCompleteDirectUploadRevalidatesFinalObjectMime(t *testing.T
 		t.Fatalf("query upload session failed: %v", err)
 	}
 	if session.Status != model.UploadSessionStatusPending || session.ObjectKey != credential.ObjectKey {
-		t.Fatalf("expected retryable original session after final validation failure, got status=%q object=%q", session.Status, session.ObjectKey)
+		t.Fatalf("expected retryable original session after final validation failure, got status=%d object=%q", session.Status, session.ObjectKey)
 	}
 }
 
+// TestFinalizeDirectUploadObjectUsesSessionObjectCAS 旧请求竞争更新最终对象失败时，保留先完成请求已经写入的会话和对象键。
 func TestFinalizeDirectUploadObjectUsesSessionObjectCAS(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("cas protected upload")
@@ -1225,10 +1300,11 @@ func TestFinalizeDirectUploadObjectUsesSessionObjectCAS(t *testing.T) {
 		t.Fatalf("query upload session failed: %v", err)
 	}
 	if session.ObjectKey != first.objectKey || session.Status != model.UploadSessionStatusCompleting {
-		t.Fatalf("stale finalizer changed winner session: status=%q object=%q winner=%q", session.Status, session.ObjectKey, first.objectKey)
+		t.Fatalf("stale finalizer changed winner session: status=%d object=%q winner=%q", session.Status, session.ObjectKey, first.objectKey)
 	}
 }
 
+// TestFileResourceCompleteDirectUploadBatchReturnsPerItemResults 批量确认直传分别返回成功文件与失败项，并汇总数量。
 func TestFileResourceCompleteDirectUploadBatchReturnsPerItemResults(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("plain text content")
@@ -1282,7 +1358,7 @@ func TestFileResourceCompleteDirectUploadBatchReturnsPerItemResults(t *testing.T
 		Driver:   model.StorageDriverAliyunOSS,
 		Items: []form.FileUploadCompleteBatchItem{
 			{ClientID: "ok", CompleteToken: okCredential.CompleteToken, OriginName: "reuse.txt", Size: object.Size, Hash: object.Hash, MimeType: object.MimeType, Bucket: okCredential.Bucket, ObjectKey: okCredential.ObjectKey},
-			{ClientID: "bad", CompleteToken: badCredential.CompleteToken, OriginName: "reuse.pdf", Size: object.Size, Hash: object.Hash, MimeType: object.MimeType, Bucket: badCredential.Bucket, ObjectKey: badCredential.ObjectKey, FileType: "pdf,word"},
+			{ClientID: "bad", CompleteToken: badCredential.CompleteToken, OriginName: "reuse.pdf", Size: object.Size, Hash: object.Hash, MimeType: object.MimeType, Bucket: badCredential.Bucket, ObjectKey: badCredential.ObjectKey, FileType: 255},
 		},
 	}, 1)
 	if err != nil {
@@ -1300,12 +1376,13 @@ func TestFileResourceCompleteDirectUploadBatchReturnsPerItemResults(t *testing.T
 	}
 }
 
-func TestFileResourceListTrimsMultiFileTypes(t *testing.T) {
+// TestFileResourceListFiltersMultipleFileTypes 文件列表同时按多个类型筛选时返回所有匹配类型。
+func TestFileResourceListFiltersMultipleFileTypes(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	rows := []model.UploadFiles{
-		{OriginName: "a.pdf", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()), FileType: "pdf", StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored},
-		{OriginName: "b.docx", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()+1), FileType: "word", StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored},
-		{OriginName: "c.png", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()+2), FileType: "image", StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored},
+		{OriginName: "a.pdf", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()), FileType: model.FileTypePDF, StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored},
+		{OriginName: "b.docx", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()+1), FileType: model.FileTypeWord, StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored},
+		{OriginName: "c.png", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()+2), FileType: model.FileTypeImage, StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored},
 	}
 	if err := db.Create(&rows).Error; err != nil {
 		t.Fatalf("create upload files failed: %v", err)
@@ -1313,7 +1390,7 @@ func TestFileResourceListTrimsMultiFileTypes(t *testing.T) {
 
 	result, err := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db}).List(&form.FileResourceList{
 		Paginate: form.Paginate{Page: 1, PerPage: 10},
-		FileType: "pdf, word",
+		FileType: form.FileTypeFilter{2, 3},
 	})
 	if err != nil {
 		t.Fatalf("list files failed: %v", err)
@@ -1323,16 +1400,17 @@ func TestFileResourceListTrimsMultiFileTypes(t *testing.T) {
 	}
 }
 
+// TestFileResourceListAllowsOtherFileType 文件列表可单独筛选归为“其他”的文件。
 func TestFileResourceListAllowsOtherFileType(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
-	other := model.UploadFiles{OriginName: "a.bin", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()), FileType: "other", StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored}
+	other := model.UploadFiles{OriginName: "a.bin", UUID: fmt.Sprintf("%032x", time.Now().UnixNano()), FileType: model.FileTypeOther, StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatalf("create other file failed: %v", err)
 	}
 
 	result, err := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db}).List(&form.FileResourceList{
 		Paginate: form.Paginate{Page: 1, PerPage: 10},
-		FileType: "other",
+		FileType: form.FileTypeFilter{10},
 	})
 	if err != nil {
 		t.Fatalf("list files failed: %v", err)
@@ -1342,6 +1420,7 @@ func TestFileResourceListAllowsOtherFileType(t *testing.T) {
 	}
 }
 
+// TestFileResourceMultipartInitDoesNotReuseUnverifiedHash 初始化分片上传时，已存在的同哈希对象仍需经过上传验证。
 func TestFileResourceMultipartInitDoesNotReuseUnverifiedHash(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("c", 64)
@@ -1389,6 +1468,7 @@ func TestFileResourceMultipartInitDoesNotReuseUnverifiedHash(t *testing.T) {
 	}
 }
 
+// TestFileResourceMultipartInitLocalDriverUnsupported 使用本地存储初始化分片上传时返回不支持分片的业务错误。
 func TestFileResourceMultipartInitLocalDriverUnsupported(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("c", 64)
@@ -1419,6 +1499,7 @@ func TestFileResourceMultipartInitLocalDriverUnsupported(t *testing.T) {
 	}
 }
 
+// TestFileResourceMultipartCompleteReuseCreatesUploadRecord 分片上传完成并复用已验证的物理对象时，仍返回对应的逻辑文件记录。
 func TestFileResourceMultipartCompleteReuseCreatesUploadRecord(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("plain text content")
@@ -1474,11 +1555,12 @@ func TestFileResourceMultipartCompleteReuseCreatesUploadRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("multipart complete reuse failed: %v", err)
 	}
-	if result.FileObjectID != object.ID || result.FileType != "text" || result.ObjectKey != object.ObjectKey {
+	if result.FileObjectID != object.ID || result.FileType != model.FileTypeText || result.ObjectKey != object.ObjectKey {
 		t.Fatalf("unexpected reuse complete result: %#v", result)
 	}
 }
 
+// TestFileResourceMultipartCompleteRequiresValidCompleteToken 分片完成要求当前用户的有效令牌，拒绝缺失、错误及跨用户使用的令牌。
 func TestFileResourceMultipartCompleteRequiresValidCompleteToken(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("f", 64)
@@ -1527,6 +1609,7 @@ func TestFileResourceMultipartCompleteRequiresValidCompleteToken(t *testing.T) {
 	}
 }
 
+// TestFileResourceMultipartCompleteDoesNotCompleteStorageTwiceForSameToken 重复提交已用的完成令牌会失败，存储端只合并一次分片。
 func TestFileResourceMultipartCompleteDoesNotCompleteStorageTwiceForSameToken(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("plain text content")
@@ -1583,6 +1666,7 @@ func TestFileResourceMultipartCompleteDoesNotCompleteStorageTwiceForSameToken(t 
 	}
 }
 
+// TestFileResourceMultipartAbortUsesOwnedSessionMetadata 只有会话所有者能取消分片上传，并按服务端会话中的存储位置和上传编号终止任务。
 func TestFileResourceMultipartAbortUsesOwnedSessionMetadata(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	var abortedBucket, abortedKey, abortedID string
@@ -1624,6 +1708,7 @@ func TestFileResourceMultipartAbortUsesOwnedSessionMetadata(t *testing.T) {
 	}
 }
 
+// TestFileResourceMultipartCompleteRejectsActualHashMismatch 分片合并后的实际内容哈希不匹配时，拒绝登记并使会话过期。
 func TestFileResourceMultipartCompleteRejectsActualHashMismatch(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("tampered multipart content")
@@ -1661,6 +1746,7 @@ func TestFileResourceMultipartCompleteRejectsActualHashMismatch(t *testing.T) {
 	}
 }
 
+// TestFileResourceMultipartCompleteUsesSessionSizeForActualSizeCheck 分片合并后的实际大小必须匹配会话登记值，即使客户端回传其他大小也会检查。
 func TestFileResourceMultipartCompleteUsesSessionSizeForActualSizeCheck(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("d", 64)
@@ -1714,6 +1800,7 @@ func TestFileResourceMultipartCompleteUsesSessionSizeForActualSizeCheck(t *testi
 	}
 }
 
+// TestFileResourceMultipartCompleteRestoresPendingWhenStorageCompleteFails 存储端合并分片失败时将会话恢复为待处理，保留重试机会。
 func TestFileResourceMultipartCompleteRestoresPendingWhenStorageCompleteFails(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hash := strings.Repeat("a", 64)
@@ -1769,7 +1856,8 @@ func TestFileResourceMultipartCompleteRestoresPendingWhenStorageCompleteFails(t 
 	}
 }
 
-func TestFileResourceMultipartCompleteRejectsMultiFileType(t *testing.T) {
+// TestFileResourceMultipartCompleteRejectsUnknownFileType 分片完成时拒绝未定义的文件类型。
+func TestFileResourceMultipartCompleteRejectsUnknownFileType(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	content := []byte("plain text content")
 	object := model.UploadFileObject{
@@ -1818,13 +1906,14 @@ func TestFileResourceMultipartCompleteRejectsMultiFileType(t *testing.T) {
 		ObjectKey:     initResult.ObjectKey,
 		UploadID:      initResult.UploadID,
 		Parts:         []form.MultipartCompletePart{{PartNumber: 1, ETag: "etag"}},
-		FileType:      "pdf,word",
+		FileType:      255,
 	}, 8)
 	if err == nil {
-		t.Fatal("expected multipart complete multi file_type to fail")
+		t.Fatal("expected multipart complete to reject unknown file_type")
 	}
 }
 
+// TestFileResourceMultipartCompleteRejectsInvalidParts 分片完成时拒绝空分片列表、空白 ETag、重复编号及不连续编号。
 func TestFileResourceMultipartCompleteRejectsInvalidParts(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -1876,6 +1965,7 @@ func TestFileResourceMultipartCompleteRejectsInvalidParts(t *testing.T) {
 	}
 }
 
+// TestFileResourceDeletePhysicalUsesFileStorageDriver 删除物理对象时使用文件记录中指定的存储驱动。
 func TestFileResourceDeletePhysicalUsesFileStorageDriver(t *testing.T) {
 	calls := make([]string, 0, 1)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
@@ -1884,7 +1974,7 @@ func TestFileResourceDeletePhysicalUsesFileStorageDriver(t *testing.T) {
 			return fakeFileResourceDriver{name: driverName}, filestorage.Config{}, nil
 		},
 	})
-	err := service.deletePhysicalFile(&model.UploadFiles{
+	err := service.deletePhysicalObject(context.Background(), &model.FileObjectDeletion{
 		Bucket:    "bucket",
 		ObjectKey: "old/object.txt",
 	})
@@ -1896,6 +1986,7 @@ func TestFileResourceDeletePhysicalUsesFileStorageDriver(t *testing.T) {
 	}
 }
 
+// TestFileResourceListFolderIDNilReturnsAllFiles 文件列表省略目录 ID 时可以看到不同目录的文件。
 func TestFileResourceListFolderIDNilReturnsAllFiles(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 
@@ -1928,6 +2019,7 @@ func TestFileResourceListFolderIDNilReturnsAllFiles(t *testing.T) {
 	}
 }
 
+// TestFileResourceListFolderIDZeroReturnsOnlyRootFiles 目录 ID 显式传零时仅列出根目录的直属文件。
 func TestFileResourceListFolderIDZeroReturnsOnlyRootFiles(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 
@@ -1968,6 +2060,7 @@ func TestFileResourceListFolderIDZeroReturnsOnlyRootFiles(t *testing.T) {
 	}
 }
 
+// TestFileResourceListFolderIDExactMatchExcludesSubfolders 指定目录且未要求递归时，仅列出该目录的直属文件。
 func TestFileResourceListFolderIDExactMatchExcludesSubfolders(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 
@@ -2014,6 +2107,7 @@ func TestFileResourceListFolderIDExactMatchExcludesSubfolders(t *testing.T) {
 	}
 }
 
+// TestFileResourceListFolderIDIncludeSubfolderJoinsDescendants 递归列出指定目录时包含各级后代文件，并排除其他目录。
 func TestFileResourceListFolderIDIncludeSubfolderJoinsDescendants(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 
@@ -2085,6 +2179,7 @@ func TestFileResourceListFolderIDIncludeSubfolderJoinsDescendants(t *testing.T) 
 	}
 }
 
+// TestFolderStatsCountsDescendants 目录统计递归累加各级文件和后代目录数。
 func TestFolderStatsCountsDescendants(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -2131,6 +2226,7 @@ func TestFolderStatsCountsDescendants(t *testing.T) {
 	}
 }
 
+// TestDeleteFolderAndRestoreFileRestoresParentFolders 删除目录时一并软删下级文件并记录审计字段，恢复文件时同步恢复其父目录链。
 func TestDeleteFolderAndRestoreFileRestoresParentFolders(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -2142,6 +2238,10 @@ func TestDeleteFolderAndRestoreFileRestoresParentFolders(t *testing.T) {
 	child := model.UploadFileFolder{ParentID: parent.ID, Name: "child", LogicalPath: "/parent/child"}
 	if err := db.Create(&child).Error; err != nil {
 		t.Fatalf("create child folder failed: %v", err)
+	}
+	empty := model.UploadFileFolder{ParentID: parent.ID, Name: "empty", LogicalPath: "/parent/empty"}
+	if err := db.Create(&empty).Error; err != nil {
+		t.Fatal(err)
 	}
 	file := model.UploadFiles{
 		OriginName:    "avatar.png",
@@ -2188,6 +2288,10 @@ func TestDeleteFolderAndRestoreFileRestoresParentFolders(t *testing.T) {
 	if err := db.First(&restoredChild, child.ID).Error; err != nil {
 		t.Fatalf("expected child folder restored: %v", err)
 	}
+	var emptyFolder model.UploadFileFolder
+	if err := db.First(&emptyFolder, empty.ID).Error; !stderrors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("restoring one file should leave its empty sibling deleted: %v", err)
+	}
 	var restoredFile model.UploadFiles
 	if err := db.First(&restoredFile, file.ID).Error; err != nil {
 		t.Fatalf("expected file restored: %v", err)
@@ -2197,6 +2301,7 @@ func TestDeleteFolderAndRestoreFileRestoresParentFolders(t *testing.T) {
 	}
 }
 
+// TestDeleteFolderRejectsReferencedDescendantFile 后代文件仍有业务引用时拒绝删除上级目录，并返回引用详情。
 func TestDeleteFolderRejectsReferencedDescendantFile(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -2209,10 +2314,18 @@ func TestDeleteFolderRejectsReferencedDescendantFile(t *testing.T) {
 	if err := db.Create(&child).Error; err != nil {
 		t.Fatalf("create child folder failed: %v", err)
 	}
+	grandchild := model.UploadFileFolder{
+		ParentID:    child.ID,
+		Name:        "deep",
+		LogicalPath: "/parent/child/deep",
+	}
+	if err := db.Create(&grandchild).Error; err != nil {
+		t.Fatal(err)
+	}
 	file := model.UploadFiles{
 		OriginName:    "avatar.png",
 		UUID:          fmt.Sprintf("%032x", time.Now().UnixNano()),
-		FolderID:      child.ID,
+		FolderID:      grandchild.ID,
 		StorageDriver: model.StorageDriverLocal,
 		StorageStatus: model.StorageStatusStored,
 	}
@@ -2288,7 +2401,7 @@ func execFileResourceTestSchema(t *testing.T, db *gorm.DB) {
 			folder_id integer not null default 0,
 			logical_path text not null default '/',
 			display_name text not null default '',
-			origin_name text not null default '',
+			origin_name text collate nocase not null default '',
 			name text not null default '',
 			path text not null default '',
 			size integer not null default 0,
@@ -2296,7 +2409,7 @@ func execFileResourceTestSchema(t *testing.T, db *gorm.DB) {
 			hash text not null default '',
 			uuid text not null default '',
 			mime_type text not null default '',
-			file_type text not null default '',
+			file_type integer not null default 0,
 			is_public integer not null default 0,
 			storage_driver text not null default 'local',
 			storage_base text not null default '',
@@ -2304,10 +2417,10 @@ func execFileResourceTestSchema(t *testing.T, db *gorm.DB) {
 			storage_path text not null default '',
 			object_key text not null default '',
 			etag text not null default '',
-			storage_status text not null default 'stored',
-			upload_source text not null default '',
+			storage_status integer not null default 3,
+			upload_source integer not null default 0,
 			upload_scene text not null default '',
-			upload_status text not null default '',
+			upload_status integer not null default 0,
 			last_accessed_at datetime,
 			deleted_by integer not null default 0,
 			deleted_reason text not null default '',
@@ -2316,6 +2429,7 @@ func execFileResourceTestSchema(t *testing.T, db *gorm.DB) {
 			updated_at datetime,
 			deleted_at integer not null default 0
 		)`,
+		`CREATE TABLE file_object_deletions (id integer primary key, storage_driver text, storage_base text, bucket text, object_key text, not_before datetime, created_at datetime, updated_at datetime)`,
 		`CREATE TABLE upload_file_objects (
 			id integer primary key autoincrement,
 			storage_driver text not null default 'local',
@@ -2329,15 +2443,15 @@ func execFileResourceTestSchema(t *testing.T, db *gorm.DB) {
 			hash text not null default '',
 			mime_type text not null default '',
 			etag text not null default '',
-			status text not null default 'stored',
+			status integer not null default 3,
 			created_at datetime,
 			updated_at datetime
 		)`,
 		`CREATE TABLE upload_sessions (
 			id integer primary key autoincrement,
 			complete_token_hash text not null default '',
-			upload_type text not null default '',
-			status text not null default 'pending',
+			upload_type integer not null default 0,
+			status integer not null default 1,
 			storage_driver text not null default 'local',
 			storage_base text not null default '',
 			bucket text not null default '',
@@ -2376,8 +2490,8 @@ func execFileResourceTestSchema(t *testing.T, db *gorm.DB) {
 			username text not null default '',
 			deleted_at integer not null default 0
 		)`,
-		// 与生产迁移 uniq_folder_name_deleted 对齐：同目录同名活跃记录唯一。
-		`CREATE UNIQUE INDEX uniq_folder_name_deleted ON upload_files (folder_id, origin_name, deleted_at)`,
+		// 与生产迁移 uniq_folder_name_active 对齐：同目录同名活跃记录唯一。
+		`CREATE UNIQUE INDEX uniq_folder_name_active ON upload_files (folder_id, origin_name) WHERE deleted_at = 0`,
 		`CREATE UNIQUE INDEX uniq_upload_session_token_hash ON upload_sessions (complete_token_hash)`,
 		`CREATE UNIQUE INDEX uniq_file_object_scope_hash ON upload_file_objects (storage_driver, bucket, hash, owner_uid, is_public)`,
 	}
@@ -2564,6 +2678,7 @@ func (d fakeFileResourceDriver) AbortMultipartUpload(_ context.Context, bucket, 
 	return nil
 }
 
+// TestFileResourceService_BatchRestore 批量恢复文件时一并恢复父目录链，并清理文件的删除状态。
 func TestFileResourceService_BatchRestore(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -2653,6 +2768,7 @@ func TestFileResourceService_BatchRestore(t *testing.T) {
 	}
 }
 
+// TestFileResourceService_BatchDestroy 批量彻底删除回收站文件后，返回的成功数量与实际移除的记录数一致。
 func TestFileResourceService_BatchDestroy(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	// 用 mock 的 storage driver 规避物理文件删除的报错
@@ -2707,6 +2823,7 @@ func TestFileResourceService_BatchDestroy(t *testing.T) {
 	}
 }
 
+// TestFileResourceUploadLimits 本地上传、直传凭证和分片初始化按配置校验大小、扩展名与 MIME 类型。
 func TestFileResourceUploadLimits(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	config.Config.BasePath = t.TempDir()
@@ -2909,14 +3026,23 @@ func TestFileResourceUploadLimits(t *testing.T) {
 	}
 
 	// 4b. 本地上传支持的后缀 (.jpg)
-	headerJpg := newMultipartFileHeader(t, "test.jpg", []byte("hello"))
+	pixel := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	var jpegFile bytes.Buffer
+	if err := jpeg.Encode(&jpegFile, pixel, nil); err != nil {
+		t.Fatal(err)
+	}
+	headerJpg := newMultipartFileHeader(t, "test.jpg", jpegFile.Bytes())
 	_, err = serviceExt.UploadLocal([]*multipart.FileHeader{headerJpg}, &form.FileLocalUpload{IsPublic: global.Yes}, 1)
 	if err != nil {
 		t.Fatalf("expected local upload of allowed extension (.jpg) to succeed, got: %v", err)
 	}
 
 	// 4c. 本地上传支持的后缀 (png)
-	headerPng := newMultipartFileHeader(t, "test.png", []byte("hello"))
+	var pngFile bytes.Buffer
+	if err := png.Encode(&pngFile, pixel); err != nil {
+		t.Fatal(err)
+	}
+	headerPng := newMultipartFileHeader(t, "test.png", pngFile.Bytes())
 	_, err = serviceExt.UploadLocal([]*multipart.FileHeader{headerPng}, &form.FileLocalUpload{IsPublic: global.Yes}, 1)
 	if err != nil {
 		t.Fatalf("expected local upload of allowed extension (png) to succeed, got: %v", err)
@@ -2971,6 +3097,7 @@ func TestFileResourceUploadLimits(t *testing.T) {
 	}
 }
 
+// TestFileResourceUploadOptionsExposeOnlyUploadCapabilities 上传选项反映当前驱动、大小限制、允许类型以及直传和分片能力。
 func TestFileResourceUploadOptionsExposeOnlyUploadCapabilities(t *testing.T) {
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
 		ActiveStorageResolver: func(context.Context) (filestorage.Driver, filestorage.Config, string, error) {
@@ -2997,6 +3124,7 @@ func TestFileResourceUploadOptionsExposeOnlyUploadCapabilities(t *testing.T) {
 	}
 }
 
+// TestFileResourceDefaultWhitelistAllowsOctetStreamForKnownExtensions 对已允许的扩展名，默认规则兼容空 MIME 和通用二进制 MIME。
 func TestFileResourceDefaultWhitelistAllowsOctetStreamForKnownExtensions(t *testing.T) {
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
 		ActiveStorageResolver: func(context.Context) (filestorage.Driver, filestorage.Config, string, error) {
@@ -3021,6 +3149,7 @@ func TestFileResourceDefaultWhitelistAllowsOctetStreamForKnownExtensions(t *test
 	}
 }
 
+// TestFileResourceDefaultWhitelistRejectsExecutableExtension 默认允许列表拒绝以通用二进制 MIME 声明的可执行文件。
 func TestFileResourceDefaultWhitelistRejectsExecutableExtension(t *testing.T) {
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
 		ActiveStorageResolver: func(context.Context) (filestorage.Driver, filestorage.Config, string, error) {
@@ -3038,6 +3167,7 @@ func TestFileResourceDefaultWhitelistRejectsExecutableExtension(t *testing.T) {
 	}
 }
 
+// TestEnsureExportTempFolder 首次创建根目录下的隐藏导出临时目录，重复调用复用同一目录。
 func TestEnsureExportTempFolder(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3077,6 +3207,7 @@ func TestEnsureExportTempFolder(t *testing.T) {
 	}
 }
 
+// TestEnsureExportTempFolderSelfHealsHiddenFlag 已有导出临时目录被设为可见时，恢复隐藏标记并沿用原 ID。
 func TestEnsureExportTempFolderSelfHealsHiddenFlag(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3111,6 +3242,38 @@ func TestEnsureExportTempFolderSelfHealsHiddenFlag(t *testing.T) {
 	}
 }
 
+// TestFolderTreeSiblingOrder 根目录和子目录按 sort 降序，同值时先返回 ID 较小的目录。
+func TestFolderTreeSiblingOrder(t *testing.T) {
+	db := newFileResourceSQLiteDB(t)
+	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
+	roots := []model.UploadFileFolder{
+		{Name: "low", LogicalPath: "/low", Sort: 1},
+		{Name: "first", LogicalPath: "/first", Sort: 5},
+		{Name: "second", LogicalPath: "/second", Sort: 5},
+	}
+	if err := db.Create(&roots).Error; err != nil {
+		t.Fatal(err)
+	}
+	children := []model.UploadFileFolder{
+		{ParentID: roots[1].ID, Name: "a", LogicalPath: "/first/a", Sort: 0},
+		{ParentID: roots[1].ID, Name: "b", LogicalPath: "/first/b", Sort: 3},
+	}
+	if err := db.Create(&children).Error; err != nil {
+		t.Fatal(err)
+	}
+	tree, err := service.FolderTree(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree) != 3 || tree[0].ID != roots[1].ID || tree[1].ID != roots[2].ID || tree[2].ID != roots[0].ID {
+		t.Fatalf("unexpected root order: %+v", tree)
+	}
+	if got := tree[0].Children; len(got) != 2 || got[0].ID != children[1].ID || got[1].ID != children[0].ID {
+		t.Fatalf("unexpected child order: %+v", got)
+	}
+}
+
+// TestFolderTreeExcludesHiddenByDefault 默认目录树仅列出可见目录。
 func TestFolderTreeExcludesHiddenByDefault(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3137,6 +3300,7 @@ func TestFolderTreeExcludesHiddenByDefault(t *testing.T) {
 	}
 }
 
+// TestFolderTreeIncludesHiddenWhenRequested 显式请求包含隐藏目录时，目录树返回可见和隐藏目录。
 func TestFolderTreeIncludesHiddenWhenRequested(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3160,6 +3324,7 @@ func TestFolderTreeIncludesHiddenWhenRequested(t *testing.T) {
 	}
 }
 
+// TestFolderTreeFillsCreatorName 目录树返回创建者姓名与用户名，并以创建者补全上传者信息。
 func TestFolderTreeFillsCreatorName(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3187,6 +3352,7 @@ func TestFolderTreeFillsCreatorName(t *testing.T) {
 	}
 }
 
+// TestFileResourceListExcludesFilesInHiddenFolderByDefault 默认文件列表排除隐藏目录中的文件。
 func TestFileResourceListExcludesFilesInHiddenFolderByDefault(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3240,6 +3406,7 @@ func TestFileResourceListExcludesFilesInHiddenFolderByDefault(t *testing.T) {
 	}
 }
 
+// TestFileResourceListIncludesHiddenFolderFilesWhenRequested 显式包含隐藏目录时，列表可返回其中的文件。
 func TestFileResourceListIncludesHiddenFolderFilesWhenRequested(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -3290,4 +3457,138 @@ func newLocalUploadTestService(db *gorm.DB) *FileResourceService {
 			return driver, settings.Config, settings.ActiveDriver, err
 		},
 	})
+}
+
+// TestDestroyKeepsCleanupIntentAcrossDatabaseAndStorageFailures 数据库回滚时保留物理对象；提交后删除存储失败时保存清理记录，以便重试。
+func TestDestroyKeepsCleanupIntentAcrossDatabaseAndStorageFailures(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			db := newFileResourceSQLiteDB(t)
+			file := model.UploadFiles{
+				UUID:       "test-durable-delete",
+				OriginName: "durable-delete.txt",
+				Path:       "legacy/physical.txt",
+			}
+			key := file.Path
+			if !legacy {
+				object := model.UploadFileObject{
+					StorageDriver: model.StorageDriverAliyunOSS,
+					ObjectKey:     "objects/physical.txt",
+					Hash:          strings.Repeat("e", 64),
+					Status:        model.StorageStatusStored,
+				}
+				if err := db.Create(&object).Error; err != nil {
+					t.Fatal(err)
+				}
+				file.FileObjectID = object.ID
+				key = object.ObjectKey
+			}
+			if err := db.Create(&file).Error; err != nil {
+				t.Fatal(err)
+			}
+			var attempts int
+			driver := fakeFileResourceDriver{
+				deleteErr: stderrors.New("provider unavailable"),
+				onDelete: func(_, got string) {
+					attempts++
+					if got != key {
+						t.Fatalf("wrong key %q, want %q", got, key)
+					}
+				},
+			}
+			svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
+				DB: db,
+				StorageDriverResolver: func(context.Context, string) (filestorage.Driver, filestorage.Config, error) {
+					return driver, filestorage.Config{}, nil
+				},
+			})
+			if err := db.Exec(`CREATE TRIGGER reject_cleanup BEFORE INSERT ON file_object_deletions BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END`).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Destroy(file.ID); err == nil || attempts != 0 {
+				t.Fatalf("rolled-back destroy touched storage: attempts=%d err=%v", attempts, err)
+			}
+			if err := db.Unscoped().First(&model.UploadFiles{}, file.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("DROP TRIGGER reject_cleanup").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Destroy(file.ID); err == nil || attempts != 1 {
+				t.Fatalf("expected provider error: attempts=%d err=%v", attempts, err)
+			}
+			var pending model.FileObjectDeletion
+			if err := db.First(&pending).Error; err != nil {
+				t.Fatal(err)
+			}
+			if pending.ObjectKey != key {
+				t.Fatalf("missing cleanup intent: %+v", pending)
+			}
+			if err := db.Unscoped().First(&model.UploadFiles{}, file.ID).Error; !stderrors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("logical file retained after commit: %v", err)
+			}
+			driver.deleteErr = nil
+			if err := svc.RetryPendingFileDeletions(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.RetryPendingFileDeletions(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 2 {
+				t.Fatalf("unexpected retries: attempts=%d", attempts)
+			}
+			if err := db.First(&model.FileObjectDeletion{}).Error; !stderrors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("cleanup intent remained: %v", err)
+			}
+		})
+	}
+}
+
+// TestDestroyWithinOuterTransactionWaitsForCommit 外层事务提交后才清理物理对象。
+func TestDestroyWithinOuterTransactionWaitsForCommit(t *testing.T) {
+	db := newFileResourceSQLiteDB(t)
+	file := model.UploadFiles{
+		UUID:       "nested-file",
+		OriginName: "nested.txt",
+		Path:       "legacy/nested.txt",
+	}
+	if err := db.Create(&file).Error; err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	resolver := func(context.Context, string) (filestorage.Driver, filestorage.Config, error) {
+		attempts++
+		return fakeFileResourceDriver{}, filestorage.Config{}, nil
+	}
+	for _, commit := range []bool{false, true} {
+		tx := db.Begin()
+		svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: tx, StorageDriverResolver: resolver})
+		if err := svc.Destroy(file.ID); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if attempts != 0 {
+			tx.Rollback()
+			t.Fatal("storage accessed before outer commit")
+		}
+		if !commit {
+			if err := tx.Rollback().Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&model.UploadFiles{}, file.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := tx.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db, StorageDriverResolver: resolver})
+	if err := svc.RetryPendingFileDeletions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("committed cleanup: attempts=%d", attempts)
+	}
 }

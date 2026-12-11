@@ -11,12 +11,12 @@ import (
 
 // BusinessError 表示带业务码的可控错误。
 type BusinessError struct {
-	code            int
-	message         string
-	messageKey      string
-	messageArgs     []any
-	explicitMessage bool
-	contextErrs     []error
+	code            int     // 响应使用的整数业务码
+	message         string  // 为该错误保存的文案
+	messageKey      string  // 在请求语言下查找错误文案的键
+	messageArgs     []any   // 参与错误文案格式化的参数
+	explicitMessage bool    // 标记调用方是否显式指定了文案
+	contextErrs     []error // 随业务错误保留的底层异常，供日志定位
 }
 
 // Error 实现 error 接口。

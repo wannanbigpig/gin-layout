@@ -10,6 +10,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/sms"
 )
 
+// TestProfileOTPBoundToUserPurposePhoneAndOneUse 验证个人资料验证码绑定用户、用途和手机号，且只能消费一次。
 func TestProfileOTPBoundToUserPurposePhoneAndOneUse(t *testing.T) {
 	client := smsTestRedis(t)
 	ctx := context.Background()
@@ -46,7 +47,7 @@ func TestProfileOTPBoundToUserPurposePhoneAndOneUse(t *testing.T) {
 	}
 	for _, attempt := range []struct {
 		uid     uint
-		purpose string
+		purpose uint8
 		phone   string
 		code    string
 	}{

@@ -13,20 +13,21 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/response"
 )
 
+// requestBodyCache 缓存请求体样本、实际字节数及是否截断，供审计复用。
 type requestBodyCache struct {
-	body       []byte
-	totalBytes int
-	truncated  bool
+	body       []byte // 供审计读取的请求体前缀
+	totalBytes int    // 截断提示使用的请求体字节数
+	truncated  bool   // 是否有未保留在快照中的请求内容
 }
 
 // responseRecorder 响应记录器，用于记录响应内容。
 type responseRecorder struct {
-	gin.ResponseWriter
-	captureBody   bool
-	body          *bytes.Buffer
-	statusCode    int
-	responseBytes int
-	truncated     bool
+	gin.ResponseWriter               // 继续向客户端写出响应的原始 Gin writer。
+	captureBody        bool          // 本次请求是否需要保留响应体供审计
+	body               *bytes.Buffer // 已缓存的响应体前缀
+	statusCode         int           // 此次响应的 HTTP 状态码
+	responseBytes      int           // 响应写入过程中累计的字节数
+	truncated          bool          // 响应体是否超过审计缓存上限
 }
 
 // Write 写入响应数据。
@@ -83,6 +84,7 @@ func createResponseRecorder(c *gin.Context) *responseRecorder {
 	}
 }
 
+// cacheBody 在采集开启时累计响应大小，并按上限缓存用于审计的响应片段。
 func (r *responseRecorder) cacheBody(b []byte) {
 	if !r.captureBody {
 		return
@@ -125,6 +127,7 @@ func parseResponse(c *gin.Context, recorder *responseRecorder) *response.Result 
 	return &resp
 }
 
+// shouldCaptureResponseBody 根据请求方法和路径决定是否缓存响应用于审计。
 func shouldCaptureResponseBody(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return true
@@ -164,6 +167,7 @@ func readRequestBody(c *gin.Context) []byte {
 	return cached.body
 }
 
+// getRequestBodyCache 从请求上下文读取已缓存的请求体及截断信息。
 func getRequestBodyCache(c *gin.Context) *requestBodyCache {
 	if body, exists := c.Get(global.ContextKeyRequestBodyCache); exists {
 		if cached, ok := body.(*requestBodyCache); ok {
@@ -173,6 +177,7 @@ func getRequestBodyCache(c *gin.Context) *requestBodyCache {
 	return nil
 }
 
+// truncateBytes 将字节切片限制在给定长度内。
 func truncateBytes(body []byte, maxSize int) []byte {
 	if len(body) <= maxSize {
 		return body
@@ -180,7 +185,11 @@ func truncateBytes(body []byte, maxSize int) []byte {
 	return body[:maxSize]
 }
 
+// shouldSkipRequestBodyCache 跳过上传数据以及由文章版本权限管理的正文、审核意见。
 func shouldSkipRequestBodyCache(c *gin.Context) bool {
+	if strings.HasPrefix(c.FullPath(), "/admin/v1/article/") {
+		return true
+	}
 	contentType := strings.ToLower(c.GetHeader("Content-Type"))
 	switch {
 	case strings.HasPrefix(contentType, "multipart/form-data"):
@@ -192,6 +201,7 @@ func shouldSkipRequestBodyCache(c *gin.Context) bool {
 	}
 }
 
+// snapshotRequestBody 截取审计所需的请求体并恢复请求流，供后续处理器继续读取。
 func snapshotRequestBody(req *http.Request) ([]byte, int, bool, error) {
 	if req == nil || req.Body == nil {
 		return nil, 0, false, nil

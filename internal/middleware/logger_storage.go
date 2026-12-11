@@ -19,6 +19,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
 )
 
+// buildRequestAuditLogSnapshot 汇集请求、响应和操作结果，生成普通请求的审计快照。
 func buildRequestAuditLogSnapshot(c *gin.Context, recorder *responseRecorder, resp *response.Result) *auditsvc.AuditLogSnapshot {
 	if c == nil {
 		return nil
@@ -26,6 +27,7 @@ func buildRequestAuditLogSnapshot(c *gin.Context, recorder *responseRecorder, re
 	return buildAuditLogSnapshot(c, recorder, operationStatusFromResponse(recorder, resp), buildMaskedResponseBody(recorder), sensitive.GetMaskedResponseHeaders(recorder.Header()))
 }
 
+// buildPanicAuditLogSnapshot 为发生 panic 的请求生成异常审计快照。
 func buildPanicAuditLogSnapshot(c *gin.Context, panicMessage string) *auditsvc.AuditLogSnapshot {
 	if c == nil {
 		return nil
@@ -44,28 +46,30 @@ func buildPanicAuditLogSnapshot(c *gin.Context, panicMessage string) *auditsvc.A
 	return buildAuditLogSnapshot(c, nil, http.StatusInternalServerError, string(responseBody), "")
 }
 
+// auditRequestMeta 从请求提取的路径、客户端信息及审计上下文。
 type auditRequestMeta struct {
-	requestID       string
-	method          string
-	path            string
-	ip              string
-	userAgent       string
-	os              string
-	browser         string
-	requestKind     string
-	operationName   string
-	requestHeaders  string
-	requestQuery    string
-	requestBody     string
-	executionTimeUs int64
-	executionScope  string
+	requestID       string // 关联本次请求和审计日志的标识
+	method          string // HTTP 请求方法
+	path            string // 记录到审计快照的请求路径
+	ip              string // Gin 按可信代理配置解析的客户端 IP
+	userAgent       string // 客户端原始 User-Agent
+	os              string // 从 User-Agent 识别的操作系统
+	browser         string // 从 User-Agent 识别的浏览器
+	requestKind     uint8  // 1=普通请求，2=WebSocket 连接
+	operationName   string // 审计列表展示的操作名称
+	requestHeaders  string // 脱敏后的请求头
+	requestQuery    string // 脱敏后的 URL 查询串
+	requestBody     string // 按内容类型和采集上限处理后的请求体摘要
+	executionTimeUs int64  // 按 executionScope 计算的耗时，单位为微秒
+	executionScope  uint8  // 1=请求处理，2=连接存续，3=不统计
 }
 
+// auditOperatorMeta 记录本次操作关联的管理员身份、账号和令牌标识。
 type auditOperatorMeta struct {
-	operatorID      uint
-	jwtID           string
-	operatorAccount string
-	operatorName    string
+	operatorID      uint   // 发起请求的管理员 ID
+	jwtID           string // 本次请求所用 JWT 的标识
+	operatorAccount string // 审计时记录的登录账号
+	operatorName    string // 审计时记录的管理员展示名称
 }
 
 // requestLogExecutionTimeMaxUs 执行时间记录上限（微秒），约 7 天。
@@ -149,7 +153,8 @@ func collectAuditRequestMeta(c *gin.Context) *auditRequestMeta {
 	}
 }
 
-func resolveAuditRequestKind(c *gin.Context) string {
+// resolveAuditRequestKind 判定请求所属的审计分类。
+func resolveAuditRequestKind(c *gin.Context) uint8 {
 	if c == nil || c.Request == nil {
 		return model.RequestKindHTTP
 	}
@@ -176,7 +181,8 @@ func collectAuditOperatorMeta(c *gin.Context) auditOperatorMeta {
 	}
 }
 
-func calculateExecutionTimeMeta(c *gin.Context, requestKind string) (int64, string) {
+// calculateExecutionTimeMeta 计算审计日志的微秒耗时及其统计范围。
+func calculateExecutionTimeMeta(c *gin.Context, requestKind uint8) (int64, uint8) {
 	scope := model.ExecutionTimeScopeRequest
 	switch requestKind {
 	case model.RequestKindWebSocket:
@@ -200,6 +206,7 @@ func calculateExecutionTimeMeta(c *gin.Context, requestKind string) (int64, stri
 	return executionTimeUs, scope
 }
 
+// buildMaskedRequestBody 根据内容类型脱敏已缓存的请求体，并标明截断状态。
 func buildMaskedRequestBody(c *gin.Context) string {
 	cached := getRequestBodyCache(c)
 	if cached == nil {
@@ -221,6 +228,7 @@ func buildMaskedRequestBody(c *gin.Context) string {
 	return sensitive.GetMaskedRequestBody(cached.body, contentType) + "...(truncated,total_size=" + strconv.Itoa(cached.totalBytes) + "B)"
 }
 
+// resolveAuditRequestBody 优先使用上下文提供的审计正文，否则取脱敏后的请求体。
 func resolveAuditRequestBody(c *gin.Context) string {
 	if c != nil {
 		if raw, exists := c.Get(global.ContextKeyAuditRequestBody); exists {
@@ -232,6 +240,7 @@ func resolveAuditRequestBody(c *gin.Context) string {
 	return buildMaskedRequestBody(c)
 }
 
+// buildMaskedResponseBody 脱敏已采集的响应内容，并在截断时附带原始长度。
 func buildMaskedResponseBody(recorder *responseRecorder) string {
 	if recorder == nil {
 		return ""
@@ -248,6 +257,7 @@ func buildMaskedResponseBody(recorder *responseRecorder) string {
 	return sensitive.GetMaskedResponseBody(bodyBytes) + "...(truncated,total_size=" + strconv.Itoa(recorder.responseBytes) + "B)"
 }
 
+// resolveAuditHighRisk 读取请求的高风险操作标记，缺省时按请求方法判断。
 func resolveAuditHighRisk(c *gin.Context, method string) uint8 {
 	if c != nil {
 		if raw, exists := c.Get(global.ContextKeyAuditHighRisk); exists {
@@ -312,6 +322,7 @@ func resolveAuditChangeDiff(c *gin.Context) string {
 	return ""
 }
 
+// operationStatusFromResponse 优先取响应业务码，其次从 HTTP 错误状态判断操作结果。
 func operationStatusFromResponse(recorder *responseRecorder, resp *response.Result) int {
 	if resp != nil {
 		return resp.Code
@@ -322,16 +333,23 @@ func operationStatusFromResponse(recorder *responseRecorder, resp *response.Resu
 	return 0
 }
 
-// getOperationName 获取操作名称。
-var operationNameCache = accesssvc.NewApiRouteCacheService()
+// lookupOperationName 按方法和路由从接口元数据缓存查询操作名称。
+var lookupOperationName = accesssvc.NewApiRouteCacheService().GetApiName
 
+// getOperationName 从请求上下文或路由元数据取得操作名称，缺省时返回路由路径。
 func getOperationName(c *gin.Context, route string, method string) string {
+	lookupRoute := route
 	if c != nil {
 		if operationName := strings.TrimSpace(c.GetString(global.ContextKeyOperationName)); operationName != "" {
 			return operationName
 		}
+		if c.GetString(global.ContextKeyAPIMethod) == global.APIMethodAny {
+			// Any 的元数据以路由模板和 ANY 为键，审计记录本身仍使用实际请求路径和方法。
+			method = global.APIMethodAny
+			lookupRoute = c.FullPath()
+		}
 	}
-	if operationName := operationNameCache.GetApiName(route, method); operationName != "" {
+	if operationName := lookupOperationName(lookupRoute, method); operationName != "" {
 		return operationName
 	}
 	return route

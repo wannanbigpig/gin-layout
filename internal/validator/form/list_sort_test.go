@@ -20,14 +20,30 @@ func TestListSortQueryBinding(t *testing.T) {
 	} {
 		t.Run(newForm.name, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			ctx.Request = httptest.NewRequest(http.MethodGet, "/?sort_by=created_at&sort_order=asc", nil)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/?sort_by=created_at&sort_order=1", nil)
 			payload := newForm.new()
 			if err := ctx.ShouldBindQuery(payload); err != nil {
 				t.Fatalf("bind list sort: %v", err)
 			}
-			if got := newForm.read(payload); got.SortBy != "created_at" || got.SortOrder != "asc" {
+			if got := newForm.read(payload); got.SortBy != "created_at" || got.SortOrder != 1 {
 				t.Fatalf("unexpected sort query: %+v", got)
 			}
 		})
+	}
+}
+
+func TestExportListAcceptsOnlyNumericSortOptions(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		valid bool
+	}{
+		{"sort_by=2&sort_order=1", true}, {"sort_by=3&sort_order=2", true},
+		{"sort_by=finished_at&sort_order=asc", false}, {"sort_by=4", false}, {"sort_order=3", false},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
+		if err := ctx.ShouldBindQuery(NewExportRecordListQuery()); (err == nil) != tc.valid {
+			t.Errorf("%s: valid=%v, err=%v", tc.query, tc.valid, err)
+		}
 	}
 }

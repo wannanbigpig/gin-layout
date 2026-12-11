@@ -9,12 +9,13 @@ import (
 
 // MenuI18n 菜单标题多语言表。
 type MenuI18n struct {
-	BaseModel
-	MenuID uint   `json:"menu_id" gorm:"column:menu_id;type:int unsigned;not null;default:0;index:uniq_menu_id_locale,unique;index:idx_locale_menu_id"`
-	Locale string `json:"locale" gorm:"column:locale;type:varchar(10);not null;default:'';index:uniq_menu_id_locale,unique;index:idx_locale_menu_id"`
-	Title  string `json:"title" gorm:"column:title;type:varchar(60);not null;default:''"`
+	BaseModel        // 记录主键、创建及更新时间
+	MenuID    uint   `json:"menu_id" gorm:"column:menu_id;type:int unsigned;not null;default:0;index:uniq_menu_id_locale,unique;index:idx_locale_menu_id"` // 菜单ID
+	Locale    string `json:"locale" gorm:"column:locale;type:varchar(10);not null;default:'';index:uniq_menu_id_locale,unique;index:idx_locale_menu_id"`   // 语言代码，如 zh-CN、en-US
+	Title     string `json:"title" gorm:"column:title;type:varchar(60);not null;default:''"`                                                               // 菜单标题
 }
 
+// NewMenuI18n 创建菜单多语言标题模型，并将通用模型方法绑定到该实例。
 func NewMenuI18n() *MenuI18n {
 	return BindModel(&MenuI18n{})
 }
@@ -24,7 +25,7 @@ func (m *MenuI18n) TableName() string {
 	return "menu_i18n"
 }
 
-// UpsertMenuTitles 按 menu_id + locale 幂等写入标题翻译。
+// UpsertMenuTitles 用本次有效翻译替换菜单标题，清理未提交的旧语言。
 func (m *MenuI18n) UpsertMenuTitles(menuID uint, localeTitles map[string]string, tx ...*gorm.DB) error {
 	if menuID == 0 || len(localeTitles) == 0 {
 		return nil
@@ -51,6 +52,7 @@ func (m *MenuI18n) UpsertMenuTitles(menuID uint, localeTitles map[string]string,
 			Title:  trimmedTitle,
 		})
 	}
+	// 没有可写入的翻译时保留历史标题，避免空输入清空菜单名称。
 	if len(rows) == 0 {
 		return nil
 	}

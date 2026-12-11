@@ -16,21 +16,30 @@ import (
 	"go.uber.org/zap"
 )
 
+// errorLoadingLocation 加载配置时区失败时使用的错误格式。
 const errorLoadingLocation = "Error loading location: %v"
 
 // Requirements 描述命令运行前需要初始化的依赖。
 type Requirements struct {
-	Data                 bool
-	Cache                bool // service、worker、cron 在选用共享业务缓存时必须先确认 Redis 就绪。
-	Validator            bool
-	Queue                bool
+	// 启动前是否初始化数据源及依赖它们的运行时服务。
+	Data bool
+	// service、worker、cron 在选用共享业务缓存时必须先确认 Redis 就绪。
+	Cache bool
+	// 是否注册业务表单校验器。
+	Validator bool
+	// 是否初始化队列依赖。
+	Queue bool
+	// 命令是否允许降级启动，同时受应用配置约束。
 	AllowDegradedStartup bool
 }
 
 var (
-	initializeDataFunc      = InitializeData
+	// initializeDataFunc 为需要数据源的命令初始化连接、运行时系统配置和内置任务定义。
+	initializeDataFunc = InitializeData
+	// initializeValidatorFunc 为需要表单校验的命令注册校验器及中文翻译。
 	initializeValidatorFunc = InitializeValidator
-	initializeQueueFunc     = InitializeQueue
+	// initializeQueueFunc 为需要队列的命令初始化任务发布器和队列检查器。
+	initializeQueueFunc = InitializeQueue
 )
 
 // InitializeConfig 初始化配置。
@@ -137,6 +146,7 @@ func InitializeQueue() error {
 	return queue.InitInspector(cfg)
 }
 
+// shouldAllowDegradedStartup 判断命令和配置是否都允许在依赖初始化失败时继续启动。
 func shouldAllowDegradedStartup(req Requirements) bool {
 	if !req.AllowDegradedStartup {
 		return false
@@ -145,6 +155,7 @@ func shouldAllowDegradedStartup(req Requirements) bool {
 	return cfg != nil && cfg.AllowDegradedStartup
 }
 
+// logDependencyInitWarning 记录降级启动时未能初始化的依赖、命令和原始错误。
 func logDependencyInitWarning(cmd *cobra.Command, dependency string, err error) {
 	if err == nil {
 		return

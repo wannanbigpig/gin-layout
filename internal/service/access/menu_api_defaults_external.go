@@ -6,13 +6,13 @@ import (
 )
 
 // BindingSource 表示绑定来源类型。
-type BindingSource string
+type BindingSource uint8
 
 const (
 	// BindingSourceBuiltin 内置默认绑定。
-	BindingSourceBuiltin BindingSource = "builtin"
+	BindingSourceBuiltin BindingSource = 1
 	// BindingSourceExternal 外部配置绑定（来自配置文件或代码生成器）。
-	BindingSourceExternal BindingSource = "external"
+	BindingSourceExternal BindingSource = 2
 )
 
 // ExternalMenuAPIBinding 外部菜单接口绑定配置。
@@ -23,7 +23,7 @@ type ExternalMenuAPIBinding struct {
 	Route string
 	// Method 绑定的 HTTP 方法。
 	Method string
-	// Source 绑定来源（builtin/external）。
+	// Source 绑定来源，1=内置，2=外部配置。
 	Source BindingSource
 	// Description 绑定描述（可选，用于文档）。
 	Description string
@@ -40,7 +40,7 @@ func AddExternalBinding(binding ExternalMenuAPIBinding) {
 	externalBindingsMu.Lock()
 	defer externalBindingsMu.Unlock()
 
-	if binding.Source == "" {
+	if binding.Source == 0 {
 		binding.Source = BindingSourceExternal
 	}
 	externalBindings = append(externalBindings, binding)
@@ -52,7 +52,7 @@ func AddExternalBindings(bindings []ExternalMenuAPIBinding) {
 	defer externalBindingsMu.Unlock()
 
 	for i := range bindings {
-		if bindings[i].Source == "" {
+		if bindings[i].Source == 0 {
 			bindings[i].Source = BindingSourceExternal
 		}
 	}

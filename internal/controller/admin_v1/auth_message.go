@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
 	"uuid"
 
 	"github.com/gin-gonic/gin"
@@ -14,6 +13,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/data"
 	"github.com/wannanbigpig/gin-layout/internal/controller"
 	"github.com/wannanbigpig/gin-layout/internal/middleware"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/auditdiff"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
@@ -24,13 +24,15 @@ import (
 
 // SysMessageController 提供最小可用消息接口。
 type SysMessageController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
+// NewSysMessageController 创建处理站内通知和实时连接的控制器。
 func NewSysMessageController() *SysMessageController {
 	return &SysMessageController{}
 }
 
+// List 分页返回当前用户的站内消息。
 func (api SysMessageController) List(c *gin.Context) {
 	params := form.NewSysMessageListQuery()
 	if err := validator.CheckQueryParams(c, &params); err != nil {
@@ -44,6 +46,7 @@ func (api SysMessageController) List(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// UnreadCount 返回当前用户的未读消息数。
 func (api SysMessageController) UnreadCount(c *gin.Context) {
 	count, err := notification.NewService().UnreadCount(c.Request.Context(), api.GetCurrentUserID(c))
 	if err != nil {
@@ -53,6 +56,7 @@ func (api SysMessageController) UnreadCount(c *gin.Context) {
 	api.Success(c, map[string]any{"count": count})
 }
 
+// Read 将当前用户的一条消息标为已读并返回剩余未读数。
 func (api SysMessageController) Read(c *gin.Context) {
 	params := form.NewSysMessageReadForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -66,6 +70,7 @@ func (api SysMessageController) Read(c *gin.Context) {
 	api.Success(c, map[string]any{"updated": updated, "unread_count": unreadCount})
 }
 
+// Delete 删除当前用户的一条消息并返回剩余未读数。
 func (api SysMessageController) Delete(c *gin.Context) {
 	params := form.NewSysMessageDeleteForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -99,9 +104,19 @@ func (api SysMessageController) Send(c *gin.Context) {
 		api.Err(c, err)
 		return
 	}
+	middleware.SetAuditChangeDiffRaw(c, auditdiff.Marshal(auditdiff.BuildFieldDiff(nil, map[string]any{
+		"batch_id":      result.BatchID,
+		"title":         params.Title,
+		"audience_type": params.AudienceType,
+		"sent_count":    result.Success,
+	}, []auditdiff.FieldRule{
+		{Field: "batch_id", Label: "通知批次"}, {Field: "title", Label: "通知标题"},
+		{Field: "audience_type", Label: "接收范围"}, {Field: "sent_count", Label: "发送数量"},
+	})))
 	api.Success(c, result)
 }
 
+// ReadAll 将当前用户符合条件的消息标为已读并返回处理数量。
 func (api SysMessageController) ReadAll(c *gin.Context) {
 	params := form.NewSysMessageReadAllForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -202,11 +217,16 @@ func (api SysMessageController) WS(c *gin.Context) {
 	// WS 经 Hijack 旁路了 CustomLogger，故在此主动补记一条审计日志，
 	// 执行时长取请求开始至断开的连接全程时长（ExecutionTimeScopeConnection）。
 	// 升级失败记录为业务失败；成功建连后正常断开记录为 101 成功连接。
+	auth.StoreAuthPrincipal(c, principal)
 	err := notification.ServeWebsocket(c.Writer, c.Request, principal.Claims)
 	if err != nil {
+		responseStatus := e.InferHTTPStatus(e.InvalidParameter)
+		if c.Writer.Written() {
+			responseStatus = c.Writer.Status()
+		}
 		middleware.LogWebSocketConnection(c, middleware.WebSocketAuditOptions{
 			OperationStatus: e.InvalidParameter,
-			ResponseStatus:  e.InferHTTPStatus(e.InvalidParameter),
+			ResponseStatus:  responseStatus,
 			ResponseBody:    err.Error(),
 		})
 		if !c.Writer.Written() {
@@ -217,6 +237,7 @@ func (api SysMessageController) WS(c *gin.Context) {
 	middleware.LogWebSocketConnection(c)
 }
 
+// hasDeprecatedWSTokenQuery 检查 WebSocket 请求是否仍通过查询参数传递旧式访问令牌。
 func hasDeprecatedWSTokenQuery(c *gin.Context) bool {
 	if c == nil {
 		return false
@@ -224,6 +245,7 @@ func hasDeprecatedWSTokenQuery(c *gin.Context) bool {
 	return strings.TrimSpace(c.Query("access_token")) != "" || strings.TrimSpace(c.Query("token")) != ""
 }
 
+// maskWSSecret 遮盖日志中的 WebSocket 凭证，短凭证全部隐藏。
 func maskWSSecret(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {

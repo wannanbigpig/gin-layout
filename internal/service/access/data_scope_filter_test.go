@@ -15,6 +15,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
 )
 
+// TestDataScopeConstants 验证五种数据权限范围的数值与已有配置兼容。
 func TestDataScopeConstants(t *testing.T) {
 	if DataScopeAll != 1 {
 		t.Fatalf("DataScopeAll = %d, want 1", DataScopeAll)
@@ -33,6 +34,7 @@ func TestDataScopeConstants(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuild_SuperAdminShortCircuit 验证超级管理员查询时无需附加数据范围条件。
 func TestDataScopeFilterBuild_SuperAdminShortCircuit(t *testing.T) {
 	f := NewDataScopeFilter()
 	input := DataScopeInput{UID: 1, IsSuperAdmin: true}
@@ -45,6 +47,7 @@ func TestDataScopeFilterBuild_SuperAdminShortCircuit(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuildFromSnapshot_ScopeAll 验证拥有全部数据权限的快照生成空条件和空参数。
 func TestDataScopeFilterBuildFromSnapshot_ScopeAll(t *testing.T) {
 	f := NewDataScopeFilter()
 	snapshot := DataScopeSnapshot{ScopeAll: true, DeptCol: "dept_id", OwnerCol: "created_by"}
@@ -57,6 +60,7 @@ func TestDataScopeFilterBuildFromSnapshot_ScopeAll(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuildFromSnapshot_OnlyOwner 验证仅有本人权限时按创建人 ID 筛选。
 func TestDataScopeFilterBuildFromSnapshot_OnlyOwner(t *testing.T) {
 	f := NewDataScopeFilter()
 	snapshot := DataScopeSnapshot{
@@ -75,6 +79,7 @@ func TestDataScopeFilterBuildFromSnapshot_OnlyOwner(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuildFromSnapshot_OnlyDepts 验证仅有部门权限时使用部门 ID 列表筛选。
 func TestDataScopeFilterBuildFromSnapshot_OnlyDepts(t *testing.T) {
 	f := NewDataScopeFilter()
 	snapshot := DataScopeSnapshot{
@@ -100,6 +105,7 @@ func TestDataScopeFilterBuildFromSnapshot_OnlyDepts(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuildFromSnapshot_DeptsAndOwner 验证部门权限和本人权限取并集。
 func TestDataScopeFilterBuildFromSnapshot_DeptsAndOwner(t *testing.T) {
 	f := NewDataScopeFilter()
 	snapshot := DataScopeSnapshot{
@@ -119,6 +125,7 @@ func TestDataScopeFilterBuildFromSnapshot_DeptsAndOwner(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuildFromSnapshot_EmptyDenyAll 验证既无部门也无本人权限时，查询排除全部记录。
 func TestDataScopeFilterBuildFromSnapshot_EmptyDenyAll(t *testing.T) {
 	f := NewDataScopeFilter()
 	snapshot := DataScopeSnapshot{
@@ -134,6 +141,7 @@ func TestDataScopeFilterBuildFromSnapshot_EmptyDenyAll(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuild_NonSuperAdminNoCache 验证普通用户在缓存和数据库均不可用时无法查询任何记录。
 func TestDataScopeFilterBuild_NonSuperAdminNoCache(t *testing.T) {
 	f := NewDataScopeFilter()
 	input := DataScopeInput{UID: 999, IsSuperAdmin: false}
@@ -145,6 +153,7 @@ func TestDataScopeFilterBuild_NonSuperAdminNoCache(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterBuildSingleflightSharedAcrossInstances 验证不同过滤器同时查询同一用户时共享一次权限计算。
 func TestDataScopeFilterBuildSingleflightSharedAcrossInstances(t *testing.T) {
 	useDataScopeTestVersion(t, 1)
 	previousCompute := computeScopeForSingleflight
@@ -199,6 +208,7 @@ func TestDataScopeFilterBuildSingleflightSharedAcrossInstances(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterResolveDepartmentScopeUsesMergedScope 验证部门范围查询返回合并后的授权部门 ID。
 func TestDataScopeFilterResolveDepartmentScopeUsesMergedScope(t *testing.T) {
 	useDataScopeTestVersion(t, 1)
 	previousCompute := computeScopeForSingleflight
@@ -230,6 +240,7 @@ func TestDataScopeFilterResolveDepartmentScopeUsesMergedScope(t *testing.T) {
 	}
 }
 
+// TestDataScopeFilterCacheKey 验证缓存键使用应用命名空间，并按用户 ID 隔离。
 func TestDataScopeFilterCacheKey(t *testing.T) {
 	store := cache.NewRedis(nil)
 	k1 := dataScopeCacheKey(store, 1)
@@ -237,50 +248,23 @@ func TestDataScopeFilterCacheKey(t *testing.T) {
 	if k1 == k2 {
 		t.Fatalf("different UIDs should produce different cache keys")
 	}
-	expected := redisutil.Channel("data_scope:1")
+	expected := redisutil.MySQLPermissionKey("data_scope:1")
 	if k1 != expected {
 		t.Fatalf("expected %q, got %q", expected, k1)
 	}
 }
 
+// TestDataScopeCacheInvalidationMakesCapturedVersionStale 验证用户权限在计算期间失效时重新计算并返回收紧后的范围。
 func TestDataScopeCacheInvalidationMakesCapturedVersionStale(t *testing.T) {
 	testDataScopeMutationDuringCompute(t, false)
 }
 
+// TestDataScopeGlobalInvalidationMakesAllCapturedVersionsStale 验证全局缓存失效后重新计算进行中的查询，应用新的本人权限。
 func TestDataScopeGlobalInvalidationMakesAllCapturedVersionsStale(t *testing.T) {
 	testDataScopeMutationDuringCompute(t, true)
 }
 
-func TestDataScopeInputFields(t *testing.T) {
-	input := DataScopeInput{UID: 100, IsSuperAdmin: true}
-	if input.UID != 100 {
-		t.Fatalf("UID = %d, want 100", input.UID)
-	}
-	if !input.IsSuperAdmin {
-		t.Fatal("IsSuperAdmin should be true")
-	}
-}
-
-func TestDataScopeSnapshotJSON(t *testing.T) {
-	snapshot := DataScopeSnapshot{
-		ScopeAll: false,
-		DeptIDs:  []uint{1, 2, 3},
-		OwnerUID: 42,
-		DeptCol:  "dept_id",
-		OwnerCol: "created_by",
-	}
-	// Verify fields are accessible
-	if snapshot.ScopeAll {
-		t.Fatal("ScopeAll should be false")
-	}
-	if len(snapshot.DeptIDs) != 3 {
-		t.Fatalf("DeptIDs length = %d, want 3", len(snapshot.DeptIDs))
-	}
-	if snapshot.OwnerUID != 42 {
-		t.Fatalf("OwnerUID = %d, want 42", snapshot.OwnerUID)
-	}
-}
-
+// TestBuildFromSnapshot_TablePrefixColumns 验证生成部门筛选条件时保留列名的表别名。
 func TestBuildFromSnapshot_TablePrefixColumns(t *testing.T) {
 	f := NewDataScopeFilter()
 	snapshot := DataScopeSnapshot{
@@ -295,6 +279,7 @@ func TestBuildFromSnapshot_TablePrefixColumns(t *testing.T) {
 	}
 }
 
+// TestCollectDeptAndChildrenFromDBUsesParentTree 验证按父子关系收集指定部门及其多级子部门，排除其他根节点。
 func TestCollectDeptAndChildrenFromDBUsesParentTree(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {

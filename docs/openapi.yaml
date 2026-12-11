@@ -1,10 +1,15 @@
 openapi: 3.0.0
 info:
   title: "go-layout API"
-  version: "0.10.3"
+  version: "0.11.0"
   description: "由 `go-layout command gen-openapi` 基于声明式路由树自动生成。"
 tags:
   - name: "adminUser"
+  - name: "ai_provider"
+  - name: "article"
+  - name: "article_category"
+  - name: "article_center"
+  - name: "article_tag"
   - name: "auth"
   - name: "auth_public"
   - name: "common"
@@ -22,6 +27,7 @@ tags:
   - name: "other"
   - name: "permission"
   - name: "ping"
+  - name: "position"
   - name: "product"
   - name: "request_log_self"
   - name: "role"
@@ -30,8 +36,11 @@ tags:
   - name: "storage"
   - name: "sysConfig"
   - name: "sysDict"
+  - name: "tag"
   - name: "task"
   - name: "todo_personal"
+  - name: "work_order"
+  - name: "workflow"
 components:
   securitySchemes:
     BearerAuth:
@@ -50,6 +59,23 @@ components:
       name: ticket
       description: "通过一次性 ticket 建立 WebSocket 连接"
   schemas:
+    Readiness:
+      type: object
+      required: [ready, timestamp, dependencies]
+      properties:
+        ready: {type: boolean}
+        timestamp: {type: string, format: date-time}
+        dependencies:
+          type: object
+          required: [mysql, redis, queue]
+          additionalProperties:
+            type: object
+            required: [enabled, required, ready]
+            properties:
+              enabled: {type: boolean}
+              required: {type: boolean}
+              ready: {type: boolean}
+              message: {type: string}
     Response:
       type: object
       description: "统一响应包络"
@@ -91,6 +117,24 @@ paths:
         - BearerAuth: []
       x-auth-mode: "login"
       x-security-policy: "access_token"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/admin-user/bind-position":
+    post:
+      tags:
+        - "adminUser"
+      summary: "分配管理员岗位"
+      description: "分配管理员岗位"
+      operationId: "post_admin_v1_admin_user_bind_position"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
       responses:
         '200':
           description: OK
@@ -278,6 +322,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Response'
+  "/admin/v1/admin-user/positions":
+    get:
+      tags:
+        - "adminUser"
+      summary: "管理员任岗详情"
+      description: "管理员任岗详情"
+      operationId: "get_admin_v1_admin_user_positions"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
   "/admin/v1/admin-user/profile-security/options":
     get:
       tags:
@@ -361,6 +423,503 @@ paths:
         - BearerAuth: []
       x-auth-mode: "login"
       x-security-policy: "access_token"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-category/create":
+    post:
+      tags:
+        - "article_category"
+      summary: "创建文章类目"
+      description: "创建文章专用类目，类目名称唯一"
+      operationId: "post_admin_v1_article_category_create"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-category/delete":
+    post:
+      tags:
+        - "article_category"
+      summary: "删除文章类目"
+      description: "删除文章类目，有文章修订引用的类目只能停用"
+      operationId: "post_admin_v1_article_category_delete"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-category/list":
+    get:
+      tags:
+        - "article_category"
+      summary: "文章类目列表"
+      description: "按名称和启停状态分页查询文章类目"
+      operationId: "get_admin_v1_article_category_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-category/update":
+    post:
+      tags:
+        - "article_category"
+      summary: "更新文章类目"
+      description: "修改类目名称、排序和启停状态，已有文章修订保留原名称"
+      operationId: "post_admin_v1_article_category_update"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-center/attachment":
+    get:
+      tags:
+        - "article_center"
+      summary: "已发布文章附件"
+      description: "已发布文章附件"
+      operationId: "get_admin_v1_article_center_attachment"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "login"
+      x-security-policy: "access_token"
+      responses:
+        '200':
+          description: Article attachment
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+            image/*:
+              schema: {type: string, format: binary}
+  "/admin/v1/article-center/detail":
+    get:
+      tags:
+        - "article_center"
+      summary: "文章中心详情"
+      description: "文章中心详情"
+      operationId: "get_admin_v1_article_center_detail"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "login"
+      x-security-policy: "access_token"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-center/list":
+    get:
+      tags:
+        - "article_center"
+      summary: "文章中心列表"
+      description: "文章中心列表"
+      operationId: "get_admin_v1_article_center_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "login"
+      x-security-policy: "access_token"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-tag/create":
+    post:
+      tags:
+        - "article_tag"
+      summary: "创建文章标签"
+      description: "在本业务下创建标签，业务类型由路由确定"
+      operationId: "post_admin_v1_article_tag_create"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-tag/delete":
+    post:
+      tags:
+        - "article_tag"
+      summary: "删除文章标签"
+      description: "删除本业务未被引用的标签"
+      operationId: "post_admin_v1_article_tag_delete"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-tag/list":
+    get:
+      tags:
+        - "article_tag"
+      summary: "文章标签列表"
+      description: "仅查询本业务标签，支持名称和启停状态筛选"
+      operationId: "get_admin_v1_article_tag_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article-tag/update":
+    post:
+      tags:
+        - "article_tag"
+      summary: "更新文章标签"
+      description: "修改本业务标签的名称、排序和启停状态"
+      operationId: "post_admin_v1_article_tag_update"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/ai-assist":
+    post:
+      tags:
+        - "article"
+      summary: "文章 AI 写作辅助"
+      description: "按作者选择润色正文、生成摘要或建议标签，使用默认 AI 供应商，仅返回建议"
+      operationId: "post_admin_v1_article_ai_assist"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/approve":
+    post:
+      tags:
+        - "article"
+      summary: "通过文章审核"
+      description: "由具备审核及相应范围发布权限的独立审核人通过当前修订，并立即按该修订的阅读范围发布"
+      operationId: "post_admin_v1_article_approve"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/attachment":
+    get:
+      tags:
+        - "article"
+      summary: "稿件附件"
+      description: "稿件附件"
+      operationId: "get_admin_v1_article_attachment"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: Article attachment
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+            image/*:
+              schema: {type: string, format: binary}
+  "/admin/v1/article/create":
+    post:
+      tags:
+        - "article"
+      summary: "创建文章"
+      description: "创建文章"
+      operationId: "post_admin_v1_article_create"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/department-options":
+    get:
+      tags:
+        - "article"
+      summary: "文章部门选项"
+      description: "文章部门选项"
+      operationId: "get_admin_v1_article_department_options"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/detail":
+    get:
+      tags:
+        - "article"
+      summary: "文章管理详情"
+      description: "文章管理详情"
+      operationId: "get_admin_v1_article_detail"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/list":
+    get:
+      tags:
+        - "article"
+      summary: "文章管理列表"
+      description: "文章管理列表"
+      operationId: "get_admin_v1_article_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/publish":
+    post:
+      tags:
+        - "article"
+      summary: "发布文章"
+      description: "发布文章"
+      operationId: "post_admin_v1_article_publish"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/publish-immediately":
+    post:
+      tags:
+        - "article"
+      summary: "立即发布文章"
+      description: "按已保存的阅读范围发布当前草稿或待审核修订，同时记录自动审核通过"
+      operationId: "post_admin_v1_article_publish_immediately"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/publish-public":
+    post:
+      tags:
+        - "article"
+      summary: "公开发布文章"
+      description: "公开发布文章"
+      operationId: "post_admin_v1_article_publish_public"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/reject":
+    post:
+      tags:
+        - "article"
+      summary: "退回文章"
+      description: "填写退回原因并退回工作稿，读者继续访问当前发布修订"
+      operationId: "post_admin_v1_article_reject"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/submit":
+    post:
+      tags:
+        - "article"
+      summary: "提交文章审核"
+      description: "将草稿送审，读者继续访问当前发布修订"
+      operationId: "post_admin_v1_article_submit"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/taxonomy-options":
+    get:
+      tags:
+        - "article"
+      summary: "文章类目和标签选项"
+      description: "返回启用的文章类目及业务类型为 article 的启用标签，供文章列表与编辑器选择，沿用文章操作权限"
+      operationId: "get_admin_v1_article_taxonomy_options"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/unpublish":
+    post:
+      tags:
+        - "article"
+      summary: "下架文章"
+      description: "下架文章"
+      operationId: "post_admin_v1_article_unpublish"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/update":
+    post:
+      tags:
+        - "article"
+      summary: "保存文章改稿"
+      description: "保存文章改稿"
+      operationId: "post_admin_v1_article_update"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/article/upload":
+    post:
+      tags:
+        - "article"
+      summary: "上传稿件附件"
+      description: "上传稿件附件"
+      operationId: "post_admin_v1_article_upload"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
       responses:
         '200':
           description: OK
@@ -488,12 +1047,10 @@ paths:
       x-auth-mode: "none"
       x-security-policy: "websocket_ticket"
       responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Response'
+        '101':
+          description: Switching Protocols
+        '401':
+          description: Invalid or expired WebSocket ticket
   "/admin/v1/common/ws-ticket":
     post:
       tags:
@@ -1124,6 +1681,132 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Response'
+  "/admin/v1/position/bind-role":
+    post:
+      tags:
+        - "position"
+      summary: "岗位绑定角色"
+      description: "岗位绑定角色"
+      operationId: "post_admin_v1_position_bind_role"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/position/create":
+    post:
+      tags:
+        - "position"
+      summary: "新增岗位"
+      description: "新增岗位"
+      operationId: "post_admin_v1_position_create"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/position/delete":
+    post:
+      tags:
+        - "position"
+      summary: "删除岗位"
+      description: "删除岗位"
+      operationId: "post_admin_v1_position_delete"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/position/detail":
+    get:
+      tags:
+        - "position"
+      summary: "岗位详情"
+      description: "岗位详情"
+      operationId: "get_admin_v1_position_detail"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/position/list":
+    get:
+      tags:
+        - "position"
+      summary: "岗位列表"
+      description: "岗位列表"
+      operationId: "get_admin_v1_position_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/position/options":
+    get:
+      tags:
+        - "position"
+      summary: "岗位选项"
+      description: "岗位选项"
+      operationId: "get_admin_v1_position_options"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/position/update":
+    post:
+      tags:
+        - "position"
+      summary: "更新岗位"
+      description: "更新岗位"
+      operationId: "post_admin_v1_position_update"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
   "/admin/v1/product/create":
     post:
       tags:
@@ -1311,6 +1994,96 @@ paths:
       summary: "更新角色"
       description: "更新角色"
       operationId: "post_admin_v1_role_update"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/system/ai-provider/create":
+    post:
+      tags:
+        - "ai_provider"
+      summary: "新增 AI 供应商"
+      description: "新增 AI 供应商"
+      operationId: "post_admin_v1_system_ai_provider_create"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/system/ai-provider/delete":
+    post:
+      tags:
+        - "ai_provider"
+      summary: "删除 AI 供应商"
+      description: "删除 AI 供应商"
+      operationId: "post_admin_v1_system_ai_provider_delete"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/system/ai-provider/list":
+    get:
+      tags:
+        - "ai_provider"
+      summary: "AI 供应商列表"
+      description: "AI 供应商列表"
+      operationId: "get_admin_v1_system_ai_provider_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/system/ai-provider/set-default":
+    post:
+      tags:
+        - "ai_provider"
+      summary: "设为默认 AI 供应商"
+      description: "设为默认 AI 供应商"
+      operationId: "post_admin_v1_system_ai_provider_set_default"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/system/ai-provider/update":
+    post:
+      tags:
+        - "ai_provider"
+      summary: "编辑 AI 供应商"
+      description: "编辑 AI 供应商"
+      operationId: "post_admin_v1_system_ai_provider_update"
       security:
         - BearerAuth: []
       x-auth-mode: "auth"
@@ -2418,6 +3191,114 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Response'
+  "/admin/v1/tag/business-types":
+    get:
+      tags:
+        - "tag"
+      summary: "标签业务类型选项"
+      description: "返回文章及已有标签的业务类型，包含停用标签所属类型"
+      operationId: "get_admin_v1_tag_business_types"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/tag/create":
+    post:
+      tags:
+        - "tag"
+      summary: "创建公共标签"
+      description: "在指定业务类型下创建标签，同类型标签名称唯一"
+      operationId: "post_admin_v1_tag_create"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/tag/delete":
+    post:
+      tags:
+        - "tag"
+      summary: "删除公共标签"
+      description: "删除公共标签，有文章修订引用的标签只能停用"
+      operationId: "post_admin_v1_tag_delete"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/tag/list":
+    get:
+      tags:
+        - "tag"
+      summary: "公共标签列表"
+      description: "按名称、业务类型和启停状态分页查询公共标签"
+      operationId: "get_admin_v1_tag_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/tag/update":
+    post:
+      tags:
+        - "tag"
+      summary: "更新公共标签"
+      description: "修改标签名称、排序和启停状态，创建后业务类型固定"
+      operationId: "post_admin_v1_tag_update"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/task/cron/incidents":
+    get:
+      tags:
+        - "task"
+      summary: "定时任务记录异常"
+      description: "定时任务记录异常"
+      operationId: "get_admin_v1_task_cron_incidents"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
   "/admin/v1/task/cron/state":
     get:
       tags:
@@ -2549,7 +3430,7 @@ paths:
       tags:
         - "task"
       summary: "任务执行记录列表"
-      description: "time_basis 可选择 created_at 或 finished_at，默认按 created_at 筛选"
+      description: "time_basis：1=创建时间（默认），2=结束时间"
       operationId: "get_admin_v1_task_run_list"
       security:
         - BearerAuth: []
@@ -2867,6 +3748,438 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/approve":
+    post:
+      tags:
+        - "work_order"
+      summary: "通过工单节点"
+      description: "由当前经办人通过节点并推进下一步或办结"
+      operationId: "post_admin_v1_work_order_approve"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/assign":
+    post:
+      tags:
+        - "work_order"
+      summary: "指派工单"
+      description: "在当前节点的合格候选人内指派或转派"
+      operationId: "post_admin_v1_work_order_assign"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/attachment":
+    get:
+      tags:
+        - "work_order"
+      summary: "工单私有附件"
+      description: "重新核对工单访问权并读取申请轮次关联的附件"
+      operationId: "get_admin_v1_work_order_attachment"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/candidates":
+    get:
+      tags:
+        - "work_order"
+      summary: "工单指派候选人"
+      description: "按工单当前节点及办理权限查询可指派人员"
+      operationId: "get_admin_v1_work_order_candidates"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/claim":
+    post:
+      tags:
+        - "work_order"
+      summary: "认领工单"
+      description: "在当前受理部门认领尚无有效经办人的节点"
+      operationId: "post_admin_v1_work_order_claim"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/department-list":
+    get:
+      tags:
+        - "work_order"
+      summary: "部门工单队列"
+      description: "按受理部门和当前管理授权查询队列"
+      operationId: "get_admin_v1_work_order_department_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/detail":
+    get:
+      tags:
+        - "work_order"
+      summary: "工单详情"
+      description: "校验当前访问关系后返回工单、审批记录和可执行操作"
+      operationId: "get_admin_v1_work_order_detail"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/list":
+    get:
+      tags:
+        - "work_order"
+      summary: "个人工单列表"
+      description: "按本人负责的申请、待处理或已办视图查询工单"
+      operationId: "get_admin_v1_work_order_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/options":
+    get:
+      tags:
+        - "work_order"
+      summary: "工单发起选项"
+      description: "列出适用的已启用流程与本人所属部门"
+      operationId: "get_admin_v1_work_order_options"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/reject":
+    post:
+      tags:
+        - "work_order"
+      summary: "驳回工单"
+      description: "由当前经办人记录原因并驳回办结"
+      operationId: "post_admin_v1_work_order_reject"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/resubmit":
+    post:
+      tags:
+        - "work_order"
+      summary: "补充后重提工单"
+      description: "由当前申请侧责任人补充资料后开始新一轮审批"
+      operationId: "post_admin_v1_work_order_resubmit"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/return":
+    post:
+      tags:
+        - "work_order"
+      summary: "退回工单补充"
+      description: "由当前经办人退回给当前申请侧责任人并保留本轮记录"
+      operationId: "post_admin_v1_work_order_return"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/submit":
+    post:
+      tags:
+        - "work_order"
+      summary: "发起工单"
+      description: "以本人所属部门发起申请并固定启用的流程版本"
+      operationId: "post_admin_v1_work_order_submit"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/transfer":
+    post:
+      tags:
+        - "work_order"
+      summary: "移交工单申请责任"
+      description: "移交未办结工单的申请责任，保留原申请人、历史和流程版本"
+      operationId: "post_admin_v1_work_order_transfer"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/transfer-options":
+    get:
+      tags:
+        - "work_order"
+      summary: "工单移交候选人"
+      description: "返回原发起部门内可以接手申请责任且不阻断剩余审批节点的成员"
+      operationId: "get_admin_v1_work_order_transfer_options"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/work-order/upload":
+    post:
+      tags:
+        - "work_order"
+      summary: "上传工单附件"
+      description: "私有上传工单申请凭证，提交后绑定本轮申请"
+      operationId: "post_admin_v1_work_order_upload"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/detail":
+    get:
+      tags:
+        - "workflow"
+      summary: "审批流程详情"
+      description: "读取配置草稿和当前发布状态"
+      operationId: "get_admin_v1_workflow_detail"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/disable":
+    post:
+      tags:
+        - "workflow"
+      summary: "停用审批流程"
+      description: "停止接受新申请，已发起工单继续按原版本流转"
+      operationId: "post_admin_v1_workflow_disable"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/list":
+    get:
+      tags:
+        - "workflow"
+      summary: "审批流程列表"
+      description: "分页查询预置或自建审批流程"
+      operationId: "get_admin_v1_workflow_list"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/options":
+    get:
+      tags:
+        - "workflow"
+      summary: "流程组织选项"
+      description: "查询配置流程可用的部门、岗位及指定部门成员"
+      operationId: "get_admin_v1_workflow_options"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/preview":
+    get:
+      tags:
+        - "workflow"
+      summary: "预览审批流程"
+      description: "按选定申请部门解析当前草稿各节点的处理路径"
+      operationId: "get_admin_v1_workflow_preview"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/publish":
+    post:
+      tags:
+        - "workflow"
+      summary: "发布启用审批流程"
+      description: "校验组织和审批节点配置，生成可发起申请的新版本"
+      operationId: "post_admin_v1_workflow_publish"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/save":
+    post:
+      tags:
+        - "workflow"
+      summary: "保存审批流程草稿"
+      description: "创建或更新草稿，保留在途工单使用的发布版本"
+      operationId: "post_admin_v1_workflow_save"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/versions":
+    get:
+      tags:
+        - "workflow"
+      summary: "审批流程历史版本"
+      description: "查看流程已发布版本和当时的配置"
+      operationId: "get_admin_v1_workflow_versions"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
   "/health/readiness":
     get:
       tags:
@@ -2879,11 +4192,15 @@ paths:
       x-security-policy: "public"
       responses:
         '200':
-          description: OK
+          description: Ready
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/Response'
+              schema: {$ref: '#/components/schemas/Readiness'}
+        '503':
+          description: Required dependency unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
   "/ping":
     get:
       tags:
@@ -2898,6 +4215,5 @@ paths:
         '200':
           description: OK
           content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Response'
+            text/plain:
+              schema: {type: string, example: pong}

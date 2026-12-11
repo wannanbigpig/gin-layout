@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+// TestDecodeSysConfigCacheSyncPayload 验证系统配置缓存通知能解码出预期的同步参数。
 func TestDecodeSysConfigCacheSyncPayload(t *testing.T) {
 	payload, ok := decodeSysConfigCacheSyncPayload(`{"source":"node-1","timestamp":123}`)
 	if !ok {
@@ -27,6 +28,7 @@ func TestDecodeSysConfigCacheSyncPayload(t *testing.T) {
 	}
 }
 
+// TestDecodeSysConfigCacheSyncPayloadRejectsInvalidJSON 验证格式错误的缓存通知不会被识别为同步指令。
 func TestDecodeSysConfigCacheSyncPayloadRejectsInvalidJSON(t *testing.T) {
 	_, ok := decodeSysConfigCacheSyncPayload("{invalid")
 	if ok {
@@ -34,6 +36,7 @@ func TestDecodeSysConfigCacheSyncPayloadRejectsInvalidJSON(t *testing.T) {
 	}
 }
 
+// TestStopSysConfigCacheSyncSubscriberClosesBlockingReceive 验证停止订阅能及时中断阻塞接收，正常结束不会记录警告。
 func TestStopSysConfigCacheSyncSubscriberClosesBlockingReceive(t *testing.T) {
 	server := newBlockingRedisPubSubServer(t)
 	client := redis.NewClient(&redis.Options{
@@ -80,6 +83,7 @@ func TestStopSysConfigCacheSyncSubscriberClosesBlockingReceive(t *testing.T) {
 	}
 }
 
+// TestSysConfigSubscriberReconcilesWithoutNotifications 验证首次刷新失败后即使没有新通知，订阅器仍会重试刷新。
 func TestSysConfigSubscriberReconcilesWithoutNotifications(t *testing.T) {
 	originalReload := reloadSysConfigCache
 	defer func() { reloadSysConfigCache = originalReload }()
@@ -102,6 +106,7 @@ func TestSysConfigSubscriberReconcilesWithoutNotifications(t *testing.T) {
 	}
 }
 
+// TestSysConfigSubscriberSwitchesToCurrentRedisClient 验证运行期间更换 Redis 客户端后会在新连接上重新订阅。
 func TestSysConfigSubscriberSwitchesToCurrentRedisClient(t *testing.T) {
 	firstServer := newBlockingRedisPubSubServer(t)
 	secondServer := newBlockingRedisPubSubServer(t)

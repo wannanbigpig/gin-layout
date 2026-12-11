@@ -25,8 +25,7 @@ func TestPrepareReloadFailureKeepsLiveMysqlAndClosesCandidate(t *testing.T) {
 	restore := backupMysqlState()
 	defer restore()
 	old, next := reloadTestDB(t), reloadTestDB(t)
-	mysqlDB = old
-	mysqlValue.Store(mysqlSlot{db: old})
+	mysqlConnection.value.Store(&connectionSnapshot[gorm.DB]{conn: old})
 	oldOpenMysql, oldOpenRedis := openMysqlFunc, openRedisFunc
 	defer func() { openMysqlFunc, openRedisFunc = oldOpenMysql, oldOpenRedis }()
 	openMysqlFunc = func(*config.Conf) (*gorm.DB, error) { return next, nil }
@@ -53,8 +52,7 @@ func TestPreparedReloadRetainsOldConnectionUntilFinalized(t *testing.T) {
 	defer func() { ReloadDrainDuration = oldDuration }()
 
 	old, next := reloadTestDB(t), reloadTestDB(t)
-	mysqlDB = old
-	mysqlValue.Store(mysqlSlot{db: old})
+	mysqlConnection.value.Store(&connectionSnapshot[gorm.DB]{conn: old})
 	previous := openMysqlFunc
 	defer func() { openMysqlFunc = previous }()
 	openMysqlFunc = func(*config.Conf) (*gorm.DB, error) { return next, nil }
@@ -87,8 +85,7 @@ func TestPreparedReloadGracefulDrain(t *testing.T) {
 	defer func() { ReloadDrainDuration = oldDuration }()
 
 	old, next := reloadTestDB(t), reloadTestDB(t)
-	mysqlDB = old
-	mysqlValue.Store(mysqlSlot{db: old})
+	mysqlConnection.value.Store(&connectionSnapshot[gorm.DB]{conn: old})
 	previous := openMysqlFunc
 	defer func() { openMysqlFunc = previous }()
 	openMysqlFunc = func(*config.Conf) (*gorm.DB, error) { return next, nil }
@@ -119,10 +116,8 @@ func TestDisabledReloadBlocksLazyInitializationWithOldConfig(t *testing.T) {
 			oldDB := reloadTestDB(t)
 			oldRedis := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
 			defer oldRedis.Close()
-			mysqlDB = oldDB
-			mysqlValue.Store(mysqlSlot{db: oldDB})
-			redisDb = oldRedis
-			redisValue.Store(redisSlot{client: oldRedis})
+			mysqlConnection.value.Store(&connectionSnapshot[gorm.DB]{conn: oldDB})
+			redisConnection.value.Store(&connectionSnapshot[redis.Client]{conn: oldRedis})
 			previousMysql, previousRedis := openMysqlFunc, openRedisFunc
 			defer func() { openMysqlFunc, openRedisFunc = previousMysql, previousRedis }()
 			mysqlOpens, redisOpens := 0, 0

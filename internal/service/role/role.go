@@ -17,7 +17,7 @@ import (
 
 // RoleService 角色服务。
 type RoleService struct {
-	service.Base
+	service.Base // 当前请求上下文及操作管理员身份
 }
 
 // NewRoleService 创建角色服务实例。
@@ -110,10 +110,6 @@ func (s *RoleService) Delete(id uint) error {
 	if role.ID == 0 {
 		return e.NewBusinessError(e.RoleNotFound)
 	}
-	if access.NewSystemDefaultsService().IsProtectedRole(role) {
-		return e.NewBusinessError(e.SuperAdminCannotDelete)
-	}
-
 	return s.executeDeleteTransaction(role, id)
 }
 

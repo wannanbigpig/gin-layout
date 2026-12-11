@@ -11,10 +11,15 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
-type SMSConfigController struct{ controller.Api }
+// SMSConfigController 处理短信配置以及测试发送请求。
+type SMSConfigController struct {
+	controller.Api // 复用管理接口的响应和身份读取方法。
+}
 
+// NewSMSConfigController 创建短信配置与测试发送控制器。
 func NewSMSConfigController() *SMSConfigController { return &SMSConfigController{} }
 
+// Config 读取短信配置并遮盖敏感凭证。
 func (api SMSConfigController) Config(c *gin.Context) {
 	settings, err := service.NewSMSConfigService().Get(true)
 	if err != nil {
@@ -24,6 +29,7 @@ func (api SMSConfigController) Config(c *gin.Context) {
 	api.Success(c, settings)
 }
 
+// Save 保存短信通道、模板和策略，并记录配置变更。
 func (api SMSConfigController) Save(c *gin.Context) {
 	params := form.NewSMSConfigPayload()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -38,6 +44,7 @@ func (api SMSConfigController) Save(c *gin.Context) {
 	api.Success(c, nil)
 }
 
+// Test 使用指定的测试参数发送短信。
 func (api SMSConfigController) Test(c *gin.Context) {
 	params := form.NewSMSTestPayload()
 	if err := validator.CheckPostParams(c, &params); err != nil {

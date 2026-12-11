@@ -13,37 +13,39 @@ import (
 )
 
 const (
+	// requestLogTextMaxBytes 限制单个请求日志文本字段持久化时的字节数。
 	requestLogTextMaxBytes = 65535
-	truncatedAuditSuffix   = "...(truncated)"
+	// truncatedAuditSuffix 标识审计文本因超出存储上限被截短。
+	truncatedAuditSuffix = "...(truncated)"
 )
 
 // AuditLogSnapshot 表示请求结束时提取出的审计日志快照。
 type AuditLogSnapshot struct {
-	OccurredAt         time.Time `json:"occurred_at"`
-	RequestID          string    `json:"request_id"`
-	JwtID              string    `json:"jwt_id"`
-	OperatorID         uint      `json:"operator_id"`
-	OperatorAccount    string    `json:"operator_account"`
-	OperatorName       string    `json:"operator_name"`
-	IP                 string    `json:"ip"`
-	UserAgent          string    `json:"user_agent"`
-	OS                 string    `json:"os"`
-	Browser            string    `json:"browser"`
-	RequestKind        string    `json:"request_kind"`
-	Method             string    `json:"method"`
-	BaseURL            string    `json:"base_url"`
-	OperationName      string    `json:"operation_name"`
-	OperationStatus    int       `json:"operation_status"`
-	IsHighRisk         uint8     `json:"is_high_risk"`
-	RequestHeaders     string    `json:"request_headers"`
-	RequestQuery       string    `json:"request_query"`
-	RequestBody        string    `json:"request_body"`
-	ChangeDiff         string    `json:"change_diff"`
-	ResponseStatus     int       `json:"response_status"`
-	ResponseBody       string    `json:"response_body"`
-	ResponseHeader     string    `json:"response_header"`
-	ExecutionTimeUs    int64     `json:"execution_time_us"`
-	ExecutionTimeScope string    `json:"execution_time_scope"`
+	OccurredAt         time.Time `json:"occurred_at"`          // 请求审计事件发生时间
+	RequestID          string    `json:"request_id"`           // 用于串联同次请求的追踪 ID
+	JwtID              string    `json:"jwt_id"`               // 访问令牌的 jti，可用于定位发起请求的会话
+	OperatorID         uint      `json:"operator_id"`          // 执行操作的管理员 ID
+	OperatorAccount    string    `json:"operator_account"`     // 请求发生时的操作人账号
+	OperatorName       string    `json:"operator_name"`        // 请求发生时的操作人名称
+	IP                 string    `json:"ip"`                   // 客户端来源 IP
+	UserAgent          string    `json:"user_agent"`           // 客户端发送的 User-Agent
+	OS                 string    `json:"os"`                   // 客户端操作系统
+	Browser            string    `json:"browser"`              // 客户端浏览器
+	RequestKind        uint8     `json:"request_kind"`         // 请求类型，1=HTTP 请求，2=WebSocket 连接
+	Method             string    `json:"method"`               // 请求使用的 HTTP 方法
+	BaseURL            string    `json:"base_url"`             // 请求路径，不含查询参数
+	OperationName      string    `json:"operation_name"`       // 路由对应的业务操作名称
+	OperationStatus    int       `json:"operation_status"`     // 操作结果，0=成功，非零为业务错误码或未经统一包装的 HTTP 错误状态码
+	IsHighRisk         uint8     `json:"is_high_risk"`         // 风险标记，0=普通操作，1=高风险操作
+	RequestHeaders     string    `json:"request_headers"`      // 记录到审计日志的请求头
+	RequestQuery       string    `json:"request_query"`        // 记录到审计日志的查询参数
+	RequestBody        string    `json:"request_body"`         // 记录到审计日志的请求正文
+	ChangeDiff         string    `json:"change_diff"`          // 本次操作产生的字段变更快照
+	ResponseStatus     int       `json:"response_status"`      // 实际写出的 HTTP 状态码
+	ResponseBody       string    `json:"response_body"`        // 记录到审计日志的响应正文
+	ResponseHeader     string    `json:"response_header"`      // 记录到审计日志的响应头
+	ExecutionTimeUs    int64     `json:"execution_time_us"`    // 按 ExecutionTimeScope 计算的耗时，单位为微秒
+	ExecutionTimeScope uint8     `json:"execution_time_scope"` // 耗时口径，1=请求处理，2=连接存续，3=不统计
 }
 
 // PersistAuditLog 将请求审计日志快照写入数据库。
@@ -93,6 +95,7 @@ func PersistAuditLogsBatch(ctx context.Context, snapshots []*AuditLogSnapshot) e
 	return persistAuditLogsBatchWithDB(ctx, db, rows)
 }
 
+// persistAuditLogWithDB 按请求标识幂等写入一条审计日志快照。
 func persistAuditLogWithDB(ctx context.Context, db *gorm.DB, snapshot *AuditLogSnapshot) error {
 	if db == nil || snapshot == nil || snapshot.RequestID == "" {
 		return nil
@@ -103,6 +106,7 @@ func persistAuditLogWithDB(ctx context.Context, db *gorm.DB, snapshot *AuditLogS
 	return db.Clauses(requestLogIdempotentUpsert()).Create(snapshotToRequestLog(snapshot)).Error
 }
 
+// persistAuditLogsBatchWithDB 在同一事务中分批幂等写入审计日志，避免批次部分提交。
 func persistAuditLogsBatchWithDB(ctx context.Context, db *gorm.DB, rows []*model.RequestLogs) error {
 	if db == nil || len(rows) == 0 {
 		return nil
@@ -147,7 +151,7 @@ func snapshotToRequestLog(snapshot *AuditLogSnapshot) *model.RequestLogs {
 	requestLog.UserAgent = truncateAuditRunes(snapshot.UserAgent, 1024)
 	requestLog.OS = truncateAuditRunes(snapshot.OS, 50)
 	requestLog.Browser = truncateAuditRunes(snapshot.Browser, 50)
-	requestLog.RequestKind = truncateAuditRunes(snapshot.RequestKind, 16)
+	requestLog.RequestKind = snapshot.RequestKind
 	requestLog.Method = truncateAuditRunes(snapshot.Method, 10)
 	requestLog.BaseURL = truncateAuditRunes(snapshot.BaseURL, 160)
 	requestLog.OperationName = truncateAuditRunes(snapshot.OperationName, 255)
@@ -163,7 +167,7 @@ func snapshotToRequestLog(snapshot *AuditLogSnapshot) *model.RequestLogs {
 	requestLog.ResponseBody = truncateAuditBytes(snapshot.ResponseBody, requestLogTextMaxBytes)
 	requestLog.ResponseHeader = truncateAuditBytes(snapshot.ResponseHeader, requestLogTextMaxBytes)
 	requestLog.ExecutionTimeUs = snapshot.ExecutionTimeUs
-	requestLog.ExecutionTimeScope = truncateAuditRunes(snapshot.ExecutionTimeScope, 16)
+	requestLog.ExecutionTimeScope = snapshot.ExecutionTimeScope
 	return requestLog
 }
 

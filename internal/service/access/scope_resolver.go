@@ -8,11 +8,11 @@ import (
 
 // PermissionChangeScope 描述一次业务变更影响的权限对象范围。
 type PermissionChangeScope struct {
-	APIIDs        []uint
-	MenuIDs       []uint
-	RoleIDs       []uint
-	DepartmentIDs []uint
-	UserIDs       []uint
+	APIIDs        []uint // 本次变更涉及的接口记录 ID
+	MenuIDs       []uint // 直接或经接口绑定受到影响的菜单 ID
+	RoleIDs       []uint // 发生变更的角色 ID，用于查找经个人、部门或岗位获得这些角色的用户
+	DepartmentIDs []uint // 需展开关联用户的部门 ID
+	UserIDs       []uint // 调用方已确定受影响的管理员 ID，解析时还会合并间接受影响的用户
 }
 
 // AffectedUsersResolver 负责将资源变更转换成受影响用户集合。
@@ -77,6 +77,7 @@ func (r *AffectedUsersResolver) Resolve(scope PermissionChangeScope, tx ...*gorm
 	return UniqueUintSlice(userSet), nil
 }
 
+// userIDsByRoles 找出直接绑定角色、经所属部门或经岗位获得这些角色的用户。
 func (r *AffectedUsersResolver) userIDsByRoles(roleIDs []uint, tx ...*gorm.DB) ([]uint, error) {
 	roleIDs = UniqueUintSlice(roleIDs)
 	if len(roleIDs) == 0 {
@@ -101,9 +102,18 @@ func (r *AffectedUsersResolver) userIDsByRoles(roleIDs []uint, tx ...*gorm.DB) (
 	if err != nil {
 		return nil, err
 	}
-	if len(deptIDs) == 0 {
-		return userIDs, nil
+	db, err := roleMapModel.GetDB()
+	if err != nil {
+		return nil, err
 	}
+	var positionUsers []uint
+	// 角色刚被禁用或删除时仍须找到旧任职人，才能撤销之前生成的策略。
+	if err := db.Table("admin_user_position_map AS assignment").
+		Joins("JOIN position_role_map AS pr ON pr.position_id = assignment.position_id").
+		Where("pr.role_id IN ?", roleIDs).Distinct().Pluck("assignment.uid", &positionUsers).Error; err != nil {
+		return nil, err
+	}
+	userIDs = append(userIDs, positionUsers...)
 
 	deptUserIDs, err := deptMapModel.UidsByDeptIds(deptIDs)
 	if err != nil {

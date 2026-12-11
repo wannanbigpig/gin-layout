@@ -139,6 +139,7 @@ Supported subcommands:
 
 - `api-route`
   - scans the declarative route tree and rebuilds the `api` route table
+  - registers the Show hidden folders permission (`file:showHidden`) under File Resources so administrators can grant it to roles
   - `api.is_auth` is a compatibility projection of route security policies and is updated only by this sync path; API permission editing only maintains name, description, and sort
 - `rebuild-user-permissions`
   - rebuilds final user API permissions from database relationships
@@ -264,14 +265,13 @@ Built-in task definitions are centralized in [internal/cron/registry.go](/Users/
 
 | Code | Kind | Queue / Cron | Default status | Purpose |
 | --- | --- | --- | --- | --- |
-| `audit:request_log.write` | `async` | `audit` | enabled | persist request audit logs asynchronously |
-| `export:request-log` | `async` | `export` | enabled | export request logs to CSV |
-| `export:file-list` | `async` | `export` | enabled | export file resources to CSV |
-| `cron:demo` | `cron` | `0/5 * * * * *` | controlled by `task.cron_demo_enabled` | development demo task |
-| `cron:reset-system-data` | `cron` | `0 0 2 * * *` | disabled by default | high-risk system reinitialization task; only defaults to enabled when `app.enable_reset_system_cron=true` |
-| `cron:file-access-flush` | `cron` | `0 * * * * *` | enabled | flush file access timestamps from Redis to DB |
-| `cron:clean-expired-files` | `cron` | `0 0 3 * * *` | enabled | clean expired temporary export/upload files |
-| `cron:clean-audit-logs` | `cron` | `0 0 4 * * *` | enabled | clean request/login logs past retention |
+| `audit:request_log.write` | 1 (async) | `audit` | enabled | persist request audit logs asynchronously |
+| `export:request-log` | 1 (async) | `export` | enabled | export request logs to CSV |
+| `export:file-list` | 1 (async) | `export` | enabled | export file resources to CSV |
+| `cron:demo` | 2 (cron) | `0/5 * * * * *` | controlled by `task.cron_demo_enabled` | development demo task |
+| `cron:file-access-flush` | 2 (cron) | `0 * * * * *` | enabled | flush file access timestamps from Redis to DB |
+| `cron:clean-expired-files` | 2 (cron) | `0 0 3 * * *` | enabled | clean expired temporary export/upload files |
+| `cron:clean-audit-logs` | 2 (cron) | `0 0 4 * * *` | enabled | clean request/login logs past retention |
 
 ### Available Methods
 
@@ -320,7 +320,7 @@ schedule.Call("heartbeat", heartbeat).
 
 1. Prepare the task function in the business layer.
 2. Register its handler in [registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go).
-3. Add a `kind=cron` task definition to `BuiltinTaskDefinitions`.
+3. Add a `kind=model.TaskKindCron` task definition to `BuiltinTaskDefinitions`.
 4. Run `go run main.go -c ./config.yaml command task scan-cron` to compare built-in definitions with the DB mirror.
 5. Run `go run main.go -c ./config.yaml command task sync-definitions` to sync the new definition.
 6. Confirm `status/cron_spec` in the admin UI. The cron process refreshes via notification, with periodic reconcile as a fallback.
@@ -578,7 +578,6 @@ Recommended split by responsibility:
 
 Use `cron` for:
 
-- resetting system data every day
 - clearing cache every hour
 - syncing statistics every 5 minutes
 

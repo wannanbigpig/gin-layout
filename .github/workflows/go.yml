@@ -117,8 +117,6 @@ jobs:
             app_env: local
             debug: true
             language: zh_CN
-            rate_limit_enabled: false
-            login_rate_limit_enabled: false
           jwt:
             ttl: 7200
             refresh_ttl: 3600
@@ -147,11 +145,6 @@ jobs:
           storage:
             active_driver: local
           YAML
-
-      - name: Initialize MySQL schema and seed data
-        run: go run main.go -c ./config.test.yaml command init-system -y --backup-confirmed --confirm-database go_layout_test
-        env:
-          GO_LAYOUT_MIGRATIONS_PATH: ${{ github.workspace }}/data/migrations
 
       - name: Full test coverage
         run: make test-coverage

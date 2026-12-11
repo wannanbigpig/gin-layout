@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+// websocketAudits 跟踪尚未完成的 WebSocket 断连审计，供停服时等待日志入队。
 var websocketAudits sync.WaitGroup
 
 // BeginWebSocketAudit 在 Hijack 前登记请求，完成函数必须在断连审计入队后调用。

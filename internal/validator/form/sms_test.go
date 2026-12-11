@@ -16,7 +16,7 @@ func TestSMSTestPayloadAcceptsCompleteDraftConfig(t *testing.T) {
 			"enabled":true,
 			"providers":{"aliyun":{"enabled":true,"access_key_id":"id","access_key_secret":"********","endpoint":"https://dysmsapi.aliyuncs.com"}},
 			"templates":{"aliyun":{"login_otp":{"sign_name":"Gin Layout","template_code":"SMS_LOGIN","variables":["code"]}}},
-			"routes":{"login_otp":{"provider":"aliyun","template":"login_otp"}},
+			"routes":{"1":{"provider":"aliyun","template":"login_otp"}},
 			"otp":{"ttl_seconds":300,"resend_interval_seconds":60,"max_attempts":5,"ip_limit_per_10_minutes":10,"phone_daily_limit":20,"global_daily_limit":1000}
 		}
 	}`

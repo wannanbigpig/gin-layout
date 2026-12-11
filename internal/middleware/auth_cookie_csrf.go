@@ -9,6 +9,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/response"
 )
 
+// csrfRequestedWithValue 刷新 Cookie 端点要求的 X-Requested-With 请求头值。
 const csrfRequestedWithValue = "XMLHttpRequest"
 
 // AuthCookieCSRFGuard 为仅依赖 HttpOnly Cookie 的认证接口提供最小 CSRF 防护。

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 )
 
+// maskHeaders 按给定的敏感字段处理 HTTP 头并编码为 JSON。
 func maskHeaders(headers http.Header, sensitiveFields map[string]bool) string {
 	if len(headers) == 0 {
 		return "{}"
@@ -101,6 +102,7 @@ func MaskQueryString(queryString string) string {
 	return maskedValues.Encode()
 }
 
+// maskJSONBytes 解析 JSON 正文，递归遮盖敏感值后重新编码。
 func maskJSONBytes(bodyBytes []byte, sensitiveFields map[string]bool) string {
 	var data interface{}
 	decoder := json.NewDecoder(bytes.NewReader(bodyBytes))
@@ -117,6 +119,7 @@ func maskJSONBytes(bodyBytes []byte, sensitiveFields map[string]bool) string {
 	return string(maskedBytes)
 }
 
+// maskStringSlice 按脱敏规则处理同一字段的多个字符串值。
 func maskStringSlice(values []string, fn func(string) string) []string {
 	masked := make([]string, len(values))
 	for i, value := range values {
@@ -125,6 +128,7 @@ func maskStringSlice(values []string, fn func(string) string) []string {
 	return masked
 }
 
+// isValidUTF8 判断正文能否按 UTF-8 文本读取。
 func isValidUTF8(data []byte) bool {
 	return len(data) == 0 || len(string(data)) == len(data) && utf8.Valid(data)
 }

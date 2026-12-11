@@ -8,6 +8,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestExportFinalizesAfterExecutionDeadline 执行超时后仍可写入超时或待重试状态，只有终态记录才填写完成时间。
 func TestExportFinalizesAfterExecutionDeadline(t *testing.T) {
 	for _, retry := range []bool{false, true} {
 		t.Run(map[bool]string{false: "final attempt", true: "automatic retry"}[retry], func(t *testing.T) {
@@ -22,12 +23,12 @@ func TestExportFinalizesAfterExecutionDeadline(t *testing.T) {
 			}
 			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 			defer cancel()
-			want := model.TaskRunStatusFailed
+			want := model.TaskRunStatusTimeout
 			if retry {
-				want = model.TaskRunStatusPending
-				err = s.MarkPendingForRetry(ctx, 1, ctx.Err())
+				want = model.TaskRunStatusRetrying
+				err = s.MarkRetrying(ctx, 1, ctx.Err())
 			} else {
-				err = s.MarkFailed(ctx, 1, ctx.Err())
+				err = s.MarkFailed(ctx, 1, model.TaskRunStatusTimeout, ctx.Err())
 			}
 			if err != nil {
 				t.Fatal(err)

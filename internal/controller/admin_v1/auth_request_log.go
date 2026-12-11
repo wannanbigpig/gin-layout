@@ -16,15 +16,20 @@ import (
 
 // RequestLogController 请求日志控制器
 type RequestLogController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
+// selfRequestLogService 个人操作日志控制器所需的查询能力。
 type selfRequestLogService interface {
+	// SetCtx 设置查询个人操作日志时使用的请求上下文。
 	SetCtx(*gin.Context)
+	// SelfList 按筛选条件分页查询指定用户自己的操作日志。
 	SelfList(*form.RequestLogList, uint) (*resources.Collection, error)
+	// SelfDetail 返回指定用户可查看的单条个人操作日志详情。
 	SelfDetail(uint, uint) (any, error)
 }
 
+// newSelfRequestLogService 为查询当前管理员自己的操作日志及详情创建日志服务。
 var newSelfRequestLogService = func() selfRequestLogService {
 	return audit.NewRequestLogService()
 }

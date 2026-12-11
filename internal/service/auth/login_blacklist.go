@@ -15,7 +15,6 @@ import (
 	"github.com/wannanbigpig/gin-layout/data"
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
-	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/token"
@@ -87,6 +86,7 @@ func (s *LoginService) Logout(accessToken string) error {
 	return nil
 }
 
+// RevokeRefreshToken 根据刷新令牌定位并撤销对应登录会话。
 func (s *LoginService) RevokeRefreshToken(refreshToken string, revokedCode uint8, revokedReason string) error {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
@@ -111,17 +111,9 @@ func (s *LoginService) RevokeRefreshToken(refreshToken string, revokedCode uint8
 func (s *LoginService) parseToken(accessToken string) (*token.AdminCustomClaims, error) {
 	claims := new(token.AdminCustomClaims)
 	secret := []byte(s.currentConfig().Jwt.SecretKey)
-	parsedToken, err := jwt.ParseWithClaims(accessToken, claims, func(jwtToken *jwt.Token) (interface{}, error) {
-		if _, ok := jwtToken.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", jwtToken.Header["alg"])
-		}
-		return secret, nil
-	}, jwt.WithSubject(global.PcAdminSubject), jwt.WithIssuer(global.Issuer))
-	if err != nil {
+	if err := token.ParseWithSecret(accessToken, claims, secret,
+		jwt.WithSubject(global.PcAdminSubject), jwt.WithIssuer(global.Issuer)); err != nil {
 		return nil, err
-	}
-	if !parsedToken.Valid {
-		return nil, e.NewBusinessError(e.NotLogin)
 	}
 	return claims, nil
 }
@@ -181,6 +173,7 @@ func (r *blacklistRedisReader) lookup(currentClient func() *redis.Client, exists
 	return found, err
 }
 
+// writeTokenToBlacklist 按令牌剩余有效期将 JWT 标识加入黑名单。
 func (s *LoginService) writeTokenToBlacklist(jwtID string, remainingTime time.Duration) error {
 	if jwtID == "" || remainingTime <= 0 {
 		return nil
@@ -211,9 +204,10 @@ func (s *LoginService) addTokensToBlacklist(loginLogs []model.AdminLoginLogs) er
 	}
 
 	now := time.Now().UTC()
+	// 按访问令牌生成黑名单键，TTL 取对应会话的剩余有效期。
 	type blacklistItem struct {
-		key string
-		ttl time.Duration
+		key string        // 被撤销令牌在 Redis 黑名单中的键
+		ttl time.Duration // 该黑名单记录的剩余保留时长
 	}
 	items := make([]blacklistItem, 0, len(loginLogs))
 	for _, item := range loginLogs {
@@ -268,14 +262,24 @@ func (s *LoginService) calculateRemainingTime(tokenExpires *utils.FormatDate, no
 
 // PreparedUserTokenRevocation 保存已在事务中撤销的会话，供提交后同步 Redis 和在线连接。
 type PreparedUserTokenRevocation struct {
-	userID        uint
-	revokedCode   uint8
-	revokedReason string
-	loginLogs     []model.AdminLoginLogs
+	userID        uint                   // 本次撤销会话的管理员 ID
+	revokedCode   uint8                  // 撤销原因，1=主动退出，2=强制下线，3=令牌刷新，4=禁用账号或设备，5=其他，6=本人变更登录凭据，7=管理员改密码
+	revokedReason string                 // 记录在登录日志中的撤销说明
+	loginLogs     []model.AdminLoginLogs // 事务内已标记为撤销的会话，提交后用于写黑名单
 }
 
 // PrepareUserTokenRevocation 在调用方事务内撤销数据库会话，避免账号变更提交后仍有可用 token 的窗口。
 func (s *LoginService) PrepareUserTokenRevocation(tx *gorm.DB, userID uint, revokedCode uint8, revokedReason string) (*PreparedUserTokenRevocation, error) {
+	return s.prepareUserTokenRevocation(tx, userID, revokedCode, revokedReason, false)
+}
+
+// PrepareUserTokenRevocationAfterAccountLock 依会话主键顺序撤销令牌，调用方须在建立普通读快照前锁定账号。
+func (s *LoginService) PrepareUserTokenRevocationAfterAccountLock(tx *gorm.DB, userID uint, revokedCode uint8, revokedReason string) (*PreparedUserTokenRevocation, error) {
+	return s.prepareUserTokenRevocation(tx, userID, revokedCode, revokedReason, true)
+}
+
+// prepareUserTokenRevocation 收集当前待撤销的会话，事务提交后使用同一批记录同步黑名单。
+func (s *LoginService) prepareUserTokenRevocation(tx *gorm.DB, userID uint, revokedCode uint8, revokedReason string, accountLockedBeforeSnapshot bool) (*PreparedUserTokenRevocation, error) {
 	prepared := &PreparedUserTokenRevocation{
 		userID:        userID,
 		revokedCode:   revokedCode,
@@ -294,7 +298,11 @@ func (s *LoginService) PrepareUserTokenRevocation(tx *gorm.DB, userID uint, revo
 		return nil, err
 	}
 
-	loginLogs, err := loginLog.FindActiveTokensByUserIdForUpdate(userID, time.Now().UTC())
+	lockSessions := loginLog.FindActiveTokensByUserIdForUpdate
+	if accountLockedBeforeSnapshot {
+		lockSessions = loginLog.LockActiveSessionsByID
+	}
+	loginLogs, err := lockSessions(userID, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +314,11 @@ func (s *LoginService) PrepareUserTokenRevocation(tx *gorm.DB, userID uint, revo
 
 	ctx, cancel := context.WithTimeout(context.Background(), revokeLogAsyncTimeout)
 	defer cancel()
-	if err := s.markLoginLogRowsRevoked(ctx, loginLogIDs, revokedCode, revokedReason, tx); err != nil {
+	if accountLockedBeforeSnapshot {
+		if err := loginLog.RevokeLockedAccountSessionsByID(ctx, loginLogIDs, userID, revokedCode, revokedReason, utils.FormatDate{Time: time.Now().UTC()}); err != nil {
+			return nil, err
+		}
+	} else if err := s.markLoginLogRowsRevoked(ctx, loginLogIDs, revokedCode, revokedReason, tx); err != nil {
 		return nil, err
 	}
 	return prepared, nil
@@ -358,6 +370,7 @@ func (s *LoginService) kickSession(userID uint, sessionID string, code int, reas
 	})
 }
 
+// collectLoginLogIDs 提取登录记录中有效的主键，供批量撤销使用。
 func collectLoginLogIDs(loginLogs []model.AdminLoginLogs) []uint {
 	ids := make([]uint, 0, len(loginLogs))
 	for _, item := range loginLogs {

@@ -11,13 +11,14 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/sms"
 )
 
+// TestReminderSMSGlobalDisablePreservesPendingAndRetry 验证关闭全局短信开关时保留待发与待重试记录，重新开启后继续投递。
 func TestReminderSMSGlobalDisablePreservesPendingAndRetry(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.Local)
 	seedReminderUser(t, db, 7, model.AdminUserStatusEnabled)
 	seedReminderPreference(t, db, 7, false, true)
-	for _, status := range []string{model.SMSDeliveryStatusPending, model.SMSDeliveryStatusRetryWait} {
-		item := seedReminderTodo(t, db, 7, status, model.TodoStatusPending, now.Add(time.Hour))
+	for _, status := range []uint8{model.SMSDeliveryStatusPending, model.SMSDeliveryStatusRetryWait} {
+		item := seedReminderTodo(t, db, 7, fmt.Sprint(status), model.TodoStatusPending, now.Add(time.Hour))
 		if _, err := persistTodoSMSDelivery(db, item, now); err != nil {
 			t.Fatal(err)
 		}
@@ -51,6 +52,7 @@ func TestReminderSMSGlobalDisablePreservesPendingAndRetry(t *testing.T) {
 	}
 }
 
+// TestReminderSMSLocalRejectionDoesNotBecomeUnknown 验证可确定未发送的本地拒绝不会被标记为发送结果未知。
 func TestReminderSMSLocalRejectionDoesNotBecomeUnknown(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Now()
@@ -60,7 +62,7 @@ func TestReminderSMSLocalRejectionDoesNotBecomeUnknown(t *testing.T) {
 	if _, err := persistTodoSMSDelivery(db, item, now); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher, err := sms.NewDispatcher(sms.Config{Routes: map[string]sms.Route{}}, nil)
+	dispatcher, err := sms.NewDispatcher(sms.Config{Routes: map[uint8]sms.Route{}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +76,11 @@ func TestReminderSMSLocalRejectionDoesNotBecomeUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	if delivery.Status != model.SMSDeliveryStatusRetryWait {
-		t.Fatalf("local rejection status=%s", delivery.Status)
+		t.Fatalf("local rejection status=%d", delivery.Status)
 	}
 }
 
+// TestReminderSMSShortenedLeadDefersWithoutLosingCycle 验证缩短提前量后暂缓原有投递并保留尝试次数，到达新窗口才继续处理。
 func TestReminderSMSShortenedLeadDefersWithoutLosingCycle(t *testing.T) {
 	for _, retry := range []bool{false, true} {
 		for _, lead := range []int{0, 30} {
@@ -137,7 +140,7 @@ func TestReminderSMSShortenedLeadDefersWithoutLosingCycle(t *testing.T) {
 					if err := db.Where("business_id = ? AND status = ?", item.ID, model.SMSDeliveryStatusAccepted).First(&overdue).Error; err != nil {
 						t.Fatal(err)
 					}
-					if overdue.BusinessVersion != todoSMSBusinessVersion(item.DueAt.Time, "overdue") {
+					if overdue.BusinessVersion != todoSMSBusinessVersion(item.DueAt.Time, model.MessageTopicTodoOverdue) {
 						t.Fatalf("unexpected cycle %+v", overdue)
 					}
 				} else if old.Status != model.SMSDeliveryStatusAccepted || old.AttemptCount != wantAttempts+1 {
@@ -148,6 +151,7 @@ func TestReminderSMSShortenedLeadDefersWithoutLosingCycle(t *testing.T) {
 	}
 }
 
+// TestReminderSMSDeferredPageDoesNotStarveReadyDelivery 验证一页延后投递的短信不会阻塞后续已到发送时间的提醒。
 func TestReminderSMSDeferredPageDoesNotStarveReadyDelivery(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Now()
@@ -188,6 +192,7 @@ func TestReminderSMSDeferredPageDoesNotStarveReadyDelivery(t *testing.T) {
 	}
 }
 
+// TestReminderSMSDeferredCycleRechecksIncreasedLead 验证增加提前量后重新评估已暂缓的提醒，重新进入窗口即可发送。
 func TestReminderSMSDeferredCycleRechecksIncreasedLead(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Now()

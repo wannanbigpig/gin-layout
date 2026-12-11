@@ -18,13 +18,15 @@ import (
 )
 
 const (
+	// maxDeptLevel 限定部门树的最大层级。
 	maxDeptLevel = 5
-	deptRootPid  = 0
+	// deptRootPid 表示部门位于组织树根级，父部门 ID 为 0。
+	deptRootPid = 0
 )
 
 // DeptService 处理部门的增删改查和角色绑定。
 type DeptService struct {
-	service.Base
+	service.Base // 当前请求上下文及操作管理员身份
 }
 
 // NewDeptService 创建部门服务实例。
@@ -81,24 +83,7 @@ func (s *DeptService) Update(params *form.UpdateDept) error {
 
 // Delete 删除部门。
 func (s *DeptService) Delete(id uint) error {
-	dept := model.NewDepartment()
-	if err := dept.GetById(id); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return e.NewBusinessError(e.DepartmentNotFound)
-		}
-		return err
-	}
-	if dept.ID == 0 {
-		return e.NewBusinessError(e.DepartmentNotFound)
-	}
-	if access.NewSystemDefaultsService().IsProtectedDepartment(dept) {
-		return e.NewBusinessError(e.DepartmentCannotDelete, "系统内置部门不能删除")
-	}
-	if dept.ChildrenNum > 0 {
-		return e.NewBusinessError(e.DepartmentHasChildren)
-	}
-
-	return s.executeDeleteTransaction(dept, id)
+	return s.executeDeleteTransaction(model.NewDepartment(), id)
 }
 
 // Detail 获取部门详情。
@@ -140,8 +125,26 @@ func (s *DeptService) BindRole(params *form.DeptBindRole) error {
 	}
 	var affectedUserIDs []uint
 	err = access.NewPermissionSyncCoordinator().RunAfterCommitWithCode(db, e.FAILURE, func(tx *gorm.DB) error {
+		if c := s.GetCtx(); c != nil && c.Request != nil {
+			if err := access.NewDataScopeFilter().AuthorizeDepartmentRoleWrite(c.Request.Context(), tx, s.GetAdminUserId()); err != nil {
+				return err
+			}
+		}
+		var current model.Department
+		if err := tx.First(&current, params.DeptId).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return e.NewBusinessError(e.DepartmentNotFound)
+			}
+			return err
+		}
+		roleModel := model.NewRole()
+		roleModel.SetDB(tx)
+		currentIDs, err := model.VerifyExistingIDs(roleModel, roleIds)
+		if err != nil {
+			return err
+		}
 		var updateErr error
-		affectedUserIDs, updateErr = s.updateDeptRole(deptModel.ID, roleIds, tx)
+		affectedUserIDs, updateErr = s.updateDeptRole(deptModel.ID, currentIDs, tx)
 		return updateErr
 	})
 	if err != nil {

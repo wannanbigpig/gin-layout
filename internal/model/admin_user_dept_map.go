@@ -2,11 +2,12 @@ package model
 
 // AdminUserDeptMap 管理员用户部门关系表
 type AdminUserDeptMap struct {
-	BaseModel
-	Uid    uint `json:"uid"`     // admin_user用户ID
-	DeptId uint `json:"dept_id"` // 部门ID
+	BaseModel      // 记录主键、创建及更新时间
+	Uid       uint `json:"uid"`     // 关联管理员 ID，对应 admin_user.id
+	DeptId    uint `json:"dept_id"` // 部门ID
 }
 
+// NewAdminUserDeptMap 创建管理员部门关联模型，并将通用模型方法绑定到该实例。
 func NewAdminUserDeptMap() *AdminUserDeptMap {
 	return BindModel(&AdminUserDeptMap{})
 }
@@ -16,6 +17,7 @@ func (m *AdminUserDeptMap) TableName() string {
 	return "admin_user_department_map"
 }
 
+// CreateBatch 批量保存管理员与部门的直接关联。
 func (m *AdminUserDeptMap) CreateBatch(mappings []*AdminUserDeptMap) error {
 	db, err := m.GetDB()
 	if err != nil {
@@ -63,9 +65,10 @@ func (m *AdminUserDeptMap) UserDeptMapByUids(uids []uint) (map[uint][]uint, []ui
 	if err != nil {
 		return nil, nil, err
 	}
+	// row 只读取管理员与其所属部门的关联 ID，供批量查询分组。
 	type row struct {
-		Uid    uint
-		DeptId uint
+		Uid    uint // 直接绑定关系所属的管理员 ID
+		DeptId uint // 直接绑定关系所涉及的部门 ID
 	}
 	var rows []row
 	if err := db.Table(m.TableName()).Select("uid,dept_id").Where("uid IN ?", uids).Scan(&rows).Error; err != nil {

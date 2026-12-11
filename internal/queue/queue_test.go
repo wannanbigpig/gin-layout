@@ -22,6 +22,7 @@ func (p testPayload) Validate() error {
 
 type stubPublisher struct {
 	lastJob Job
+	closed  int
 }
 
 type stubInspector struct {
@@ -34,12 +35,23 @@ type stubInspector struct {
 	statsErr     error
 	allStats     []*QueueStats
 	allStatsErr  error
+	closed       int
 }
 
 func (s *stubPublisher) Enqueue(ctx context.Context, job Job) (JobInfo, error) {
 	_ = ctx
 	s.lastJob = job
 	return JobInfo{ID: "job-1", Queue: job.Queue(), Type: job.Type()}, nil
+}
+
+func (s *stubPublisher) Close() error {
+	s.closed++
+	return nil
+}
+
+func (s *stubInspector) Close() error {
+	s.closed++
+	return nil
 }
 
 func (s *stubInspector) DeleteTask(ctx context.Context, queueName, taskID string) error {
@@ -64,6 +76,10 @@ func (s *stubInspector) GetQueueStats(ctx context.Context, queueName string) (*Q
 		return nil, s.statsErr
 	}
 	return s.stats, nil
+}
+
+func (s *stubInspector) GetActiveTaskAttempt(context.Context, string, string, string) (int, error) {
+	return 0, nil
 }
 
 func (s *stubInspector) GetAllQueueStats(ctx context.Context) ([]*QueueStats, error) {
@@ -136,6 +152,34 @@ func TestRegisterJSONReturnsSkipRetryForInvalidPayload(t *testing.T) {
 	}
 	if !errors.Is(err, ErrSkipRetry) {
 		t.Fatalf("expected skip retry error, got %v", err)
+	}
+}
+
+func TestReinitializingQueueClientsClosesPreviousClients(t *testing.T) {
+	firstPublisher, nextPublisher := &stubPublisher{}, &stubPublisher{}
+	firstInspector, nextInspector := &stubInspector{}, &stubInspector{}
+	t.Cleanup(SetPublisherForTesting(firstPublisher))
+	t.Cleanup(SetInspectorForTesting(firstInspector))
+	publisherFactory, inspectorFactory := activePublisherF, activeInspectorF
+	t.Cleanup(func() {
+		RegisterPublisherFactory(publisherFactory)
+		RegisterInspectorFactory(inspectorFactory)
+	})
+	RegisterPublisherFactory(func(*config.Conf) (Publisher, error) { return nextPublisher, nil })
+	RegisterInspectorFactory(func(*config.Conf) (Inspector, error) { return nextInspector, nil })
+	cfg := &config.Conf{Queue: autoload.QueueConfig{Enable: true}}
+	if err := errors.Join(InitPublisher(cfg), InitInspector(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if firstPublisher.closed != 1 || firstInspector.closed != 1 ||
+		PublisherOrNil() != nextPublisher || InspectorOrNil() != nextInspector {
+		t.Fatal("reinitialization must close previous clients and keep the replacements active")
+	}
+	if err := errors.Join(Shutdown(), Shutdown()); err != nil {
+		t.Fatal(err)
+	}
+	if nextPublisher.closed != 1 || nextInspector.closed != 1 || PublisherOrNil() != nil || InspectorOrNil() != nil {
+		t.Fatal("disable must close each client once and clear the references")
 	}
 }
 

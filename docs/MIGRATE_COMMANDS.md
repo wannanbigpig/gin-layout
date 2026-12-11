@@ -7,7 +7,7 @@
 - `create/check/up/down/goto/force/version` 的具体用法
 - 常见执行建议与注意事项
 
-命令入口注册于 [cmd/command/command.go](/Users/liuml/data/go/src/go-layout/cmd/command/command.go)，具体实现位于 [internal/console/migrate/migrate.go](/Users/liuml/data/go/src/go-layout/internal/console/migrate/migrate.go)。
+命令入口注册于 [cmd/command/command.go](../cmd/command/command.go)，具体实现位于 [internal/console/migrate/migrate.go](../internal/console/migrate/migrate.go)。
 
 ## 设计原则
 
@@ -247,6 +247,8 @@ go run main.go -c ./config.yaml command migrate --path ./data/migrations up
 
 ## 推荐工作流
 
+以下流程适用于新空库或已确认采用 v0.11.0 基准的库。v0.10.x 及更早版本没有原地升级路径，游标相同也可能对应不同结构。需要保留数据时继续使用旧版本，禁止通过 `force` 切换基准。[v0.11.0 数据库迁移与回滚](upgrades/0.11.0.md)
+
 ### 新增迁移
 
 ```bash
@@ -279,6 +281,6 @@ go run main.go -c ./config.yaml command migrate force <version>
 
 ## 参考
 
-- [README.md](/Users/liuml/data/go/src/go-layout/README.md)
-- [docs/COMMANDS_AND_TASKS.md](/Users/liuml/data/go/src/go-layout/docs/COMMANDS_AND_TASKS.md)
+- [README.md](../README.md)
+- [docs/COMMANDS_AND_TASKS.md](./COMMANDS_AND_TASKS.md)
 - [golang-migrate 官方文档](https://github.com/golang-migrate/migrate/blob/master/cmd/migrate/README.md)

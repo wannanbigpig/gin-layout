@@ -7,13 +7,18 @@ import (
 	"strings"
 )
 
+// versionPattern 拆分发布版本的主、次、补丁号和可选的预发布标识。
 var versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?$`)
 
+// semVersion 保存语义化版本的三个数字分量及预发布标识，供发布检查比较。
 type semVersion struct {
+	// 依次保存主版本、次版本和补丁版本号。
 	core [3]int
-	pre  string
+	// 预发布标识，参与同一正式版本下的优先级比较。
+	pre string
 }
 
+// parseVersion 解析用于发布比较的语义化版本号及其预发布标识。
 func parseVersion(value string) (semVersion, error) {
 	var result semVersion
 	match := versionPattern.FindStringSubmatch(value)
@@ -38,6 +43,7 @@ func parseVersion(value string) (semVersion, error) {
 	return result, nil
 }
 
+// isNumeric 判断版本标识是否完全由十进制数字组成。
 func isNumeric(value string) bool {
 	for _, char := range value {
 		if char < '0' || char > '9' {
@@ -47,6 +53,7 @@ func isNumeric(value string) bool {
 	return value != ""
 }
 
+// compareVersions 按语义化版本顺序比较两个版本，返回负数、零或正数。
 func compareVersions(a, b semVersion) int {
 	for i := range a.core {
 		if a.core[i] < b.core[i] {

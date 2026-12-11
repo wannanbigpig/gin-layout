@@ -60,6 +60,9 @@ func testMessages() { mergeZhCNText(map[int]string{UserPasswordWrong: "测试文
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(bytes), "/* eslint-disable */") {
+		t.Fatal("generated TypeScript disables all ESLint rules")
+	}
 	for _, expected := range []string{"/** 所选版本的密码说明 */", "UserPasswordWrong: 20001,", "export type ErrorCodeName = keyof typeof ErrorCode"} {
 		if !strings.Contains(string(bytes), expected) {
 			t.Fatalf("generated TypeScript missing %q", expected)

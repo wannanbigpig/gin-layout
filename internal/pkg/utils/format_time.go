@@ -9,10 +9,11 @@ import (
 
 // FormatDate 为时间字段提供统一的 JSON/SQL 编解码行为。
 type FormatDate struct {
-	time.Time
+	time.Time // JSON 和 SQL 编解码所使用的原始时间值。
 }
 
 const (
+	// timeFormat 日期时间的序列化和解析格式。
 	timeFormat = "2006-01-02 15:04:05"
 )
 

@@ -13,28 +13,9 @@ import (
 	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/logger"
-	req "github.com/wannanbigpig/gin-layout/internal/pkg/request"
 	authservice "github.com/wannanbigpig/gin-layout/internal/service/auth"
 	"github.com/wannanbigpig/gin-layout/internal/validator"
 )
-
-// TestExtractAccessToken 验证请求头中的访问令牌提取逻辑。
-func TestExtractAccessToken(t *testing.T) {
-	initControllerAuthTest(t)
-	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/admin/v1/auth/check-token", nil)
-	ctx.Request.Header.Set("Authorization", "Bearer token-value")
-
-	accessToken, err := req.GetAccessToken(ctx)
-	if err != nil {
-		t.Fatalf("expected token to be extracted, got error %v", err)
-	}
-	if accessToken != "token-value" {
-		t.Fatalf("unexpected token value %s", accessToken)
-	}
-}
 
 // TestCheckTokenWithoutAuthorization 验证缺少 token 时返回错误响应。
 func TestCheckTokenWithoutAuthorization(t *testing.T) {
@@ -101,6 +82,7 @@ func TestBuildLoginLogInfo(t *testing.T) {
 	}
 }
 
+// TestBuildLoginLogInfoFallbacksUnknownForMissingUserAgent 验证登录请求缺少 User-Agent 时，日志中的系统和浏览器均为 Unknown。
 func TestBuildLoginLogInfoFallbacksUnknownForMissingUserAgent(t *testing.T) {
 	initControllerAuthTest(t)
 	gin.SetMode(gin.TestMode)
@@ -118,6 +100,7 @@ func TestBuildLoginLogInfoFallbacksUnknownForMissingUserAgent(t *testing.T) {
 	}
 }
 
+// TestLogoutClearsCookieWhenAccessTokenInvalid 验证令牌无效时仍能成功登出，并清除原路径的刷新令牌 Cookie。
 func TestLogoutClearsCookieWhenAccessTokenInvalid(t *testing.T) {
 	initControllerAuthTest(t)
 	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {

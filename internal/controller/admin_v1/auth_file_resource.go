@@ -19,20 +19,27 @@ import (
 
 // FileResourceController 文件资源管理控制器。
 type FileResourceController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
+// fileAuditMutationService 文件控制器写入资源并取得前后审计快照所需的服务接口。
 type fileAuditMutationService interface {
+	// UpdateFileWithAudit 修改文件属性，并返回更新结果及审计用的前后快照。
 	UpdateFileWithAudit(params *form.FileUpdate) (any, service.FileAuditDiff[[]service.FileAuditSnapshot], error)
+	// UpdateFolderWithAudit 更新目录属性，并返回目录详情及审计用的前后快照。
 	UpdateFolderWithAudit(params *form.FileFolderUpdate, uid uint) (*resources.FileFolderResources, service.FileAuditDiff[*service.FileFolderAuditSnapshot], error)
+	// MoveFolderWithAudit 将目录移至目标父目录，同时提供变更前后的目录快照。
 	MoveFolderWithAudit(params *form.FileFolderMove, uid uint) (*resources.FileFolderResources, service.FileAuditDiff[*service.FileFolderAuditSnapshot], error)
+	// MoveFilesWithAudit 批量移动文件，并返回移动结果及前后文件快照。
 	MoveFilesWithAudit(params *form.FileMove) (*resources.FileMoveResult, service.FileAuditDiff[[]service.FileAuditSnapshot], error)
 }
 
+// newFileAuditMutationService 为文件和文件夹的编辑、移动操作创建能返回审计差异的服务。
 var newFileAuditMutationService = func() fileAuditMutationService {
 	return service.NewFileResourceService()
 }
 
+// newFileMultipartInitService 创建用于初始化分片上传的文件资源服务。
 var newFileMultipartInitService = func() *service.FileResourceService {
 	return service.NewFileResourceService()
 }
@@ -51,10 +58,12 @@ func (api FileResourceController) FolderStats(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// NewFileResourceController 创建管理文件、目录及上传操作的控制器。
 func NewFileResourceController() *FileResourceController {
 	return &FileResourceController{}
 }
 
+// setFileAuditResult 将文件操作名称和执行结果写入当前请求的审计差异。
 func setFileAuditResult(c *gin.Context, action string, result any) {
 	middleware.SetAuditChangeDiff(c, nil, gin.H{
 		"action": action,
@@ -62,6 +71,7 @@ func setFileAuditResult(c *gin.Context, action string, result any) {
 	})
 }
 
+// setFileAuditChange 将文件操作前后的快照写入当前请求的审计差异。
 func setFileAuditChange(c *gin.Context, action string, before any, after any) {
 	middleware.SetAuditChangeDiff(c,
 		gin.H{"action": action, "value": before},
@@ -69,6 +79,7 @@ func setFileAuditChange(c *gin.Context, action string, before any, after any) {
 	)
 }
 
+// fileAuditSummary 从文件资源中提取标识、名称、目录和可见性供审计记录使用。
 func fileAuditSummary(file *resources.FileResourceResources) gin.H {
 	if file == nil {
 		return gin.H{}
@@ -82,6 +93,7 @@ func fileAuditSummary(file *resources.FileResourceResources) gin.H {
 	}
 }
 
+// fileAuditBatchSummary 汇总本地批量上传的成功数、失败数及文件 ID。
 func fileAuditBatchSummary(result *resources.FileLocalUploadBatchResult) gin.H {
 	if result == nil {
 		return gin.H{}
@@ -95,6 +107,7 @@ func fileAuditBatchSummary(result *resources.FileLocalUploadBatchResult) gin.H {
 	return gin.H{"total": result.Total, "success": result.Success, "failed": result.Failed, "file_ids": ids}
 }
 
+// fileAuditCompleteBatchSummary 汇总批量直传确认结果和已生成的文件 ID。
 func fileAuditCompleteBatchSummary(result *resources.FileUploadCompleteBatchResult) gin.H {
 	if result == nil {
 		return gin.H{}
@@ -114,6 +127,18 @@ func (api FileResourceController) List(c *gin.Context) {
 	if err := validator.CheckQueryParams(c, &params); err != nil {
 		return
 	}
+	if !api.allowHiddenFolders(c, params.IncludeHidden) {
+		return
+	}
+	if params.ArticleAttachable == global.Yes {
+		user := api.GetCurrentAdminUserSnapshot(c)
+		if user == nil {
+			api.FailCode(c, pkgErrors.NotLogin)
+			return
+		}
+		params.AttachmentOwnerID = user.ID
+		params.IsDeleted = new(uint8)
+	}
 
 	result, err := service.NewFileResourceService().List(params)
 	if err != nil {
@@ -121,6 +146,26 @@ func (api FileResourceController) List(c *gin.Context) {
 		return
 	}
 	api.Success(c, result)
+}
+
+// allowHiddenFolders 在显式请求包含隐藏目录时校验额外权限，失败时写入错误响应。
+func (api FileResourceController) allowHiddenFolders(c *gin.Context, includeHidden *uint8) bool {
+	if includeHidden == nil || *includeHidden != global.Yes {
+		return true
+	}
+	user := api.GetCurrentAdminUserSnapshot(c)
+	if user == nil {
+		api.FailCode(c, pkgErrors.NotLogin)
+		return false
+	}
+	if user.ID == global.SuperAdminId || user.IsSuperAdmin == global.Yes {
+		return true
+	}
+	if err := service.NewFileResourceService().CheckHiddenFoldersPermission(c.Request.Context(), user.ID); err != nil {
+		api.Err(c, err)
+		return false
+	}
+	return true
 }
 
 // UploadOptions 返回当前用户执行上传所需的最小能力配置。
@@ -137,6 +182,9 @@ func (api FileResourceController) UploadOptions(c *gin.Context) {
 func (api FileResourceController) Export(c *gin.Context) {
 	params := form.NewFileResourceListQuery()
 	if err := validator.CheckPostParams(c, &params); err != nil {
+		return
+	}
+	if !api.allowHiddenFolders(c, params.IncludeHidden) {
 		return
 	}
 	payload := map[string]any{
@@ -201,36 +249,35 @@ func (api FileResourceController) Update(c *gin.Context) {
 
 // Delete 删除文件资源。
 func (api FileResourceController) Delete(c *gin.Context) {
-	params := form.NewFileResourceIDForm()
+	params := form.NewFileDeleteForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
 		return
 	}
 
-	if err := service.NewFileResourceService().Delete(params.ID, api.GetCurrentUserID(c), params.DeletedReason); err != nil {
-		var referencedErr *service.FileReferencedDeleteError
-		if stderrors.As(err, &referencedErr) {
-			message := "文件存在引用，不能删除"
-			businessErr := referencedErr.BusinessError()
-			if businessErr != nil {
-				message = businessErr.GetMessage()
-			}
-			api.Fail(c, pkgErrors.FileReferenced, message, gin.H{"references": referencedErr.References})
-			return
-		}
-		api.Err(c, err)
+	if err := service.NewFileResourceService().Delete(
+		params.ID, api.GetCurrentUserID(c), params.DeletedReason, params.Force == 1,
+	); err != nil {
+		api.respondFileOperationError(c, err)
 		return
 	}
-	setFileAuditResult(c, "delete_file", gin.H{"id": params.ID, "deleted_reason": params.DeletedReason})
+	setFileAuditResult(c, "delete_file", gin.H{
+		"id":             params.ID,
+		"deleted_reason": params.DeletedReason,
+		"force":          params.Force,
+	})
 	api.Success(c, nil)
 }
 
+// BatchDelete 将指定文件批量移入回收站，并记录操作结果。
 func (api FileResourceController) BatchDelete(c *gin.Context) {
 	params := form.NewFileBatchDeleteForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
 		return
 	}
 
-	result, err := service.NewFileResourceService().BatchDelete(params.IDs, api.GetCurrentUserID(c), params.DeletedReason)
+	result, err := service.NewFileResourceService().BatchDelete(
+		params.IDs, api.GetCurrentUserID(c), params.DeletedReason, params.Force == 1,
+	)
 	if err != nil {
 		api.Err(c, err)
 		return
@@ -239,9 +286,13 @@ func (api FileResourceController) BatchDelete(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// TrashList 按筛选条件分页返回回收站中的文件。
 func (api FileResourceController) TrashList(c *gin.Context) {
 	params := form.NewFileResourceListQuery()
 	if err := validator.CheckQueryParams(c, &params); err != nil {
+		return
+	}
+	if !api.allowHiddenFolders(c, params.IncludeHidden) {
 		return
 	}
 	deleted := uint8(1)
@@ -254,6 +305,7 @@ func (api FileResourceController) TrashList(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// Restore 从回收站恢复指定文件并记录审计结果。
 func (api FileResourceController) Restore(c *gin.Context) {
 	params := form.NewFileResourceIDForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -267,19 +319,21 @@ func (api FileResourceController) Restore(c *gin.Context) {
 	api.Success(c, nil)
 }
 
+// Destroy 永久删除指定回收站文件并记录审计结果。
 func (api FileResourceController) Destroy(c *gin.Context) {
 	params := form.NewFileResourceIDForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
 		return
 	}
-	if err := service.NewFileResourceService().Destroy(params.ID); err != nil {
-		api.Err(c, err)
+	if err := service.NewFileResourceService().DestroyFromTrash(params.ID); err != nil {
+		api.respondFileOperationError(c, err)
 		return
 	}
 	setFileAuditResult(c, "destroy_file", gin.H{"id": params.ID})
 	api.Success(c, nil)
 }
 
+// BatchRestore 批量恢复回收站文件并返回处理结果。
 func (api FileResourceController) BatchRestore(c *gin.Context) {
 	params := form.NewFileBatchRestoreForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -293,6 +347,7 @@ func (api FileResourceController) BatchRestore(c *gin.Context) {
 	api.Success(c, nil)
 }
 
+// BatchDestroy 批量永久删除回收站文件并返回处理结果。
 func (api FileResourceController) BatchDestroy(c *gin.Context) {
 	params := form.NewFileBatchDestroyForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -307,6 +362,7 @@ func (api FileResourceController) BatchDestroy(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// References 按文件及引用方条件分页查询业务引用记录。
 func (api FileResourceController) References(c *gin.Context) {
 	params := form.NewFileReferenceListQuery()
 	if err := validator.CheckQueryParams(c, &params); err != nil {
@@ -320,9 +376,13 @@ func (api FileResourceController) References(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// FolderTree 返回文件目录树，按请求选项决定是否包含隐藏目录。
 func (api FileResourceController) FolderTree(c *gin.Context) {
 	params := form.NewFileFolderTreeForm()
 	if err := validator.CheckQueryParams(c, &params); err != nil {
+		return
+	}
+	if !api.allowHiddenFolders(c, params.IncludeHidden) {
 		return
 	}
 	includeHidden := params.IncludeHidden != nil && *params.IncludeHidden == global.Yes
@@ -334,6 +394,7 @@ func (api FileResourceController) FolderTree(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// FolderCreate 创建文件目录并记录创建结果。
 func (api FileResourceController) FolderCreate(c *gin.Context) {
 	params := form.NewFileFolderCreateForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -348,6 +409,7 @@ func (api FileResourceController) FolderCreate(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// FolderUpdate 更新文件目录属性并记录变更前后的快照。
 func (api FileResourceController) FolderUpdate(c *gin.Context) {
 	params := form.NewFileFolderUpdateForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -362,6 +424,7 @@ func (api FileResourceController) FolderUpdate(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// FolderDelete 删除指定目录，遇到文件引用冲突时返回引用明细。
 func (api FileResourceController) FolderDelete(c *gin.Context) {
 	params := form.NewFileFolderDeleteForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -385,6 +448,7 @@ func (api FileResourceController) FolderDelete(c *gin.Context) {
 	api.Success(c, nil)
 }
 
+// FolderMove 将目录移至目标父目录并记录前后快照。
 func (api FileResourceController) FolderMove(c *gin.Context) {
 	params := form.NewFileFolderMoveForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -399,6 +463,7 @@ func (api FileResourceController) FolderMove(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// Move 将指定文件移到目标目录并记录变更结果。
 func (api FileResourceController) Move(c *gin.Context) {
 	params := form.NewFileMoveForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -413,6 +478,7 @@ func (api FileResourceController) Move(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// UploadLocal 接收表单中的上传文件，单文件返回资源详情，多文件返回批量结果。
 func (api FileResourceController) UploadLocal(c *gin.Context) {
 	params := form.NewFileLocalUploadForm()
 	if err := c.ShouldBind(params); err != nil {
@@ -442,6 +508,7 @@ func (api FileResourceController) UploadLocal(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// UploadCredential 为当前用户申请单个文件的直传凭证。
 func (api FileResourceController) UploadCredential(c *gin.Context) {
 	params := form.NewFileUploadCredentialForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -455,6 +522,7 @@ func (api FileResourceController) UploadCredential(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// UploadCredentialBatch 为当前用户批量申请文件直传凭证。
 func (api FileResourceController) UploadCredentialBatch(c *gin.Context) {
 	params := form.NewFileUploadCredentialBatchForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -468,6 +536,7 @@ func (api FileResourceController) UploadCredentialBatch(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// UploadComplete 使用完成令牌确认当前用户的直传文件，并记录文件摘要。
 func (api FileResourceController) UploadComplete(c *gin.Context) {
 	params := form.NewFileUploadCompleteForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -482,6 +551,7 @@ func (api FileResourceController) UploadComplete(c *gin.Context) {
 	api.Success(c, result)
 }
 
+// UploadCompleteBatch 批量确认当前用户的直传文件，并记录成功数及失败数。
 func (api FileResourceController) UploadCompleteBatch(c *gin.Context) {
 	params := form.NewFileUploadCompleteBatchForm()
 	if err := validator.CheckPostParams(c, &params); err != nil {
@@ -537,4 +607,19 @@ func (api FileResourceController) MultipartAbort(c *gin.Context) {
 	}
 	setFileAuditResult(c, "abort_multipart_upload", gin.H{"status": "aborted"})
 	api.Success(c, nil)
+}
+
+// respondFileOperationError 遇到文件引用冲突时附上引用明细，其他错误由统一响应处理。
+func (api FileResourceController) respondFileOperationError(c *gin.Context, err error) {
+	var referencedErr *service.FileReferencedDeleteError
+	if stderrors.As(err, &referencedErr) {
+		message := "文件存在引用，不能删除"
+		businessErr := referencedErr.BusinessError()
+		if businessErr != nil {
+			message = businessErr.GetMessage()
+		}
+		api.Fail(c, pkgErrors.FileReferenced, message, gin.H{"references": referencedErr.References})
+		return
+	}
+	api.Err(c, err)
 }

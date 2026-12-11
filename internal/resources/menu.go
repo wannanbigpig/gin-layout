@@ -7,50 +7,50 @@ import (
 
 // MenuBaseResources 表示菜单响应的公共字段。
 type MenuBaseResources struct {
-	ID              uint             `json:"id"`
+	ID              uint             `json:"id"`                    // 菜单 ID
 	Icon            string           `json:"icon"`                  // 图标
 	Title           string           `json:"title,omitempty"`       // 当前请求语言标题
 	Name            string           `json:"name"`                  // 路由名称
 	Code            string           `json:"code"`                  // 前端权限标识
 	Path            string           `json:"path"`                  // 前端路由地址
-	IsExternalLinks uint8            `json:"is_external_links"`     // 是否外链 0:否 1:是
-	IsAuth          uint8            `json:"is_auth"`               // 是否鉴权 0:否 1:是
-	Status          uint8            `json:"status"`                // 状态，0禁用 1启用
+	IsExternalLinks uint8            `json:"is_external_links"`     // 链接类型，0=站内路由，1=外链
+	IsAuth          uint8            `json:"is_auth"`               // 菜单授权，0=登录可见，1=需角色授权
+	Status          uint8            `json:"status"`                // 状态，0=禁用，1=启用
 	StatusName      string           `json:"status_name,omitempty"` // 状态名称
-	IsShow          uint8            `json:"is_show"`               // 是否显示，1是 0否
-	IsNewWindow     uint8            `json:"is_new_window"`         // 是否新窗口打开, 1是 0否
-	Sort            uint             `json:"sort"`                  // 排序，数字越大，排名越靠前
-	Type            uint8            `json:"type"`                  // 菜单类型，1目录，2菜单，3按钮
-	TypeName        string           `json:"type_name,omitempty"`
-	Pid             uint             `json:"pid"`           // 上级菜单id
-	ChildrenNum     uint             `json:"children_num"`  // 子集数量
-	Description     string           `json:"description"`   // 描述
-	ComponentKey    string           `json:"component_key"` // 前端组件标识
-	Redirect        string           `json:"redirect"`      // 重定向地址
-	FullPath        string           `json:"full_path"`
-	CreatedAt       utils.FormatDate `json:"created_at"`
-	UpdatedAt       utils.FormatDate `json:"updated_at"`
+	IsShow          uint8            `json:"is_show"`               // 菜单显示，0=隐藏，1=显示
+	IsNewWindow     uint8            `json:"is_new_window"`         // 打开方式，0=当前窗口，1=新窗口
+	Sort            uint             `json:"sort"`                  // 同级菜单的展示顺序，数值越大越靠前
+	Type            uint8            `json:"type"`                  // 节点类型，1=目录，2=菜单，3=按钮
+	TypeName        string           `json:"type_name,omitempty"`   // 菜单节点类型的显示名称
+	Pid             uint             `json:"pid"`                   // 上级菜单id
+	ChildrenNum     uint             `json:"children_num"`          // 子集数量
+	Description     string           `json:"description"`           // 描述
+	ComponentKey    string           `json:"component_key"`         // 前端组件标识
+	Redirect        string           `json:"redirect"`              // 重定向地址
+	FullPath        string           `json:"full_path"`             // 菜单的完整路径
+	CreatedAt       utils.FormatDate `json:"created_at"`            // 记录创建时间
+	UpdatedAt       utils.FormatDate `json:"updated_at"`            // 记录最近更新时间
 }
 
 // MenuResources 表示菜单详情响应。
 type MenuResources struct {
-	MenuBaseResources
-	TitleI18n           map[string]string `json:"title_i18n,omitempty"` // 多语言标题（仅详情返回）
-	IsExternalLinksName string            `json:"is_external_links_name,omitempty"`
-	IsAuthName          string            `json:"is_auth_name,omitempty"`
-	IsShowName          string            `json:"is_show_name,omitempty"`
-	ISNewWindowName     string            `json:"is_new_window_name,omitempty"`
-	Level               uint8             `json:"level"`            // 层级
-	AnimateEnter        string            `json:"animate_enter"`    // 进入动画
-	AnimateLeave        string            `json:"animate_leave"`    // 离开动画
-	AnimateDuration     float32           `json:"animate_duration"` // 动画时长
-	Children            []*MenuResources  `json:"children,omitempty"`
-	ApiList             []uint            `json:"api_list"`
+	MenuBaseResources                     // 菜单的路由、展示及授权属性
+	TitleI18n           map[string]string `json:"title_i18n,omitempty"`             // 多语言标题（仅详情返回）
+	IsExternalLinksName string            `json:"is_external_links_name,omitempty"` // 外部链接标记的展示文案
+	IsAuthName          string            `json:"is_auth_name,omitempty"`           // 权限标记的展示文案
+	IsShowName          string            `json:"is_show_name,omitempty"`           // 显示状态的展示文案
+	ISNewWindowName     string            `json:"is_new_window_name,omitempty"`     // 新窗口打开标记的展示文案
+	Level               uint8             `json:"level"`                            // 层级
+	AnimateEnter        string            `json:"animate_enter"`                    // 进入动画
+	AnimateLeave        string            `json:"animate_leave"`                    // 离开动画
+	AnimateDuration     float32           `json:"animate_duration"`                 // 动画时长
+	Children            []*MenuResources  `json:"children,omitempty"`               // 当前节点的直接子菜单
+	ApiList             []uint            `json:"api_list"`                         // 按菜单节点绑定的接口 ID 列表
 }
 
 // MenuTransformer 负责菜单详情资源转换。
 type MenuTransformer struct {
-	BaseResources[*model.Menu, *MenuResources]
+	BaseResources[*model.Menu, *MenuResources] // 提供单条记录转换和分页集合转换
 }
 
 // NewMenuTransformer 创建菜单资源转换器。
@@ -137,8 +137,11 @@ func buildMenuResource(v *model.Menu, title string, titleI18n map[string]string)
 
 // MenuCollectionResources 表示菜单树节点响应。
 type MenuCollectionResources struct {
-	MenuBaseResources
-	Children []*MenuCollectionResources `json:"children,omitempty"`
+	MenuBaseResources                            // 菜单的路由、展示及授权属性
+	AnimateEnter      string                     `json:"animate_enter,omitempty"`    // 路由进入动画类名，空值使用管理端默认动画
+	AnimateLeave      string                     `json:"animate_leave,omitempty"`    // 路由退出动画类名，空值使用管理端默认动画
+	AnimateDuration   float32                    `json:"animate_duration,omitempty"` // 路由动画时长，单位秒，0 使用管理端默认时长
+	Children          []*MenuCollectionResources `json:"children,omitempty"`         // 当前节点的直接子菜单
 }
 
 // SetChildren 设置菜单树节点的子节点。
@@ -209,6 +212,9 @@ func BuildMenuTree(data []*model.Menu, rootID uint, titleByMenuID map[uint]strin
 		for _, menu := range children {
 			node := buildListMenuResource(menu, resolveTitleByMenuID(menu.ID, titleByMenuID))
 			node.TypeName = menu.MenuTypeMap()
+			node.AnimateEnter = menu.AnimateEnter
+			node.AnimateLeave = menu.AnimateLeave
+			node.AnimateDuration = menu.AnimateDuration
 			node.Children = build(menu.ID)
 			tree = append(tree, node)
 		}
@@ -218,6 +224,7 @@ func BuildMenuTree(data []*model.Menu, rootID uint, titleByMenuID map[uint]strin
 	return build(rootID)
 }
 
+// resolveTitleByMenuID 在已解析的标题映射中读取指定菜单的展示名称。
 func resolveTitleByMenuID(menuID uint, titleByMenuID map[uint]string) string {
 	if len(titleByMenuID) == 0 {
 		return ""

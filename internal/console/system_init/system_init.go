@@ -17,17 +17,25 @@ import (
 )
 
 const (
-	ansiRed                = "\033[31m"
-	ansiBoldRed            = "\033[1;31m"
-	ansiReset              = "\033[0m"
+	// 终端危险操作提示的红色转义序列。
+	ansiRed = "\033[31m"
+	// 终端危险操作标题的加粗红色转义序列。
+	ansiBoldRed = "\033[1;31m"
+	// 结束终端高亮，恢复默认文字样式。
+	ansiReset = "\033[0m"
+	// 交互式数据库重建要求输入的备份确认文本。
 	backupConfirmationText = "已备份"
 )
 
 var (
+	// initSystemAssumeYes 表示已通过 --yes 确认重建操作，仍须确认备份和目标库名。
 	initSystemAssumeYes bool
-	initSystemDatabase  string
-	initSystemBackupOK  bool
+	// initSystemDatabase 保存操作者确认的数据库名，重建前必须与 mysql.database 一致。
+	initSystemDatabase string
+	// initSystemBackupOK 记录操作者通过 --backup-confirmed 声明目标数据库已有备份。
+	initSystemBackupOK bool
 
+	// errInitSystemCancelled 标识操作者放弃备份确认，命令据此正常退出。
 	errInitSystemCancelled = errors.New("init-system cancelled")
 
 	// InitSystemCmd 手动执行初始化系统命令
@@ -47,6 +55,7 @@ This is the same task that runs automatically at 2:00 AM daily.`,
 	}
 )
 
+// init 为系统重建命令注册确认、备份声明和目标库名参数。
 func init() {
 	InitSystemCmd.Flags().BoolVarP(&initSystemAssumeYes, "yes", "y", false, "Skip ordinary confirmation prompt; destructive database confirmation is still required")
 	InitSystemCmd.Flags().StringVar(&initSystemDatabase, "confirm-database", "", "Database name that must match mysql.database to confirm destructive reset")
@@ -92,6 +101,7 @@ func runInitSystem(in io.Reader, out io.Writer) error {
 	return nil
 }
 
+// printDangerousResetWarning 显示即将重建的目标数据库和环境，提醒操作者核对。
 func printDangerousResetWarning(out io.Writer, cfg *config.Conf) {
 	appEnvValue, baseURLValue, mysqlHostValue, mysqlUsernameValue, mysqlTablePrefixValue := "", "", "", "", ""
 	var mysqlPortValue uint16
@@ -127,6 +137,7 @@ func printDangerousResetWarning(out io.Writer, cfg *config.Conf) {
 	fmt.Fprintln(out)
 }
 
+// confirmDangerousReset 在重建前核对备份确认和目标库名，防止清空错误的库。
 func confirmDangerousReset(reader *bufio.Reader, out io.Writer, cfg *config.Conf) error {
 	expectedDatabase := strings.TrimSpace(mysqlDatabase(cfg))
 	if expectedDatabase == "" {
@@ -160,6 +171,7 @@ func confirmDangerousReset(reader *bufio.Reader, out io.Writer, cfg *config.Conf
 	return nil
 }
 
+// readYesNo 显示确认提示，将 y 或 yes 识别为同意。
 func readYesNo(reader *bufio.Reader, out io.Writer, prompt string) (bool, error) {
 	input, err := readLine(reader, out, prompt)
 	if err != nil {
@@ -173,6 +185,7 @@ func readYesNo(reader *bufio.Reader, out io.Writer, prompt string) (bool, error)
 	}
 }
 
+// readLine 输出交互提示，并读取一行去掉首尾空白后的输入。
 func readLine(reader *bufio.Reader, out io.Writer, prompt string) (string, error) {
 	fmt.Fprint(out, prompt)
 	input, err := reader.ReadString('\n')
@@ -184,6 +197,7 @@ func readLine(reader *bufio.Reader, out io.Writer, prompt string) (string, error
 	return strings.TrimSpace(input), nil
 }
 
+// colorRed 为终端警告添加红色或加粗红色显示样式。
 func colorRed(message string, bold bool) string {
 	if bold {
 		return ansiBoldRed + message + ansiReset
@@ -191,6 +205,7 @@ func colorRed(message string, bold bool) string {
 	return ansiRed + message + ansiReset
 }
 
+// mysqlDatabase 读取配置中的目标数据库名，缺少配置时返回空串。
 func mysqlDatabase(cfg *config.Conf) string {
 	if cfg == nil {
 		return ""
@@ -198,6 +213,7 @@ func mysqlDatabase(cfg *config.Conf) string {
 	return cfg.Mysql.Database
 }
 
+// valueOrUnknown 为警告信息中缺失的配置值提供可辨认的占位文本。
 func valueOrUnknown(value string) string {
 	if strings.TrimSpace(value) == "" {
 		return "(unknown)"

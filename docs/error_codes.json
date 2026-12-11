@@ -1,7 +1,7 @@
 {
     "generator": "go-layout command gen-error-codes",
     "source": "internal/pkg/errors",
-    "total": 76,
+    "total": 84,
     "groups": [
         {
             "file": "internal/pkg/errors/code_common.go",
@@ -11,246 +11,312 @@
                     "name": "SUCCESS",
                     "code": 0,
                     "description": "成功",
+                    "comment": "统一响应的业务成功码。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "FAILURE",
                     "code": 1,
                     "description": "失败",
+                    "comment": "未指定具体业务码时使用的通用失败码。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "CaptchaErr",
                     "code": 400,
                     "description": "验证码错误",
+                    "comment": "登录时图形验证码校验失败。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "NotLogin",
                     "code": 401,
                     "description": "请先登录",
+                    "comment": "请求缺少有效的登录身份。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "AuthorizationErr",
                     "code": 403,
                     "description": "暂无权限",
+                    "comment": "当前身份缺少执行该操作所需的权限。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "NotFound",
                     "code": 404,
                     "description": "资源不存在",
+                    "comment": "请求的资源不存在。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "ServerErr",
                     "code": 500,
                     "description": "服务器内部错误",
+                    "comment": "未归类的服务端内部错误。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "InvalidParameter",
                     "code": 10000,
                     "description": "参数错误",
+                    "comment": "请求参数未通过格式或业务规则校验。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "UserDoesNotExist",
                     "code": 10001,
                     "description": "用户不存在",
+                    "comment": "目标用户账号不存在。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "UserDisable",
                     "code": 10002,
                     "description": "用户已被禁用",
+                    "comment": "账号处于禁用状态，无法继续使用。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "ServiceDependencyNotReady",
                     "code": 10003,
                     "description": "服务暂未配置数据库，请联系管理员",
+                    "comment": "请求所需的数据库、缓存或队列等依赖尚未就绪。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "NoExportData",
                     "code": 10004,
                     "description": "暂无需要导出的数据",
+                    "comment": "按当前筛选条件没有可导出的记录。",
+                    "source": "internal/pkg/errors/code_common.go"
+                },
+                {
+                    "name": "ExportTaskDisabled",
+                    "code": 10005,
+                    "description": "此导出任务已停用，请联系管理员",
+                    "comment": "异步导出已停用，拒绝新提交。",
                     "source": "internal/pkg/errors/code_common.go"
                 },
                 {
                     "name": "TooManyRequests",
                     "code": 10102,
                     "description": "请求过多",
+                    "comment": "请求频率超过限流阈值。",
                     "source": "internal/pkg/errors/code_common.go"
                 }
             ]
         },
         {
+            "file": "internal/pkg/errors/code_article.go",
+            "codes": [
+                {
+                    "name": "ArticleVersionConflict",
+                    "code": 20110,
+                    "description": "文章已更新，请刷新后重试",
+                    "comment": "文章已由其他操作更新，请重新加载。",
+                    "source": "internal/pkg/errors/code_article.go"
+                }
+            ]
+        },
+        {
             "file": "internal/pkg/errors/code_auth.go",
-            "comment": "鉴权与登录相关错误码（20001-20011, 20031-20038, 20046-20053）。",
+            "comment": "鉴权与登录相关错误码（20001-20011, 20031-20038, 20046-20054）。",
             "codes": [
                 {
                     "name": "UserPasswordWrong",
                     "code": 20001,
                     "description": "用户密码错误",
+                    "comment": "登录账号或密码未通过校验。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "UserExists",
                     "code": 20002,
                     "description": "用户已存在",
+                    "comment": "登录用户名已被其他账号占用。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "PhoneNumberExists",
                     "code": 20003,
                     "description": "手机号已存在",
+                    "comment": "登录手机号已绑定到其他账号。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "EmailExists",
                     "code": 20004,
                     "description": "邮箱已存在",
+                    "comment": "邮箱已被其他账号占用。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "UsernameRequired",
                     "code": 20005,
                     "description": "用户名必填",
+                    "comment": "创建管理员账号时缺少登录用户名。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "NicknameRequired",
                     "code": 20006,
                     "description": "昵称必填",
+                    "comment": "创建管理员账号时缺少昵称。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "PasswordProcessFailed",
                     "code": 20007,
                     "description": "密码处理失败",
+                    "comment": "生成待保存的密码哈希失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SuperAdminCannotModify",
                     "code": 20008,
                     "description": "系统默认超级管理员不允许修改密码",
+                    "comment": "尝试通过管理接口修改默认超级管理员的密码或超级管理员身份。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SuperAdminCannotDisable",
                     "code": 20009,
                     "description": "系统默认超级管理员不允许被禁用",
+                    "comment": "尝试禁用默认超级管理员账号。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SuperAdminCannotDelete",
                     "code": 20010,
                     "description": "系统默认超级管理员不允许删除",
+                    "comment": "尝试删除默认超级管理员账号。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SamePassword",
                     "code": 20011,
                     "description": "新密码不能与当前密码相同",
+                    "comment": "提交的新密码与账号当前密码相同。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "CasbinInitFailed",
                     "code": 20031,
                     "description": "权限验证初始化失败",
+                    "comment": "Casbin 权限校验组件初始化失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "TokenGenerateFailed",
                     "code": 20032,
                     "description": "生成Token失败",
+                    "comment": "签发登录令牌失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "LoginFailed",
                     "code": 20033,
                     "description": "登录失败，请稍后重试",
+                    "comment": "登录流程遇到服务端错误，无法建立会话。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "CreateUserFailed",
                     "code": 20034,
                     "description": "创建用户失败，请重试",
+                    "comment": "管理员账号创建操作失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "UpdateUserFailed",
                     "code": 20035,
                     "description": "更新用户失败，请重试",
+                    "comment": "管理员账号更新操作失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "DeleteUserFailed",
                     "code": 20036,
                     "description": "删除用户失败，请重试",
+                    "comment": "管理员账号删除或相关权限、会话清理失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "QueryUserDeptFailed",
                     "code": 20037,
                     "description": "查询用户部门关联失败",
+                    "comment": "读取管理员与部门的关联关系失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SuperAdminMustKeepRole",
                     "code": 20038,
-                    "description": "系统默认超级管理员必须保留超级管理员角色",
+                    "description": "默认管理员账号的角色绑定不可修改",
+                    "comment": "修改直接绑定或删除角色会改变默认管理员的角色绑定。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "LoginAccountLocked",
                     "code": 20046,
                     "description": "账号已被锁定，请稍后重试",
+                    "comment": "登录失败次数达到限制，账号处于临时锁定期。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "PasswordRequired",
                     "code": 20047,
                     "description": "密码必填",
+                    "comment": "创建管理员账号时缺少密码。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "RefreshTokenInvalid",
                     "code": 20048,
                     "description": "刷新令牌无效或已过期",
+                    "comment": "刷新会话使用的令牌无效或已失效。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "CurrentPasswordRequired",
                     "code": 20049,
                     "description": "修改密码时必须填写当前密码",
+                    "comment": "修改个人密码时缺少当前密码。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "CurrentPasswordWrong",
                     "code": 20050,
                     "description": "当前密码错误",
+                    "comment": "个人安全操作中提交的当前密码校验失败。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SMSCredentialInvalid",
                     "code": 20051,
                     "description": "手机号或短信验证码错误",
+                    "comment": "短信登录时，手机号或验证码未通过校验。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SMSLoginDisabled",
                     "code": 20052,
                     "description": "短信登录未启用",
+                    "comment": "当前配置未启用短信验证码登录。",
                     "source": "internal/pkg/errors/code_auth.go"
                 },
                 {
                     "name": "SMSProviderFailed",
                     "code": 20053,
                     "description": "短信发送失败，请检查供应商配置",
+                    "comment": "调用短信供应商发送短信失败。",
+                    "source": "internal/pkg/errors/code_auth.go"
+                },
+                {
+                    "name": "UserHasOpenWorkOrders",
+                    "code": 20054,
+                    "description": "此账号仍有未办结的工单，请先在工单中心移交申请责任或转派当前办理节点。",
+                    "comment": "账号仍负责未办结工单的申请或当前办理节点，删除前须移交或转派。",
                     "source": "internal/pkg/errors/code_auth.go"
                 }
             ]
@@ -263,42 +329,49 @@
                     "name": "DepartmentNotFound",
                     "code": 20024,
                     "description": "部门不存在",
+                    "comment": "目标部门不存在。",
                     "source": "internal/pkg/errors/code_dept.go"
                 },
                 {
                     "name": "DepartmentExists",
                     "code": 20025,
                     "description": "部门已存在",
+                    "comment": "部门已存在，不能重复创建。",
                     "source": "internal/pkg/errors/code_dept.go"
                 },
                 {
                     "name": "DepartmentHasChildren",
                     "code": 20026,
                     "description": "该部门有子部门，无法删除",
+                    "comment": "部门仍有下级，不能直接删除。",
                     "source": "internal/pkg/errors/code_dept.go"
                 },
                 {
                     "name": "DepartmentCannotDelete",
                     "code": 20027,
                     "description": "删除部门失败",
+                    "comment": "部门删除操作被拒绝或执行失败。",
                     "source": "internal/pkg/errors/code_dept.go"
                 },
                 {
                     "name": "ParentDeptNotExists",
                     "code": 20028,
                     "description": "上级部门不存在",
+                    "comment": "指定的上级部门不存在。",
                     "source": "internal/pkg/errors/code_dept.go"
                 },
                 {
                     "name": "ParentDeptInvalid",
                     "code": 20029,
                     "description": "上级部门不能是当前部门自身或其子部门",
+                    "comment": "将自身或下级部门设为上级会形成循环。",
                     "source": "internal/pkg/errors/code_dept.go"
                 },
                 {
                     "name": "MaxDeptDepth",
                     "code": 20030,
                     "description": "部门层级超出限制",
+                    "comment": "新增或移动部门会使部门树超出层级限制。",
                     "source": "internal/pkg/errors/code_dept.go"
                 }
             ]
@@ -311,90 +384,112 @@
                     "name": "FileIdentifierInvalid",
                     "code": 11001,
                     "description": "文件标识错误",
+                    "comment": "读取文件时传入的文件标识格式不正确。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FilePrivateAuthNeeded",
                     "code": 11002,
                     "description": "访问私有文件需要登录认证",
+                    "comment": "读取私有文件需要有效的登录身份。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileAccessDenied",
                     "code": 11003,
                     "description": "无权访问该文件",
+                    "comment": "当前请求无权读取该文件，或文件已过期。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileUploadPartialFail",
                     "code": 11004,
                     "description": "部分图片上传失败",
+                    "comment": "同批图片中既有上传成功项也有失败项。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileReferenced",
                     "code": 11005,
                     "description": "文件存在引用，不能删除",
+                    "comment": "文件仍有关联业务引用，常规删除被阻止。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "StorageTestFailed",
                     "code": 11006,
                     "description": "存储配置测试失败",
+                    "comment": "使用给定存储配置执行连通性测试失败。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FolderNameExists",
                     "code": 11007,
                     "description": "同级目录下已存在同名文件夹",
+                    "comment": "目标目录下已有同名文件夹。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FolderNotEmpty",
                     "code": 11008,
                     "description": "文件夹不为空，请先删除其中的文件和子文件夹",
+                    "comment": "待删除的文件夹仍包含文件或子文件夹。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FolderMoveInvalid",
                     "code": 11009,
                     "description": "不能将文件夹移动到自身或其子文件夹",
+                    "comment": "目标文件夹位于当前文件夹自身或其子目录中。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FolderNameInvalid",
                     "code": 11010,
                     "description": "文件夹名称不合法",
+                    "comment": "提交的文件夹名称不符合命名规则。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "LocalStorageMultipartUnsupported",
                     "code": 11011,
                     "description": "本地存储不支持分片上传",
+                    "comment": "请求对本地存储使用分片上传。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileTooLarge",
                     "code": 11012,
                     "description": "文件大小超出限制",
+                    "comment": "上传文件大小超过允许上限。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileMimeTypeNotAllowed",
                     "code": 11013,
                     "description": "不支持的文件类型",
+                    "comment": "上传文件的 MIME 类型不在允许范围内。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileNameExists",
                     "code": 11014,
                     "description": "同级目录下已存在同名文件",
+                    "comment": "目标目录下已有同名文件。",
                     "source": "internal/pkg/errors/code_file.go"
                 },
                 {
                     "name": "FileNameInvalid",
                     "code": 11015,
                     "description": "文件名称不合法",
+                    "comment": "提交的文件名称不符合命名规则。",
+                    "source": "internal/pkg/errors/code_file.go"
+                },
+                {
+                    "name": "FileNotInTrash",
+                    "code": 11016,
+                    "description": "文件不在回收站中，请刷新列表后重试",
+                    "comment": "回收站操作的目标文件未处于已删除状态。",
                     "source": "internal/pkg/errors/code_file.go"
                 }
             ]
@@ -407,67 +502,111 @@
                     "name": "MenuNotFound",
                     "code": 20020,
                     "description": "菜单不存在",
+                    "comment": "目标菜单不存在。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MenuExists",
                     "code": 20021,
                     "description": "菜单已存在",
+                    "comment": "菜单已存在，不能重复创建。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MenuHasChildren",
                     "code": 20022,
                     "description": "该菜单有子菜单，无法删除",
+                    "comment": "菜单仍有子节点，不能直接删除。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MenuCannotDelete",
                     "code": 20023,
                     "description": "删除菜单失败",
+                    "comment": "菜单删除或相关权限同步失败。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MaxMenuDepth",
                     "code": 20039,
                     "description": "最多只能创建 4 层菜单",
+                    "comment": "新增或移动后，菜单树将超过四层。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "ParentMenuNotExists",
                     "code": 20040,
                     "description": "上级菜单不存在",
+                    "comment": "指定的上级菜单不存在。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "ParentMenuTypeInvalid",
                     "code": 20041,
                     "description": "上级菜单不能是按钮类型",
+                    "comment": "按钮类型的菜单不能作为父节点。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "ParentMenuInvalid",
                     "code": 20042,
                     "description": "上级菜单不能是当前菜单自身或其子菜单",
+                    "comment": "将自身或下级菜单设为父节点会形成循环。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MenuCodeExists",
                     "code": 20043,
                     "description": "权限标识已存在",
+                    "comment": "菜单的权限标识已被占用。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MenuRouteNameExists",
                     "code": 20044,
                     "description": "路由名称已存在",
+                    "comment": "菜单的前端路由名称已被占用。",
                     "source": "internal/pkg/errors/code_menu.go"
                 },
                 {
                     "name": "MenuPathExists",
                     "code": 20045,
                     "description": "路由已存在",
+                    "comment": "菜单的路由路径已被占用。",
                     "source": "internal/pkg/errors/code_menu.go"
+                }
+            ]
+        },
+        {
+            "file": "internal/pkg/errors/code_position.go",
+            "codes": [
+                {
+                    "name": "PositionNotFound",
+                    "code": 20100,
+                    "description": "岗位不存在",
+                    "comment": "岗位不存在。",
+                    "source": "internal/pkg/errors/code_position.go"
+                },
+                {
+                    "name": "PositionCodeExists",
+                    "code": 20101,
+                    "description": "岗位编码已存在",
+                    "comment": "岗位编码被其他岗位占用。",
+                    "source": "internal/pkg/errors/code_position.go"
+                },
+                {
+                    "name": "PositionInUse",
+                    "code": 20102,
+                    "description": "该岗位仍有任职人员，请先解除任岗",
+                    "comment": "岗位仍有任职人员。",
+                    "source": "internal/pkg/errors/code_position.go"
+                },
+                {
+                    "name": "PositionDisabled",
+                    "code": 20103,
+                    "description": "不能分配已停用的岗位",
+                    "comment": "停用岗位不能新分配。",
+                    "source": "internal/pkg/errors/code_position.go"
                 }
             ]
         },
@@ -479,18 +618,21 @@
                     "name": "RoleNotFound",
                     "code": 20012,
                     "description": "角色不存在",
+                    "comment": "目标角色不存在。",
                     "source": "internal/pkg/errors/code_role.go"
                 },
                 {
                     "name": "RoleExists",
                     "code": 20013,
                     "description": "角色已存在",
+                    "comment": "角色编码已被占用。",
                     "source": "internal/pkg/errors/code_role.go"
                 },
                 {
                     "name": "RoleCannotDelete",
                     "code": 20014,
                     "description": "删除角色失败",
+                    "comment": "角色删除或相关权限同步失败。",
                     "source": "internal/pkg/errors/code_role.go"
                 }
             ]

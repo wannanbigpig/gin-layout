@@ -14,12 +14,17 @@ var ReloadDrainDuration = 10 * time.Second
 
 // PreparedReload 持有尚未发布的连接；准备失败不能影响当前实例。
 type PreparedReload struct {
-	mysqlChanged, redisChanged   bool
+	// 记录此次是否更换对应的数据源连接。
+	mysqlChanged, redisChanged bool
+	// 新配置是否停用相应数据源，提交时随连接快照一起发布。
 	mysqlDisabled, redisDisabled bool
-	mysql, previousMysql         *gorm.DB
-	redis, previousRedis         *redis.Client
+	// MySQL 的候选及原有连接，原连接在整体发布后排空。
+	mysql, previousMysql *gorm.DB
+	// Redis 的候选及原有客户端，原客户端在整体发布后排空。
+	redis, previousRedis *redis.Client
 }
 
+// PrepareReload 为发生配置变更的依赖准备新连接，准备失败时关闭候选连接。
 func PrepareReload(cfg *config.Conf, diff config.ConfigDiff) (*PreparedReload, error) {
 	p := &PreparedReload{
 		mysqlChanged: diff.MysqlChanged, redisChanged: diff.RedisChanged,
@@ -52,35 +57,23 @@ func (p *PreparedReload) MysqlDB() *gorm.DB {
 	return currentMysql()
 }
 
+// Commit 发布准备好的连接和健康状态，保留旧连接供后续排空。
 func (p *PreparedReload) Commit() {
 	if p.mysqlChanged {
-		mysqlMu.Lock()
+		mysqlConnection.mu.Lock()
 		p.previousMysql = currentMysql()
-		mysqlDB = p.mysql
-		mysqlValue.Store(mysqlSlot{db: p.mysql, revision: MysqlConnectionRevision() + 1, disabled: p.mysqlDisabled})
-		mysqlInitError = nil
-		if p.mysql != nil {
-			mysqlHealth.SeedReady()
-		} else {
-			mysqlHealth.Reset()
-		}
-		mysqlMu.Unlock()
+		mysqlConnection.publishLocked(p.mysql, p.mysqlDisabled)
+		mysqlConnection.mu.Unlock()
 	}
 	if p.redisChanged {
-		redisMu.Lock()
+		redisConnection.mu.Lock()
 		p.previousRedis = currentRedis()
-		redisDb = p.redis
-		redisValue.Store(redisSlot{client: p.redis, disabled: p.redisDisabled})
-		redisInitError = nil
-		if p.redis != nil {
-			redisHealth.SeedReady()
-		} else {
-			redisHealth.Reset()
-		}
-		redisMu.Unlock()
+		redisConnection.publishLocked(p.redis, p.redisDisabled)
+		redisConnection.mu.Unlock()
 	}
 }
 
+// Abort 关闭尚未发布的候选 MySQL 和 Redis 连接。
 func (p *PreparedReload) Abort() {
 	closePreparedMysql(p.mysql)
 	if p.redis != nil {
@@ -114,6 +107,7 @@ func (p *PreparedReload) Finalize() {
 	time.AfterFunc(ReloadDrainDuration, closeOld)
 }
 
+// closePreparedMysql 关闭候选 GORM 连接背后的 SQL 连接池。
 func closePreparedMysql(db *gorm.DB) {
 	if conn := getSQLDB(db); conn != nil {
 		_ = conn.Close()

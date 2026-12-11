@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -9,10 +10,12 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/corsutil"
 )
 
+// builtInDefaultMethods 是 CORS 方法配置为空或含通配符时使用的 HTTP 方法列表。
 var builtInDefaultMethods = [...]string{
 	"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
 }
 
+// builtInDefaultHeaders 是 CORS 请求头配置为空或含通配符时使用的请求头列表。
 var builtInDefaultHeaders = [...]string{
 	"Authorization",
 	"Content-Type",
@@ -24,23 +27,18 @@ var builtInDefaultHeaders = [...]string{
 	"X-Request-ID",
 }
 
-// ValidateCORSConfig 校验 CORS 配置的合法性。
-// cors_origins 包含 "*" 且 cors_credentials 为 true 是安全风险（浏览器不允许通配符 origin + credentials），
-// 启动时应检测并告警。
-func ValidateCORSConfig(cfg *config.Conf) {
-	if cfg == nil {
-		return
-	}
-	if cfg.CorsCredentials && hasWildcardOrigin(cfg) {
-		panic("CORS 配置冲突：cors_origins 包含通配符 \"*\" 且 cors_credentials 为 true，" +
-			"浏览器不允许同时使用通配符 origin 和携带凭证，请修改配置")
-	}
+// rateLimitExposeHeaders 列出允许的跨域来源可读取的限流响应头。
+var rateLimitExposeHeaders = [...]string{
+	rateLimitLimitHeader, rateLimitRemainingHeader, rateLimitResetHeader, retryAfterHeader,
 }
 
+// CorsHandler 校验跨域请求来源，处理预检请求并设置相应的 CORS 响应头。
 func CorsHandler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		cfg := config.GetConfig()
 		origin := c.Request.Header.Get("Origin")
+		// 无 Origin、不同 Origin 和被拒绝的响应也须在 HTTP 缓存中分开保存。
+		c.Writer.Header().Add("Vary", "Origin")
 
 		if c.Request.Method == "OPTIONS" {
 			if origin != "" {
@@ -78,9 +76,10 @@ func CorsHandler() gin.HandlerFunc {
 	}
 }
 
+// resolveAllowOrigin 判断来源是否获准跨域访问并确定允许返回的来源值。
 func resolveAllowOrigin(origin string, cfg *config.Conf) (string, bool) {
 	// HTTP CORS：无凭证时允许字面 "*"，沿用历史行为。
-	if !corsutil.IsOriginAllowed(origin, cfg.CorsOrigins, true) {
+	if !corsutil.IsOriginAllowed(origin, cfg.CorsOrigins, !cfg.CorsCredentials) {
 		return "", false
 	}
 	if hasWildcardOrigin(cfg) && !cfg.CorsCredentials {
@@ -89,6 +88,7 @@ func resolveAllowOrigin(origin string, cfg *config.Conf) (string, bool) {
 	return origin, true
 }
 
+// getAllowedMethods 根据 CORS 配置返回预检请求允许的方法集合。
 func getAllowedMethods(cfg *config.Conf) []string {
 	if len(cfg.CorsMethods) > 0 {
 		if hasWildcardValue(cfg.CorsMethods) {
@@ -99,12 +99,14 @@ func getAllowedMethods(cfg *config.Conf) []string {
 	return defaultMethods()
 }
 
+// defaultMethods 返回内置跨域请求方法列表的副本。
 func defaultMethods() []string {
 	methods := make([]string, len(builtInDefaultMethods))
 	copy(methods, builtInDefaultMethods[:])
 	return methods
 }
 
+// getAllowedHeaders 根据预检请求和配置生成允许的跨域请求头列表。
 func getAllowedHeaders(c *gin.Context, cfg *config.Conf) string {
 	if len(cfg.CorsHeaders) > 0 {
 		if hasWildcardValue(cfg.CorsHeaders) {
@@ -115,22 +117,35 @@ func getAllowedHeaders(c *gin.Context, cfg *config.Conf) string {
 	return strings.Join(defaultHeaders(), ", ")
 }
 
+// defaultHeaders 返回内置跨域请求头列表的副本。
 func defaultHeaders() []string {
 	headers := make([]string, len(builtInDefaultHeaders))
 	copy(headers, builtInDefaultHeaders[:])
 	return headers
 }
 
+// getExposeHeaders 生成浏览器可读取的跨域响应头列表。
 func getExposeHeaders(cfg *config.Conf) string {
-	if len(cfg.CorsExposeHeaders) > 0 {
-		if hasWildcardValue(cfg.CorsExposeHeaders) {
-			return "*"
+	headers := cfg.CorsExposeHeaders
+	if len(headers) == 0 || hasWildcardValue(headers) {
+		if cfg.CorsCredentials {
+			// 凭证模式下浏览器只读取明确列出的字段，非凭证请求仍可使用通配符。
+			return "*, " + strings.Join(rateLimitExposeHeaders[:], ", ")
 		}
-		return strings.Join(cfg.CorsExposeHeaders, ", ")
+		return "*"
 	}
-	return "*"
+	exposed := slices.Clone(headers)
+	for _, name := range rateLimitExposeHeaders {
+		if !slices.ContainsFunc(headers, func(header string) bool {
+			return strings.EqualFold(strings.TrimSpace(header), name)
+		}) {
+			exposed = append(exposed, name)
+		}
+	}
+	return strings.Join(exposed, ", ")
 }
 
+// hasWildcardOrigin 判断允许的跨域来源中是否包含通配符。
 func hasWildcardOrigin(cfg *config.Conf) bool {
 	for _, allowedOrigin := range cfg.CorsOrigins {
 		if allowedOrigin == "*" {
@@ -140,6 +155,7 @@ func hasWildcardOrigin(cfg *config.Conf) bool {
 	return false
 }
 
+// hasWildcardValue 判断配置列表中是否显式包含星号通配符。
 func hasWildcardValue(values []string) bool {
 	for _, value := range values {
 		if value == "*" {

@@ -24,7 +24,7 @@ import (
 type ConfigCacheItem struct {
 	ConfigKey   string `json:"config_key"`   // 系统参数的唯一配置键
 	ConfigValue string `json:"config_value"` // 配置按其值类型解析前的存储文本
-	ValueType   string `json:"value_type"`   // 配置值类型，string=字符串，number=数值，bool=布尔，json=JSON 数据
+	ValueType   uint8  `json:"value_type"`   // 配置值类型，1=字符串，2=数值，3=布尔，4=JSON 数据
 	GroupCode   string `json:"group_code"`   // 参数分组
 	IsSensitive uint8  `json:"is_sensitive"` // 敏感标记，0=普通配置，1=敏感配置
 }

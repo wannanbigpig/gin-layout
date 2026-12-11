@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/go-playground/validator/v10"
@@ -13,8 +12,9 @@ import (
 )
 
 var (
+	// phoneNumberRegex 校验中国大陆手机号的 11 位本地号码，首位为 1，第二位为 3 至 9。
 	phoneNumberRegex = regexp.MustCompile(`^1[3456789]\d{9}$`)
-	regexCache       sync.Map // map[string]*regexp.Regexp
+	regexCache       sync.Map // 按校验标签中的模式串复用已编译的正则表达式
 )
 
 // RegexpValidator 通用正则表达式验证器。
@@ -37,6 +37,7 @@ func RegexpValidator(fl validator.FieldLevel) bool {
 	return reg.MatchString(value)
 }
 
+// initCustomRules 向校验器注册手机号、鉴权模式、文件类型和存储驱动等业务规则。
 func initCustomRules(validate *validator.Validate) error {
 	err := validate.RegisterValidation("phone_number", func(fl validator.FieldLevel) bool {
 		return phoneNumberRegex.MatchString(fl.Field().String())
@@ -58,11 +59,6 @@ func initCustomRules(validate *validator.Validate) error {
 	err = validate.RegisterValidation("api_auth_mode", apiAuthModeValidator)
 	if err != nil {
 		return errors.New("注册 api_auth_mode 校验规则失败")
-	}
-
-	err = validate.RegisterValidation("file_type_or_multi", fileTypeOrMultiValidator)
-	if err != nil {
-		return errors.New("注册 file_type_or_multi 校验规则失败")
 	}
 
 	err = validate.RegisterValidation("storage_driver", func(fl validator.FieldLevel) bool {
@@ -89,6 +85,7 @@ func initCustomRules(validate *validator.Validate) error {
 	return nil
 }
 
+// apiAuthModeValidator 校验 API 鉴权模式是否为 0 到 2 之间的整数，允许空指针。
 func apiAuthModeValidator(fl validator.FieldLevel) bool {
 	field := fl.Field()
 	for field.Kind() == reflect.Ptr {
@@ -108,26 +105,6 @@ func apiAuthModeValidator(fl validator.FieldLevel) bool {
 	default:
 		return false
 	}
-}
-
-// fileTypeOrMultiValidator 文件类型验证器，支持单值或逗号分隔多值。
-func fileTypeOrMultiValidator(fl validator.FieldLevel) bool {
-	value := fl.Field().String()
-	if value == "" {
-		return true
-	}
-	allowed := map[string]bool{
-		"image": true, "pdf": true, "word": true, "excel": true,
-		"ppt": true, "archive": true, "text": true, "audio": true,
-		"video": true, "other": true,
-	}
-	for part := range strings.SplitSeq(value, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" || !allowed[part] {
-			return false
-		}
-	}
-	return true
 }
 
 // requiredIf 字段B存在时，字段A必填。

@@ -84,3 +84,16 @@ func TestUpdateProfileEmailCanBeCleared(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileCodeRequestRequiresNumericPurpose(t *testing.T) {
+	for _, input := range []string{`{"purpose":1}`, `{"purpose":2}`} {
+		if err := bindJSONBody(t, input, NewProfileCodeRequest()); err != nil {
+			t.Errorf("%s: %v", input, err)
+		}
+	}
+	for _, input := range []string{`{}`, `{"purpose":3}`, `{"purpose":"phone"}`, `{"purpose":"1"}`} {
+		if err := bindJSONBody(t, input, NewProfileCodeRequest()); err == nil {
+			t.Errorf("accepted invalid purpose in %s", input)
+		}
+	}
+}

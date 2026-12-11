@@ -21,26 +21,32 @@ import (
 
 // TaskCenterService 任务中心查询服务。
 type TaskCenterService struct {
-	service.Base
-	db *gorm.DB
+	service.Base          // 当前请求上下文及操作管理员身份
+	db           *gorm.DB // 任务中心查询使用的数据库连接
 }
 
 const (
+	// taskRunStatsDefaultWindowDays 是任务运行统计的默认查询天数。
 	taskRunStatsDefaultWindowDays = 7
-	taskRunStatsMaxWindowDays     = 31
-	taskRunStatsDefaultWindow     = time.Duration(taskRunStatsDefaultWindowDays) * 24 * time.Hour
-	taskRunStatsMaxWindow         = time.Duration(taskRunStatsMaxWindowDays) * 24 * time.Hour
+	// taskRunStatsMaxWindowDays 是任务运行统计允许的最大查询天数。
+	taskRunStatsMaxWindowDays = 31
+	// taskRunStatsDefaultWindow 是未提供起止时间时采用的任务统计时长。
+	taskRunStatsDefaultWindow = time.Duration(taskRunStatsDefaultWindowDays) * 24 * time.Hour
+	// taskRunStatsMaxWindow 是任务统计时间范围可覆盖的最长时段。
+	taskRunStatsMaxWindow = time.Duration(taskRunStatsMaxWindowDays) * 24 * time.Hour
 )
 
 // TaskCenterServiceDeps 描述 TaskCenterService 可注入依赖。
 type TaskCenterServiceDeps struct {
-	DB *gorm.DB
+	DB *gorm.DB // 注入的任务中心数据库连接
 }
 
+// NewTaskCenterService 创建使用默认数据库的任务中心服务。
 func NewTaskCenterService() *TaskCenterService {
 	return NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{})
 }
 
+// NewTaskCenterServiceWithDeps 使用传入的数据库依赖创建任务中心服务。
 func NewTaskCenterServiceWithDeps(deps TaskCenterServiceDeps) *TaskCenterService {
 	return &TaskCenterService{db: deps.DB}
 }
@@ -123,6 +129,7 @@ func (s *TaskCenterService) ListTaskRuns(params *form.TaskRunList) (*resources.C
 			"duration_ms",
 			"started_at",
 			"finished_at",
+			"cancel_requested_at",
 			"created_at",
 			"trigger_user_id",
 			"trigger_account",
@@ -186,7 +193,11 @@ func (s *TaskCenterService) TaskRunDetail(id uint) (any, error) {
 	}
 	s.fillTaskRunTriggerAccounts(context.Background(), []*model.TaskRun{taskRun})
 	s.decorateTaskRunRetryState(context.Background(), []*model.TaskRun{taskRun})
-	return resources.NewTaskRunTransformer().ToStruct(taskRun), nil
+	detail := resources.NewTaskRunTransformer().ToStruct(taskRun)
+	if taskRun.Source == model.TaskSourceCron && taskRun.Status == model.TaskRunStatusRunning && taskRun.StartedAt != nil {
+		detail.RecordIncident = findCronFinishIncident(context.Background(), taskRun.ID, taskRun.StartedAt.Time)
+	}
+	return detail, nil
 }
 
 // TaskRunEvents 查询任务执行事件列表。
@@ -221,6 +232,7 @@ func (s *TaskCenterService) TaskRunEvents(runID uint) ([]*resources.TaskRunEvent
 	return buildTaskRunEventResources(events), nil
 }
 
+// buildTaskRunEventResources 将任务运行事件转换为接口返回的事件列表。
 func buildTaskRunEventResources(events []*model.TaskRunEvent) []*resources.TaskRunEventResources {
 	transformer := resources.NewTaskRunEventTransformer()
 	response := make([]*resources.TaskRunEventResources, 0, len(events))
@@ -230,6 +242,7 @@ func buildTaskRunEventResources(events []*model.TaskRunEvent) []*resources.TaskR
 	return response
 }
 
+// fillTaskRunTriggerAccounts 批量查询触发用户，为运行记录补齐操作账号。
 func (s *TaskCenterService) fillTaskRunTriggerAccounts(ctx context.Context, runs []*model.TaskRun) {
 	if len(runs) == 0 {
 		return
@@ -255,9 +268,10 @@ func (s *TaskCenterService) fillTaskRunTriggerAccounts(ctx context.Context, runs
 		log.Logger.Warn("补全任务执行记录操作人账号失败", zap.Error(err))
 		return
 	}
+	// 批量回填操作人账号只需管理员 ID 与用户名。
 	type adminUserRow struct {
-		ID       uint
-		Username string
+		ID       uint   // 触发或取消任务的管理员 ID
+		Username string // 该管理员的登录账号
 	}
 	rows := make([]adminUserRow, 0, len(userIDs))
 	if err := db.WithContext(ctx).
@@ -363,16 +377,17 @@ func (s *TaskCenterService) TaskRunStats(params *form.TaskRunStatsQuery) (*resou
 		return nil, err
 	}
 	query := statsFilter.Apply(db.Model(&model.TaskRunStat{}))
+	// 各统计窗口在筛选范围内的总次数、各状态次数与执行时长。
 	type row struct {
-		TotalCount          uint64
-		SuccessCount        uint64
-		FailedCount         uint64
-		CanceledCount       uint64
-		TimeoutCount        uint64
-		InterruptedCount    uint64
-		SampledSuccessCount uint64
-		DurationTotalMS     float64
-		DurationMaxMS       float64
+		TotalCount          uint64  // 统计窗口内的任务执行次数
+		SuccessCount        uint64  // 成功结束的执行次数
+		FailedCount         uint64  // 以失败结束的执行次数
+		CanceledCount       uint64  // 被取消的执行次数
+		TimeoutCount        uint64  // 以超时结束的执行次数
+		InterruptedCount    uint64  // 被中断的执行次数
+		SampledSuccessCount uint64  // 保留明细的成功执行次数，包括全量记录、采样命中和强制保留
+		DurationTotalMS     float64 // 统计范围内的累计执行耗时，单位毫秒
+		DurationMaxMS       float64 // 统计范围内最长一次执行的耗时，单位毫秒
 	}
 	var result row
 	err = query.Select([]string{
@@ -397,7 +412,8 @@ func (s *TaskCenterService) TaskRunStats(params *form.TaskRunStatsQuery) (*resou
 	if result.TotalCount > 0 {
 		successRate = float64(result.SuccessCount) * 100 / float64(result.TotalCount)
 	}
-	taskCode, kind, source := "", "", ""
+	var taskCode string
+	var kind, source uint8
 	if statsFilter.params != nil {
 		taskCode = statsFilter.params.TaskCode
 		kind = statsFilter.params.Kind
@@ -411,6 +427,8 @@ func (s *TaskCenterService) TaskRunStats(params *form.TaskRunStatsQuery) (*resou
 		DetailTimeBasis:     form.TaskRunTimeBasisFinishedAt,
 		DetailStartTime:     utils.FormatDate{Time: detailStartTime},
 		DetailEndTime:       utils.FormatDate{Time: detailEndTime},
+		DetailStartAt:       detailStartTime,
+		DetailEndAt:         detailEndTime,
 		TotalCount:          result.TotalCount,
 		SuccessCount:        result.SuccessCount,
 		FailedCount:         result.FailedCount,
@@ -482,20 +500,22 @@ func (s *TaskCenterService) TaskRunStatsTrend(params *form.TaskRunStatsQuery) ([
 	return result, nil
 }
 
+// taskRunTrendRow 承接任务执行聚合窗口的计数和耗时，供趋势统计使用。
 type taskRunTrendRow struct {
-	WindowStart         utils.FormatDate
-	WindowSize          string
-	TotalCount          uint64
-	SuccessCount        uint64
-	FailedCount         uint64
-	CanceledCount       uint64
-	TimeoutCount        uint64
-	InterruptedCount    uint64
-	SampledSuccessCount uint64
-	DurationTotalMS     float64
-	DurationMaxMS       float64
+	WindowStart         utils.FormatDate // 该统计分组的窗口起点
+	WindowSize          uint8            // 统计粒度，1=按小时，2=按天
+	TotalCount          uint64           // 该窗口的执行总数
+	SuccessCount        uint64           // 该窗口成功结束的执行次数
+	FailedCount         uint64           // 该窗口以失败结束的执行次数
+	CanceledCount       uint64           // 该窗口被取消的执行次数
+	TimeoutCount        uint64           // 该窗口以超时结束的执行次数
+	InterruptedCount    uint64           // 该窗口被中断的执行次数
+	SampledSuccessCount uint64           // 本窗口写入了执行明细的成功运行数
+	DurationTotalMS     float64          // 窗口内任务执行的累计毫秒数
+	DurationMaxMS       float64          // 窗口内任务单次执行的最大毫秒数
 }
 
+// aggregateTaskRunTrendRowsByDay 将同一自然日的任务趋势行合并为一条统计记录。
 func aggregateTaskRunTrendRowsByDay(rows []taskRunTrendRow) []taskRunTrendRow {
 	if len(rows) == 0 {
 		return rows
@@ -529,6 +549,7 @@ func aggregateTaskRunTrendRowsByDay(rows []taskRunTrendRow) []taskRunTrendRow {
 	return result
 }
 
+// dbOrDefault 获取任务中心查询使用的数据库，优先使用注入的连接。
 func (s *TaskCenterService) dbOrDefault() (*gorm.DB, error) {
 	if s.db != nil {
 		return s.db, nil
@@ -536,6 +557,7 @@ func (s *TaskCenterService) dbOrDefault() (*gorm.DB, error) {
 	return model.GetDB()
 }
 
+// decorateTaskRunRetryState 为执行记录填入当前是否可重试及不可重试的原因。
 func (s *TaskCenterService) decorateTaskRunRetryState(ctx context.Context, runs []*model.TaskRun) {
 	if len(runs) == 0 {
 		return
@@ -612,12 +634,14 @@ func (s *TaskCenterService) decorateTaskRunRetryState(ctx context.Context, runs 
 	}
 }
 
+// statsFilter 保存统计请求及已解析的起止时间。
 type statsFilter struct {
-	params *form.TaskRunStatsQuery
-	start  time.Time
-	end    time.Time
+	params *form.TaskRunStatsQuery // 生成趋势查询条件的请求参数
+	start  time.Time               // 趋势统计区间起点
+	end    time.Time               // 趋势统计区间终点
 }
 
+// newStatsFilter 将任务统计请求整理为可复用的筛选条件。
 func newStatsFilter(params *form.TaskRunStatsQuery, now time.Time) (*statsFilter, error) {
 	start, end, err := normalizeTaskRunStatsRange(params, now)
 	if err != nil {
@@ -626,8 +650,10 @@ func newStatsFilter(params *form.TaskRunStatsQuery, now time.Time) (*statsFilter
 	return &statsFilter{params: params, start: start, end: end}, nil
 }
 
+// Apply 将任务统计的筛选条件应用到指定数据库查询。
 func (f *statsFilter) Apply(db *gorm.DB) *gorm.DB {
-	taskCode, kind, source := "", "", ""
+	var taskCode string
+	var kind, source uint8
 	if f.params != nil {
 		taskCode = f.params.TaskCode
 		kind = f.params.Kind
@@ -657,6 +683,7 @@ func (f *statsFilter) DetailTimeRange() (time.Time, time.Time) {
 	return start, end
 }
 
+// normalizeTaskRunStatsRange 校验并补全任务运行统计的起止时间范围。
 func normalizeTaskRunStatsRange(params *form.TaskRunStatsQuery, now time.Time) (time.Time, time.Time, error) {
 	if now.IsZero() {
 		now = time.Now()
@@ -695,6 +722,7 @@ func normalizeTaskRunStatsRange(params *form.TaskRunStatsQuery, now time.Time) (
 	return start, end, nil
 }
 
+// parseOptionalStatsTime 解析可选的统计时间边界，区分未填写和格式错误。
 func parseOptionalStatsTime(value string, label string) (time.Time, bool, error) {
 	if strings.TrimSpace(value) == "" {
 		return time.Time{}, false, nil

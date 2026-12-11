@@ -25,19 +25,27 @@ import (
 )
 
 const (
+	// defaultRequestLogExportLimit 是未指定请求日志导出条数时采用的数量。
 	defaultRequestLogExportLimit = 1000
-	requestLogExportBatchSize    = 500
+	// requestLogExportBatchSize 是请求日志导出时单批查询的记录数。
+	requestLogExportBatchSize = 500
 )
 
+// exportProgressReporter 接收请求日志分批导出时的已处理数和总数。
 type exportProgressReporter func(processed, total int) error
 
 const (
+	// requestLogMaskConfigGroupCode 将请求日志脱敏规则归入审计配置分组。
 	requestLogMaskConfigGroupCode = "audit"
-	requestLogMaskConfigSort      = 95
-	requestLogMaskConfigRemark    = "数据脱敏字段配置"
+	// requestLogMaskConfigSort 指定脱敏规则在系统配置中的排序位置。
+	requestLogMaskConfigSort = 95
+	// requestLogMaskConfigRemark 是脱敏配置记录使用的说明文字。
+	requestLogMaskConfigRemark = "数据脱敏字段配置"
+	// requestLogMaskConfigManageTab 将脱敏配置交由专属审计设置页管理。
 	requestLogMaskConfigManageTab = "audit_mask"
 )
 
+// requestLogMaskConfigNameI18n 保存请求日志脱敏配置写入系统配置名称表时使用的中英文名称。
 var requestLogMaskConfigNameI18n = map[string]string{
 	"zh-CN": "数据脱敏配置",
 	"en-US": "Data Masking Configuration",
@@ -46,6 +54,7 @@ var requestLogMaskConfigNameI18n = map[string]string{
 // requestLogGetDB 可替换的 DB 获取函数，测试时注入 mock。
 var requestLogGetDB = model.GetDB
 
+// requestLogMaskConfigDiffRules 指定脱敏配置审计比较的规则组，区分通用字段和请求、响应的各部分。
 var requestLogMaskConfigDiffRules = []auditdiff.FieldRule{
 	{Field: "common", Label: "通用脱敏字段"},
 	{Field: "request_header", Label: "请求头脱敏字段"},
@@ -68,6 +77,7 @@ func (s *RequestLogService) GetMaskConfig() map[string]any {
 	return toMaskConfigMap(cfg)
 }
 
+// toMaskConfigMap 将通用、请求和响应脱敏字段整理为审计快照。
 func toMaskConfigMap(cfg sensitive.SensitiveFieldsConfig) map[string]any {
 	return map[string]any{
 		"common":          cfg.Common,
@@ -120,11 +130,13 @@ func (s *RequestLogService) UpdateMaskConfigWithAuditDiff(params *form.RequestLo
 	return after, changeDiff, nil
 }
 
+// buildMaskConfigAuditDiff 比较脱敏配置变更前后的字段，并编码为审计差异 JSON。
 func buildMaskConfigAuditDiff(before, after map[string]any) string {
 	items := auditdiff.BuildFieldDiff(before, after, requestLogMaskConfigDiffRules)
 	return auditdiff.Marshal(items)
 }
 
+// normalizeSensitiveFieldList 清理空白和重复的敏感字段名，统一字段名大小写。
 func normalizeSensitiveFieldList(input []string) []string {
 	if len(input) == 0 {
 		return []string{}
@@ -145,6 +157,7 @@ func normalizeSensitiveFieldList(input []string) []string {
 	return result
 }
 
+// loadMaskConfigFromSysConfig 从系统配置读取并解析审计脱敏规则。
 func loadMaskConfigFromSysConfig() (sensitive.SensitiveFieldsConfig, error) {
 	item, err := sys_config.NewSysConfigService().Value(sys_config.AuditSensitiveFieldsConfigKey)
 	if err != nil {
@@ -156,6 +169,7 @@ func loadMaskConfigFromSysConfig() (sensitive.SensitiveFieldsConfig, error) {
 	return decodeMaskConfig(item.ConfigValue)
 }
 
+// decodeMaskConfig 解析脱敏规则的 JSON 表示，空配置使用默认规则。
 func decodeMaskConfig(raw string) (sensitive.SensitiveFieldsConfig, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -174,6 +188,7 @@ func decodeMaskConfig(raw string) (sensitive.SensitiveFieldsConfig, error) {
 	}), nil
 }
 
+// saveMaskConfigToSysConfig 将脱敏规则保存至系统配置，并返回本次是否已写入配置表。
 func saveMaskConfigToSysConfig(config sensitive.SensitiveFieldsConfig) (bool, error) {
 	db, err := model.GetDB()
 	if err != nil {
@@ -249,6 +264,7 @@ func HasRequestLogExportRows(ctx context.Context, params *form.RequestLogExport)
 	return result.RowsAffected > 0, result.Error
 }
 
+// requestLogExportQuery 校验请求日志导出参数，生成带上下文的数据库连接及筛选条件。
 func requestLogExportQuery(ctx context.Context, params *form.RequestLogExport) (*gorm.DB, string, []any, error) {
 	if params == nil {
 		return nil, "", nil, e.NewBusinessError(e.InvalidParameter)
@@ -439,14 +455,15 @@ func writeRequestLogRows(db *gorm.DB, rows *sql.Rows, writer *csv.Writer) (int, 
 		if err := db.ScanRows(rows, record); err != nil {
 			return count, lastCreatedAt, lastID, err
 		}
+		// CSV 与日志接口使用相同的请求类型及耗时口径编号。
 		if err := writer.Write([]string{
 			strconv.FormatUint(uint64(record.ID), 10),
 			csvutil.SanitizeCell(record.RequestID),
 			csvutil.SanitizeCell(record.OperatorAccount),
 			csvutil.SanitizeCell(record.OperatorName),
 			csvutil.SanitizeCell(record.IP),
-			csvutil.SanitizeCell(record.RequestKind),
-			csvutil.SanitizeCell(record.ExecutionTimeScope),
+			strconv.Itoa(int(record.RequestKind)),
+			strconv.Itoa(int(record.ExecutionTimeScope)),
 			csvutil.SanitizeCell(record.Method),
 			csvutil.SanitizeCell(record.BaseURL),
 			csvutil.SanitizeCell(record.OperationName),

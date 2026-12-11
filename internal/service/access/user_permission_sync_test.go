@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// TestUserPermissionSyncForEachUserDeduplicatesInOrder 验证权限同步按用户首次出现的顺序逐人执行。
 func TestUserPermissionSyncForEachUserDeduplicatesInOrder(t *testing.T) {
 	service := NewUserPermissionSyncService()
 	var visited []uint
@@ -28,6 +29,7 @@ func TestUserPermissionSyncForEachUserDeduplicatesInOrder(t *testing.T) {
 	}
 }
 
+// TestUserPermissionSyncForEachUserStopsOnError 验证逐用户同步时，回调返回的首个错误传递给调用方。
 func TestUserPermissionSyncForEachUserStopsOnError(t *testing.T) {
 	service := NewUserPermissionSyncService()
 	wantErr := errors.New("stop")
@@ -43,6 +45,7 @@ func TestUserPermissionSyncForEachUserStopsOnError(t *testing.T) {
 	}
 }
 
+// TestUserPermissionSyncSyncUsersSkipsEmptyUserSet 验证没有待同步用户时跳过策略重载。
 func TestUserPermissionSyncSyncUsersSkipsEmptyUserSet(t *testing.T) {
 	reloadCount := 0
 	service := NewUserPermissionSyncServiceWithDeps(UserPermissionSyncServiceDeps{
@@ -60,6 +63,7 @@ func TestUserPermissionSyncSyncUsersSkipsEmptyUserSet(t *testing.T) {
 	}
 }
 
+// TestExpandUserRolesKeepsOnlyDirectAndDeptRoles 验证用户角色来自直接授权和所属部门，并正确汇总两类角色。
 func TestExpandUserRolesKeepsOnlyDirectAndDeptRoles(t *testing.T) {
 	got, allRoleIDs := expandUserRoles(map[uint][]uint{
 		10: {2, 3, 2},
@@ -89,6 +93,7 @@ func TestExpandUserRolesKeepsOnlyDirectAndDeptRoles(t *testing.T) {
 	}
 }
 
+// TestFilterUserRolesByEnabledSetDropsDisabledRoles 验证用户角色列表和汇总结果同时过滤停用角色。
 func TestFilterUserRolesByEnabledSetDropsDisabledRoles(t *testing.T) {
 	got, allRoleIDs := filterUserRolesByEnabledSet(map[uint][]uint{
 		10: {2, 3, 4},
@@ -110,10 +115,18 @@ func TestFilterUserRolesByEnabledSetDropsDisabledRoles(t *testing.T) {
 	}
 }
 
+// TestPermissionSyncCoordinatorRunAfterCommitReloadsOnce 验证权限事务提交后只触发一次策略重载。
 func TestPermissionSyncCoordinatorRunAfterCommitReloadsOnce(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
+	}
+
+	if err := db.Exec("CREATE TABLE permission_policy_versions(id integer primary key, version integer, updated_at datetime)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO permission_policy_versions(id,version) VALUES(1,1)").Error; err != nil {
+		t.Fatal(err)
 	}
 
 	reloadCount := 0
@@ -140,10 +153,18 @@ func TestPermissionSyncCoordinatorRunAfterCommitReloadsOnce(t *testing.T) {
 	}
 }
 
+// TestPermissionSyncCoordinatorRunAfterCommitKeepsCommittedResultOnReloadFailure 验证策略重载失败时已提交的权限写入仍返回成功。
 func TestPermissionSyncCoordinatorRunAfterCommitKeepsCommittedResultOnReloadFailure(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
+	}
+
+	if err := db.Exec("CREATE TABLE permission_policy_versions(id integer primary key, version integer, updated_at datetime)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO permission_policy_versions(id,version) VALUES(1,1)").Error; err != nil {
+		t.Fatal(err)
 	}
 
 	coordinator := NewPermissionSyncCoordinatorWithDeps(PermissionSyncCoordinatorDeps{
@@ -165,6 +186,7 @@ func TestPermissionSyncCoordinatorRunAfterCommitKeepsCommittedResultOnReloadFail
 	}
 }
 
+// TestPermissionSyncCoordinatorReloadPolicyCacheWithCodeSwallowsReloadFailure 验证提交后的缓存重载失败时调用方仍收到成功结果。
 func TestPermissionSyncCoordinatorReloadPolicyCacheWithCodeSwallowsReloadFailure(t *testing.T) {
 	coordinator := NewPermissionSyncCoordinatorWithDeps(PermissionSyncCoordinatorDeps{
 		Syncer: NewUserPermissionSyncServiceWithDeps(UserPermissionSyncServiceDeps{
@@ -179,6 +201,7 @@ func TestPermissionSyncCoordinatorReloadPolicyCacheWithCodeSwallowsReloadFailure
 	}
 }
 
+// TestPermissionInitializationClosureBuildsUserPolicies 验证同步默认菜单与接口后，用户由可分配菜单得到对应的 API 策略。
 func TestPermissionInitializationClosureBuildsUserPolicies(t *testing.T) {
 	db := newPermissionClosureTestDB(t)
 	execPermissionClosureSQL(t, db, "INSERT INTO admin_user (id, status, is_super_admin, deleted_at) VALUES (2, 1, 0, 0)")
@@ -232,7 +255,12 @@ func newPermissionClosureTestDB(t *testing.T) *gorm.DB {
 	}
 	statements := []string{
 		`CREATE TABLE admin_user (id integer primary key, status integer not null default 1, is_super_admin integer not null default 0, deleted_at integer not null default 0)`,
-		`CREATE TABLE role (id integer primary key, status integer not null default 1, deleted_at integer not null default 0)`,
+		`CREATE TABLE role (id integer primary key, data_scope integer not null default 3, status integer not null default 1, deleted_at integer not null default 0)`,
+		`CREATE TABLE position (id integer primary key, status integer default 1, deleted_at integer default 0)`,
+		`CREATE TABLE position_role_map (position_id integer, role_id integer)`,
+		`CREATE TABLE admin_user_position_map (uid integer, dept_id integer, position_id integer)`,
+		`CREATE TABLE department (id integer primary key, deleted_at integer default 0)`,
+		`CREATE TABLE role_data_scope_dept (role_id integer, dept_id integer)`,
 		`CREATE TABLE admin_user_role_map (id integer primary key autoincrement, uid integer not null default 0, role_id integer not null default 0)`,
 		`CREATE TABLE admin_user_department_map (id integer primary key autoincrement, uid integer not null default 0, dept_id integer not null default 0)`,
 		`CREATE TABLE department_role_map (id integer primary key autoincrement, dept_id integer not null default 0, role_id integer not null default 0)`,

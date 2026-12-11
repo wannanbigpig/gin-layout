@@ -18,6 +18,9 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 )
 
+// apiThrottle 是引擎默认限流的名称，路由及路由组可按此名称排除它。
+const apiThrottle = "api-throttle"
+
 // SetRouters 创建 Gin 引擎并注册全部应用路由。
 func SetRouters() (*gin.Engine, error) {
 	return SetRoutersWithTree(AppRouteTreeWithOptions(currentBuildOptions()))
@@ -37,7 +40,7 @@ func SetRoutersWithCatalog(catalog *Catalog) (*gin.Engine, error) {
 	if catalog == nil {
 		return nil, fmt.Errorf("route catalog is nil")
 	}
-	engine, err := createEngine()
+	engine, err := createEngine(catalog)
 	if err != nil {
 		return nil, err
 	}
@@ -51,12 +54,13 @@ func SetRoutersWithCatalog(catalog *Catalog) (*gin.Engine, error) {
 	return engine, nil
 }
 
-// createEngine 创建 gin 引擎并设置相关中间件
-func createEngine() (*gin.Engine, error) {
+// createEngine 创建 Gin 引擎，用本次路由目录决定哪些端点跳过具名全局中间件。
+func createEngine(catalog *Catalog) (*gin.Engine, error) {
 	cfg := config.GetConfig()
 
-	// 启动时校验 CORS 配置
-	middleware.ValidateCORSConfig(cfg)
+	if err := config.ValidateCORSConfig(cfg); err != nil {
+		return nil, err
+	}
 
 	// 注入限流 RedisClient 提供者
 	limiter.DefaultManager().SetRedisClientProvider(func() redis.Cmdable {
@@ -71,17 +75,16 @@ func createEngine() (*gin.Engine, error) {
 	} else {
 		engine = ReleaseRouter()
 	}
+	named := middleware.NamedFor(catalog.ExcludesMiddleware)
 	middlewares := []gin.HandlerFunc{
 		middleware.CorsHandler(),
 		middleware.SecurityHeadersHandler(),
-		middleware.DynamicRateLimitHandler(func() middleware.RateLimitConfig {
-			return buildGlobalRateLimitConfig(config.GetConfig())
-		}),
-		loginRateLimitHandler(),
 		middleware.RequestCostHandler(),
-		middleware.RequestLocaleHandler(),
-		middleware.RequestBodyLimitHandler(),
+		// 先验证访问令牌，再由限流中间件选取用户或客户端 IP 的额度。
 		middleware.ParseTokenHandler(),
+		middleware.RequestLocaleHandler(),
+		named(apiThrottle, middleware.RateLimit(60, time.Minute)),
+		middleware.RequestBodyLimitHandler(catalog.UsesUploadBodyLimit),
 	}
 	if debug {
 		middlewares = append(middlewares, gin.Logger())
@@ -100,46 +103,6 @@ func createEngine() (*gin.Engine, error) {
 	return engine, nil
 }
 
-func buildGlobalRateLimitConfig(cfg *config.Conf) middleware.RateLimitConfig {
-	if cfg == nil {
-		return middleware.RateLimitConfig{Enabled: false}
-	}
-	return middleware.RateLimitConfig{
-		Driver:  cfg.RateLimitDriver,
-		Enabled: cfg.RateLimitEnabled,
-		RPS:     cfg.RateLimitRPS,
-		Burst:   cfg.RateLimitBurst,
-		Name:    "global",
-	}
-}
-
-func buildLoginRateLimitConfig() middleware.RateLimitConfig {
-	cfg := config.GetConfig()
-	if cfg == nil {
-		return middleware.RateLimitConfig{Enabled: false}
-	}
-	return middleware.RateLimitConfig{
-		Driver:  cfg.RateLimitDriver,
-		Enabled: cfg.LoginRateLimitEnabled,
-		RPS:     cfg.LoginRateLimitRPS,
-		Burst:   cfg.LoginRateLimitBurst,
-		Name:    "login",
-	}
-}
-
-func loginRateLimitHandler() gin.HandlerFunc {
-	handler := middleware.DynamicRateLimitHandler(buildLoginRateLimitConfig)
-	return func(c *gin.Context) {
-		path := c.Request.URL.Path
-		isLoginPath := path == "/admin/v1/login" || path == "/admin/v1/login/sms/send-code" || path == "/admin/v1/login/sms"
-		if c.Request.Method != http.MethodPost || !isLoginPath {
-			c.Next()
-			return
-		}
-		handler(c)
-	}
-}
-
 // ReleaseRouter 生产模式使用官方建议设置为 release 模式
 func ReleaseRouter() *gin.Engine {
 	// 切换到生产模式
@@ -150,6 +113,12 @@ func ReleaseRouter() *gin.Engine {
 	return engine
 }
 
+// BuildOptions 显式控制构建期条件路由，避免依赖 Gin 进程级 mode。
+type BuildOptions struct {
+	Debug bool // 是否把调试路由加入本次路由树
+}
+
+// currentBuildOptions 根据当前配置的调试开关生成路由构建选项。
 func currentBuildOptions() BuildOptions {
 	cfg := config.GetConfig()
 	return BuildOptions{Debug: cfg != nil && cfg.Debug}
@@ -197,25 +166,29 @@ func AppRouteTreeWithOptions(options BuildOptions) RouteGroupDef {
 	}
 }
 
+// readinessStatus 就绪探测的总体结果、检查时间及各依赖明细。
 type readinessStatus struct {
-	Ready        bool               `json:"ready"`
-	Timestamp    string             `json:"timestamp"`
-	Dependencies readinessComponent `json:"dependencies"`
+	Ready        bool               `json:"ready"`        // MySQL 以及已启用的 Redis、队列均就绪时为 true
+	Timestamp    string             `json:"timestamp"`    // 本次探测结果的生成时间，格式为 RFC3339Nano
+	Dependencies readinessComponent `json:"dependencies"` // 各依赖的独立探测结果
 }
 
+// readinessComponent 汇总 MySQL、Redis 和队列的就绪情况。
 type readinessComponent struct {
-	Mysql dependencyStatus `json:"mysql"`
-	Redis dependencyStatus `json:"redis"`
-	Queue dependencyStatus `json:"queue"`
+	Mysql dependencyStatus `json:"mysql"` // 必需的数据库连接状态
+	Redis dependencyStatus `json:"redis"` // 按当前配置探测的共享 Redis 状态
+	Queue dependencyStatus `json:"queue"` // 按当前配置探测的任务队列状态
 }
 
+// dependencyStatus 描述单个依赖是否启用、是否必需、就绪状态和失败原因。
 type dependencyStatus struct {
-	Enabled  bool   `json:"enabled"`
-	Required bool   `json:"required"`
-	Ready    bool   `json:"ready"`
-	Message  string `json:"message,omitempty"`
+	Enabled  bool   `json:"enabled"`           // 当前配置是否启用此依赖
+	Required bool   `json:"required"`          // 此依赖是否为服务必需
+	Ready    bool   `json:"ready"`             // 本次依赖探测是否通过
+	Message  string `json:"message,omitempty"` // 补充说明停用或未就绪的原因
 }
 
+// buildReadinessStatus 汇总 MySQL、Redis 和任务队列的就绪状态。
 func buildReadinessStatus() readinessStatus {
 	cfg := config.GetConfig()
 	mysqlStatus := buildMySQLReadiness(cfg)
@@ -241,6 +214,7 @@ func buildReadinessStatus() readinessStatus {
 	}
 }
 
+// buildMySQLReadiness 检查必需的 MySQL 依赖并生成就绪探针结果。
 func buildMySQLReadiness(cfg *config.Conf) dependencyStatus {
 	if cfg == nil || !cfg.Mysql.Enable {
 		return dependencyStatus{
@@ -272,6 +246,7 @@ func buildMySQLReadiness(cfg *config.Conf) dependencyStatus {
 	}
 }
 
+// buildRedisReadiness 根据 Redis 启用状态及连接情况生成就绪探针结果。
 func buildRedisReadiness(cfg *config.Conf) dependencyStatus {
 	required := cfg != nil && cfg.Cache.Driver == autoload.CacheDriverRedis
 	if cfg == nil || !cfg.Redis.Enable {
@@ -304,6 +279,7 @@ func buildRedisReadiness(cfg *config.Conf) dependencyStatus {
 	}
 }
 
+// buildQueueReadiness 根据任务队列的配置和可用状态生成就绪探针结果。
 func buildQueueReadiness(cfg *config.Conf) dependencyStatus {
 	if cfg == nil || !cfg.Queue.Enable {
 		return dependencyStatus{
@@ -314,22 +290,15 @@ func buildQueueReadiness(cfg *config.Conf) dependencyStatus {
 		}
 	}
 
-	if queue.PublisherOrNil() != nil {
-		return dependencyStatus{
-			Enabled:  true,
-			Required: false,
-			Ready:    true,
-		}
+	probe, ok := queue.PublisherOrNil().(interface {
+		// Ping 探测发布器实际使用的 Redis，队列可单独配置连接。
+		Ping() error
+	})
+	if !ok {
+		return dependencyStatus{Enabled: true, Message: "queue publisher is unavailable"}
 	}
-
-	message := "queue publisher is unavailable"
-	if err := queue.PublisherInitError(); err == nil {
-		message = "ok"
+	if err := probe.Ping(); err != nil {
+		return dependencyStatus{Enabled: true, Message: "queue Redis is unavailable"}
 	}
-	return dependencyStatus{
-		Enabled:  true,
-		Required: false,
-		Ready:    false,
-		Message:  message,
-	}
+	return dependencyStatus{Enabled: true, Ready: true}
 }

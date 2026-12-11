@@ -1,26 +1,26 @@
 package global
 
 const (
-	// PerPage is the default per page size
+	// PerPage 是分页查询未指定每页条数时的默认值。
 	PerPage = 10
-	// MaxPerPage 是每页条数上限，防止超大 LIMIT 拖库
+	// MaxPerPage 限制单页最多返回的记录数。
 	MaxPerPage = 200
-	// Yes is the value of yes
+	// Yes 是“是否”字段中表示“是”的数值 1。
 	Yes uint8 = 1
-	// No is the value of no
+	// No 是“是否”字段中表示“否”的数值 0。
 	No uint8 = 0
-	// ChinaCountryCode is the value of China country code
+	// ChinaCountryCode 是管理员手机号未指定国家码时使用的中国区号 86。
 	ChinaCountryCode = "86"
-	// SUCCESS is the value of success
-	SUCCESS = "SUCCESS"
-	// ERROR is the value of error
-	ERROR = "ERROR"
 )
 
 // Version 是默认版本号；Release 构建可通过 -ldflags 注入 Git Tag。
-var Version = "0.10.3"
+var Version = "0.11.0"
 
-// Build identity is injected by local and release builds; source runs remain identifiable as unknown.
+// BuildCommit 保存构建时的 Git 提交标识，未注入时为 unknown。
 var BuildCommit = "unknown"
+
+// BuildTime 保存构建脚本注入的 UTC 构建时间，未注入时为 unknown。
 var BuildTime = "unknown"
+
+// BuildDirty 记录构建时工作区是否有未提交改动，true=有，false=无，unknown=未注入。
 var BuildDirty = "unknown"

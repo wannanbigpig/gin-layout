@@ -11,21 +11,28 @@ import (
 )
 
 const (
+	// 标识异步持久化审计快照的任务类型。
 	AuditLogTaskType = "audit:request_log.write"
-	AuditQueueName   = "audit"
+	// 承载审计日志写入任务的逻辑队列。
+	AuditQueueName = "audit"
 
+	// request 表示常规请求审计。
 	AuditLogKindRequest = "request"
-	AuditLogKindPanic   = "panic"
+	// panic 表示发生 panic 的请求审计。
+	AuditLogKindPanic = "panic"
 )
 
 // AuditLogHandlerDeps 描述审计日志任务处理器可注入依赖。
 type AuditLogHandlerDeps struct {
-	Persist func(snapshot *auditsvc.AuditLogSnapshot) error
+	// 将审计快照持久化的函数，未注入时使用默认实现。
+	Persist func(ctx context.Context, snapshot *auditsvc.AuditLogSnapshot) error
 }
 
 // AuditLogPayload 表示异步审计日志任务 payload。
 type AuditLogPayload struct {
-	Kind     string                     `json:"kind"`
+	// 审计任务来源，request=请求审计，panic=异常恢复审计。
+	Kind string `json:"kind"`
+	// 请求结束时采集的审计快照。
 	Snapshot *auditsvc.AuditLogSnapshot `json:"snapshot"`
 }
 
@@ -62,6 +69,7 @@ func EnqueueAuditLog(ctx context.Context, kind string, snapshot *auditsvc.AuditL
 	return err
 }
 
+// auditLogOptions 根据队列配置设置审计日志任务的重试次数和执行超时。
 func auditLogOptions() []queue.JobOption {
 	cfg := config.GetConfig()
 	maxRetry := 3

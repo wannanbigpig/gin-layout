@@ -13,6 +13,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// adminUserDiffRules 指定管理员变更审计比较的账号、部门和角色字段，密码仅记录是否变更。
 var adminUserDiffRules = []auditdiff.FieldRule{
 	{Field: "id", Label: "用户ID"},
 	{Field: "username", Label: "用户名"},
@@ -49,6 +50,7 @@ var adminUserDiffRules = []auditdiff.FieldRule{
 	{Field: "role_ids", Label: "角色ID列表"},
 }
 
+// adminUserRoleBindingDiffRules 指定直接绑定角色的审计字段，以管理员 ID 和角色 ID 列表记录授权变更。
 var adminUserRoleBindingDiffRules = []auditdiff.FieldRule{
 	{Field: "user_id", Label: "用户ID"},
 	{Field: "role_ids", Label: "角色ID列表"},
@@ -168,6 +170,7 @@ func (s *AdminUserService) BindRoleWithAuditDiff(params *form.BindRole) (string,
 	return auditdiff.Marshal(items), nil
 }
 
+// snapshotAdminUserByUsername 根据用户名取得管理员的审计快照。
 func (s *AdminUserService) snapshotAdminUserByUsername(username string) (map[string]any, error) {
 	username = strings.TrimSpace(username)
 	if username == "" {
@@ -186,6 +189,7 @@ func (s *AdminUserService) snapshotAdminUserByUsername(username string) (map[str
 	return s.snapshotAdminUserByID(user.ID)
 }
 
+// snapshotAdminUserByID 读取管理员及其部门、角色绑定，组成可用于审计对比的快照。
 func (s *AdminUserService) snapshotAdminUserByID(id uint) (map[string]any, error) {
 	user := model.NewAdminUsers()
 	if err := user.GetById(id); err != nil {
@@ -222,6 +226,7 @@ func (s *AdminUserService) snapshotAdminUserByID(id uint) (map[string]any, error
 	}, nil
 }
 
+// snapshotAdminUserRoleBinding 读取管理员的直接角色绑定，并按角色 ID 排序以便审计对比。
 func (s *AdminUserService) snapshotAdminUserRoleBinding(userID uint) (map[string]any, error) {
 	user := model.NewAdminUsers()
 	if err := user.GetById(userID); err != nil {
@@ -244,11 +249,13 @@ func (s *AdminUserService) snapshotAdminUserRoleBinding(userID uint) (map[string
 	}, nil
 }
 
+// buildAdminUserDiff 按管理员审计规则比较前后快照，并将字段差异编码为 JSON。
 func buildAdminUserDiff(before, after map[string]any) string {
 	items := auditdiff.BuildFieldDiff(before, after, adminUserDiffRules)
 	return auditdiff.Marshal(items)
 }
 
+// markAdminPasswordChange 在审计快照中标记密码已变更，避免记录密码内容。
 func markAdminPasswordChange(before, after map[string]any, password *string) {
 	if password == nil || strings.TrimSpace(*password) == "" {
 		return
@@ -261,6 +268,7 @@ func markAdminPasswordChange(before, after map[string]any, password *string) {
 	}
 }
 
+// sortUintSlice 将 ID 列表原地升序排列，便于稳定比较审计快照。
 func sortUintSlice(values []uint) {
 	if len(values) == 0 {
 		return

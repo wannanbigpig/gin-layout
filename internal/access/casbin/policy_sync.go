@@ -13,15 +13,20 @@ import (
 	"go.uber.org/zap"
 )
 
+// policyReconcileInterval 是各实例主动核对权限策略状态的周期。
 const policyReconcileInterval = 30 * time.Second
 
+// policySubscriptionRefreshInterval 是检查策略变更订阅连接是否需要更新的间隔。
 const policySubscriptionRefreshInterval = time.Second
 
+// policySyncSource 标识当前进程发布的策略变更，让订阅端跳过自己的通知。
 var policySyncSource = uuid.New().String()
+
+// policySyncState 保存策略同步协程的取消函数和退出信号，协调启动与停止。
 var policySyncState struct {
-	sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
+	sync.Mutex                    // 保护同步协程的启动、停止和退出信号。
+	cancel     context.CancelFunc // 通知正在运行的订阅协程停止。
+	done       chan struct{}      // 协程退出后关闭，以便停止流程等待资源释放。
 }
 
 // StartPolicySync 启动单个 API 进程的策略订阅；定时读数据库弥补通知丢失。
@@ -47,6 +52,7 @@ func StartPolicySync() {
 	}()
 }
 
+// watchPolicyChanges 订阅其他实例的策略变更并合并积压通知，定期跟随 Redis 连接变化重建订阅。
 func watchPolicyChanges(ctx context.Context, clientProvider func() *redis.Client, refreshInterval time.Duration) <-chan *redis.Message {
 	events := make(chan *redis.Message, 1)
 	go func() {
@@ -82,6 +88,7 @@ func watchPolicyChanges(ctx context.Context, clientProvider func() *redis.Client
 	return events
 }
 
+// reconcilePolicy 启动时立即加载策略，随后由变更通知或定时器触发重载。
 func reconcilePolicy(ctx context.Context, messages <-chan *redis.Message, interval time.Duration, reload func() error) {
 	reconcile := func() {
 		if err := reload(); err != nil && log.Logger != nil {
@@ -109,6 +116,7 @@ func reconcilePolicy(ctx context.Context, messages <-chan *redis.Message, interv
 	}
 }
 
+// notifyPolicyChanged 通过 Redis 广播本实例的策略变更，提示其他实例重新加载。
 func notifyPolicyChanged() {
 	client := data.RedisClient()
 	if client == nil {
@@ -121,6 +129,7 @@ func notifyPolicyChanged() {
 	}
 }
 
+// StopPolicySync 取消策略同步并在指定时间内等待后台任务退出。
 func StopPolicySync(timeout time.Duration) {
 	policySyncState.Lock()
 	cancel, done := policySyncState.cancel, policySyncState.done

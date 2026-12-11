@@ -24,6 +24,7 @@ type JwtConfig struct {
 	SecretKey string `mapstructure:"secret_key"`
 }
 
+// Jwt 提供访问令牌、刷新令牌及刷新 Cookie 的默认配置。
 var Jwt = JwtConfig{
 	TTL:                   1800,
 	RefreshTTL:            0,

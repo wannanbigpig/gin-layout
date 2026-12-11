@@ -8,6 +8,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/sensitive"
 )
 
+// TestResolveAuditSensitiveFieldsConfigReturnsDefaultWhenMissing 验证未配置审计脱敏字段时加载默认规则。
 func TestResolveAuditSensitiveFieldsConfigReturnsDefaultWhenMissing(t *testing.T) {
 	got, err := resolveAuditSensitiveFieldsConfig(nil)
 	if err != nil {
@@ -19,6 +20,7 @@ func TestResolveAuditSensitiveFieldsConfigReturnsDefaultWhenMissing(t *testing.T
 	}
 }
 
+// TestResolveAuditSensitiveFieldsConfigNormalizesValues 验证自定义审计脱敏字段在加载时统一规范化。
 func TestResolveAuditSensitiveFieldsConfigNormalizesValues(t *testing.T) {
 	got, err := resolveAuditSensitiveFieldsConfig([]model.SysConfig{
 		{
@@ -36,6 +38,7 @@ func TestResolveAuditSensitiveFieldsConfigNormalizesValues(t *testing.T) {
 	assertStringSliceEqual(t, got.ResponseHeader, []string{"set-cookie"})
 }
 
+// TestResolveAuditSensitiveFieldsConfigRejectsNonJSONValueType 验证审计脱敏规则拒绝非 JSON 类型的配置。
 func TestResolveAuditSensitiveFieldsConfigRejectsNonJSONValueType(t *testing.T) {
 	_, err := resolveAuditSensitiveFieldsConfig([]model.SysConfig{
 		{
@@ -49,6 +52,7 @@ func TestResolveAuditSensitiveFieldsConfigRejectsNonJSONValueType(t *testing.T) 
 	}
 }
 
+// TestApplyRuntimeConfigLoadsSensitiveManager 验证应用运行时审计配置后，脱敏管理器使用更新后的字段规则。
 func TestApplyRuntimeConfigLoadsSensitiveManager(t *testing.T) {
 	previous := loadSensitiveFieldsConfigFn
 	t.Cleanup(func() {
@@ -75,6 +79,7 @@ func TestApplyRuntimeConfigLoadsSensitiveManager(t *testing.T) {
 	assertStringSliceEqual(t, captured.RequestHeader, []string{"authorization"})
 }
 
+// TestApplyEmptyAuditRuntimeConfigRetainsCredentialBaseline 验证刷新为空审计配置后，凭据仍按基础规则遮盖。
 func TestApplyEmptyAuditRuntimeConfigRetainsCredentialBaseline(t *testing.T) {
 	previous := sensitive.GetSensitiveFieldsConfig()
 	t.Cleanup(func() { sensitive.LoadSensitiveFieldsConfig(previous) })

@@ -11,6 +11,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// apiPermissionDiffRules 指定接口权限编辑时纳入审计的字段，包括接口 ID、名称、描述和排序。
 var apiPermissionDiffRules = []auditdiff.FieldRule{
 	{Field: "id", Label: "接口ID"},
 	{Field: "name", Label: "接口名称"},
@@ -38,6 +39,7 @@ func (s *ApiService) UpdateWithAuditDiff(params *form.UpdatePermission) (string,
 	return auditdiff.Marshal(items), nil
 }
 
+// snapshotAPIPermissionByID 按接口 ID 读取名称、描述和排序，供权限编辑审计使用。
 func (s *ApiService) snapshotAPIPermissionByID(id uint) (map[string]any, error) {
 	apiModel := model.NewApi()
 	if err := apiModel.GetById(id); err != nil {

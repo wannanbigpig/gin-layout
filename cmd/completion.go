@@ -7,8 +7,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// completionNoDesc 控制 Bash 和 Fish 的补全候选项是否省略说明。
 var completionNoDesc bool
 
+// completionCmd 按指定 Shell 生成 go-layout 的命令补全脚本。
 var completionCmd = &cobra.Command{
 	Use:   "completion [bash|zsh|fish|powershell]",
 	Short: "Generate shell completion scripts",
@@ -36,6 +38,7 @@ Load examples:
 	},
 }
 
+// init 为补全脚本生成命令注册省略说明文本的选项。
 func init() {
 	completionCmd.Flags().BoolVar(&completionNoDesc, "no-descriptions", false, "Disable completion descriptions where supported")
 }

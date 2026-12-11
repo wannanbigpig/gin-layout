@@ -8,6 +8,7 @@ import (
 	pkgerr "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 )
 
+// TestNewStorageTestBusinessErrorForPermissionDenied 验证删除对象被拒绝时返回授权提示和存储测试错误码，并保留诊断上下文。
 func TestNewStorageTestBusinessErrorForPermissionDenied(t *testing.T) {
 	err := newStorageTestBusinessError("delete", errors.New("operation error DeleteObject: AccessDenied: no right to access this object"))
 	if err == nil {
@@ -29,6 +30,7 @@ func TestNewStorageTestBusinessErrorForPermissionDenied(t *testing.T) {
 	}
 }
 
+// TestNewStorageTestBusinessErrorForGeneralFailure 验证签名地址检测超时时返回存储测试错误码，并提示检查签名、桶权限和端点。
 func TestNewStorageTestBusinessErrorForGeneralFailure(t *testing.T) {
 	err := newStorageTestBusinessError("signed_url", errors.New("dial tcp timeout"))
 	if err == nil {
@@ -44,22 +46,5 @@ func TestNewStorageTestBusinessErrorForGeneralFailure(t *testing.T) {
 	}
 	if !strings.Contains(businessErr.GetMessage(), "请检查签名配置、Bucket 读取权限和 Endpoint") {
 		t.Fatalf("expected general guidance message, got %q", businessErr.GetMessage())
-	}
-}
-
-func TestStorageConfigServiceDefaults(t *testing.T) {
-	settings := StorageSettings{}
-	applyLocalStorageDefaults(&settings)
-	if settings.Config.SignedURLTTLSeconds == 0 {
-		settings.Config.SignedURLTTLSeconds = 300
-	}
-	if settings.Config.MaxFileSizeMB == 0 {
-		settings.Config.MaxFileSizeMB = 10
-	}
-	if settings.Config.SignedURLTTLSeconds != 300 {
-		t.Fatalf("expected 300 seconds default, got %d", settings.Config.SignedURLTTLSeconds)
-	}
-	if settings.Config.MaxFileSizeMB != 10 {
-		t.Fatalf("expected 10 MB default, got %d", settings.Config.MaxFileSizeMB)
 	}
 }

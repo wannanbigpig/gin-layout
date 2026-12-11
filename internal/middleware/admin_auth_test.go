@@ -166,6 +166,47 @@ func TestAdminPermissionHandlerUsesFullPathForDynamicRoute(t *testing.T) {
 	}
 }
 
+func TestAdminPermissionMatchesDeclaredMethod(t *testing.T) {
+	const path = "/item/:id"
+	for _, tc := range []struct {
+		name, declaration, policy string
+		request                   string
+		want                      int
+	}{
+		{"any allows GET", global.APIMethodAny, global.APIMethodAny, http.MethodGet, http.StatusOK},
+		{"any allows POST", global.APIMethodAny, global.APIMethodAny, http.MethodPost, http.StatusOK},
+		{"any allows TRACE", global.APIMethodAny, global.APIMethodAny, http.MethodTrace, http.StatusOK},
+		{"any requires its own grant", global.APIMethodAny, http.MethodGet, http.MethodGet, http.StatusForbidden},
+		{"single method ignores stale ANY grant", http.MethodGet, global.APIMethodAny, http.MethodGet, http.StatusForbidden},
+		{"GET grant does not authorize POST", http.MethodPost, http.MethodGet, http.MethodPost, http.StatusForbidden},
+		{"direct Gin route uses request method", "", http.MethodGet, http.MethodGet, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enforcer := buildTestEnforcer(t)
+			if _, err := enforcer.AddPolicy("adminUser:2", path, tc.policy); err != nil {
+				t.Fatal(err)
+			}
+			guard := AdminPermissionHandlerWithDeps(permissionDeps{loadEnforcer: func() (*casbinx.CasbinEnforcer, error) {
+				return &casbinx.CasbinEnforcer{Enforcer: enforcer}, nil
+			}})
+			router := gin.New()
+			router.Handle(tc.request, path, func(c *gin.Context) {
+				auth.StoreAuthPrincipal(c, &auth.AuthPrincipal{UserID: 2})
+				if tc.declaration != "" {
+					c.Set(global.ContextKeyAPIMethod, tc.declaration)
+				}
+			}, guard, func(c *gin.Context) {
+				c.String(http.StatusOK, c.Request.Method)
+			})
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(tc.request, "/item/42", nil))
+			if w.Code != tc.want || (w.Code == http.StatusOK && w.Body.String() != tc.request) {
+				t.Fatalf("got %d %q, want status %d and the original request method on success", w.Code, w.Body.String(), tc.want)
+			}
+		})
+	}
+}
+
 func buildTestEnforcer(t *testing.T) *casbin.Enforcer {
 	t.Helper()
 

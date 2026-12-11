@@ -158,15 +158,17 @@ func TestAdminUserWriteFlow(t *testing.T) {
 	requireWritableDB(t)
 
 	username := fmt.Sprintf("ta%d", time.Now().UnixNano()%1e10)
+	phone := fmt.Sprintf("139%08d", time.Now().UnixNano()%1e8)
 	cleanupAdminUsers(t, "ta")
 
 	createBody := map[string]any{
-		"username": username,
-		"nickname": "测试管理员",
-		"password": "12345678",
-		"email":    username + "@example.com",
-		"dept_ids": []uint{1},
-		"status":   1,
+		"username":     username,
+		"nickname":     "测试管理员",
+		"password":     "12345678",
+		"phone_number": phone,
+		"email":        username + "@example.com",
+		"dept_ids":     []uint{1},
+		"status":       1,
 	}
 	bodyBytes, _ := json.Marshal(createBody)
 	body := string(bodyBytes)
@@ -175,6 +177,13 @@ func TestAdminUserWriteFlow(t *testing.T) {
 	result := decodeResult(t, resp)
 	assert.Equal(t, http.StatusOK, resp.Code)
 	assert.Equal(t, e.SUCCESS, result.Code)
+
+	duplicateUsername := decodeResult(t, postRequest("/admin/v1/admin-user/create", &body))
+	assert.Equal(t, e.UserExists, duplicateUsername.Code, duplicateUsername.Msg)
+	createBody["username"] = username + "other"
+	duplicatePhoneBody := mustJSONBody(t, createBody)
+	duplicatePhone := decodeResult(t, postRequest("/admin/v1/admin-user/create", &duplicatePhoneBody))
+	assert.Equal(t, e.PhoneNumberExists, duplicatePhone.Code, duplicatePhone.Msg)
 
 	user := findAdminUserByUsername(t, username)
 
@@ -346,4 +355,87 @@ func TestAdminUserDataScopeProtectsDetailAndMutations(t *testing.T) {
 	roleIDs, err := model.NewAdminUserRoleMap().RoleIdsByUid(outsideUser.ID)
 	assert.NoError(t, err)
 	assert.Empty(t, roleIDs)
+}
+
+func TestSecondarySuperAdminCanCreateUserInAnyDepartment(t *testing.T) {
+	requireWritableDB(t)
+	db, err := model.GetDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := model.AdminUser{
+		Username:     uniqueCompactTestName("extra-super"),
+		Nickname:     "Scope regression",
+		Status:       global.Yes,
+		IsSuperAdmin: global.Yes,
+		CountryCode:  "86",
+	}
+	dept := model.Department{
+		Code:  uniqueTestName("super_scope"),
+		Name:  uniqueTestName("super_scope"),
+		Pids:  "0",
+		Level: 1,
+	}
+	if err := db.Create(&actor).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&dept).Error; err != nil {
+		t.Fatal(err)
+	}
+	claims := token.NewAdminCustomClaims(&actor)
+	accessToken, err := token.Generate(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := model.AdminLoginLogs{
+		UID:          actor.ID,
+		Username:     actor.Username,
+		JwtID:        claims.ID,
+		LoginStatus:  model.LoginStatusSuccess,
+		Type:         model.LoginTypeLogin,
+		IsRevoked:    model.IsRevokedNo,
+		TokenExpires: &utils.FormatDate{Time: claims.ExpiresAt.Time},
+	}
+	if err := db.Create(&session).Error; err != nil {
+		t.Fatal(err)
+	}
+	username := fmt.Sprintf("sa%d", time.Now().UnixNano()%1e10)
+	t.Cleanup(func() {
+		var created model.AdminUser
+		if db.Where("username = ?", username).First(&created).Error == nil {
+			_ = access.NewPermissionSyncCoordinator().ClearUser(created.ID)
+			db.Where("uid = ?", created.ID).Delete(&model.AdminUserDeptMap{})
+			db.Unscoped().Delete(&created)
+		}
+		_ = access.NewPermissionSyncCoordinator().ClearUser(actor.ID)
+		db.Unscoped().Delete(&session)
+		db.Unscoped().Delete(&actor)
+		db.Unscoped().Delete(&dept)
+	})
+	payload := mustJSONBody(t, map[string]any{
+		"username": username,
+		"nickname": "Created by extra",
+		"password": "TestPass123!",
+		"status":   1,
+		"dept_ids": []uint{dept.ID},
+	})
+	resp := performRequest(http.MethodPost, "/admin/v1/admin-user/create", &payload, "Bearer "+accessToken)
+	if resp.Code != http.StatusOK || decodeResult(t, resp).Code != e.SUCCESS {
+		t.Fatalf("super admin create rejected: HTTP=%d %s", resp.Code, resp.Body.String())
+	}
+	created := findAdminUserByUsername(t, username)
+	var count int64
+	if err := db.Model(&model.AdminUserDeptMap{}).Where("uid = ? AND dept_id = ?", created.ID, dept.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("selected department was not saved")
+	}
+
+	promote := mustJSONBody(t, map[string]any{"id": created.ID, "is_super_admin": global.Yes})
+	resp = performRequest(http.MethodPost, "/admin/v1/admin-user/update", &promote, "Bearer "+accessToken)
+	if resp.Code != http.StatusOK || decodeResult(t, resp).Code != e.SUCCESS {
+		t.Fatalf("super admin promotion rejected: HTTP=%d %s", resp.Code, resp.Body.String())
+	}
+	assert.Equal(t, uint8(global.Yes), findAdminUserByUsername(t, username).IsSuperAdmin)
 }

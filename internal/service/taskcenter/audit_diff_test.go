@@ -8,6 +8,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestBuildCancelAuditDiffContainsStatusMapping 验证取消审计差异包含状态显示值、操作账号和取消原因。
 func TestBuildCancelAuditDiffContainsStatusMapping(t *testing.T) {
 	raw := BuildCancelAuditDiff(&TaskRunAuditSnapshot{
 		RunID:     101,
@@ -60,6 +61,7 @@ func TestBuildCancelAuditDiffContainsStatusMapping(t *testing.T) {
 	}
 }
 
+// TestBuildTriggerAuditDiffContainsPayloadKeys 验证触发审计按序列出载荷字段名，并记录确认标记和操作原因。
 func TestBuildTriggerAuditDiffContainsPayloadKeys(t *testing.T) {
 	raw := BuildTriggerAuditDiff(&form.TaskTriggerForm{
 		TaskCode: "cron:demo",

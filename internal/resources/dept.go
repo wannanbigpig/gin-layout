@@ -9,20 +9,20 @@ import (
 
 // DeptResources 表示部门树节点的响应结构。
 type DeptResources struct {
-	ID          uint             `json:"id"`
-	Code        string           `json:"code"`
-	IsSystem    uint8            `json:"is_system"`
-	Pid         uint             `json:"pid"`
-	Name        string           `json:"name"`
-	Description string           `json:"description"`
-	Level       uint8            `json:"level"`
-	Sort        uint16           `json:"sort"`
-	ChildrenNum uint             `json:"children_num"`
-	Children    []*DeptResources `json:"children,omitempty"`
-	RoleList    []uint           `json:"role_list"`
-	UserNumber  uint             `json:"user_number"`
-	CreatedAt   utils.FormatDate `json:"created_at"`
-	UpdatedAt   utils.FormatDate `json:"updated_at"`
+	ID          uint             `json:"id"`                 // 部门 ID
+	Code        string           `json:"code"`               // 部门编码
+	IsSystem    uint8            `json:"is_system"`          // 系统内置标记，0=自定义，1=系统内置
+	Pid         uint             `json:"pid"`                // 上级部门 ID，0 表示顶级部门
+	Name        string           `json:"name"`               // 部门名称
+	Description string           `json:"description"`        // 部门描述
+	Level       uint8            `json:"level"`              // 部门树层级，顶级为 1
+	Sort        uint16           `json:"sort"`               // 同级部门的展示顺序，数值越大越靠前
+	ChildrenNum uint             `json:"children_num"`       // 直接子节点数量
+	Children    []*DeptResources `json:"children,omitempty"` // 当前部门的直接子部门
+	RoleList    []uint           `json:"role_list"`          // 此部门直接绑定的角色 ID 列表
+	UserNumber  uint             `json:"user_number"`        // 部门关联的管理员数量
+	CreatedAt   utils.FormatDate `json:"created_at"`         // 记录创建时间
+	UpdatedAt   utils.FormatDate `json:"updated_at"`         // 记录最近更新时间
 }
 
 // SetChildren 设置部门节点的子节点。
@@ -42,7 +42,7 @@ func (r *DeptResources) GetPID() uint {
 
 // DeptTreeTransformer 负责把部门模型转换为树形响应结构。
 type DeptTreeTransformer struct {
-	TreeResource[*model.Department, *DeptResources]
+	TreeResource[*model.Department, *DeptResources] // 按部门 ID 和父级 ID 组装部门树
 }
 
 // SetCustomFields 填充部门资源的扩展字段。

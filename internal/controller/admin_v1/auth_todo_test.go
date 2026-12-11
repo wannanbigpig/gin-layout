@@ -19,6 +19,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestUserTodoControllerUsesCurrentUserID 验证创建待办、变更状态和设置提醒均以当前用户身份执行。
 func TestUserTodoControllerUsesCurrentUserID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fake := &fakeUserTodoService{}
@@ -39,13 +40,13 @@ func TestUserTodoControllerUsesCurrentUserID(t *testing.T) {
 
 	statusRecorder := httptest.NewRecorder()
 	statusCtx, _ := gin.CreateTestContext(statusRecorder)
-	statusCtx.Request = httptest.NewRequest(http.MethodPost, "/admin/v1/todo/status", bytes.NewBufferString(`{"id":42,"status":"completed"}`))
+	statusCtx.Request = httptest.NewRequest(http.MethodPost, "/admin/v1/todo/status", bytes.NewBufferString(`{"id":42,"status":3}`))
 	statusCtx.Request.Header.Set("Content-Type", "application/json")
 	statusCtx.Set(global.ContextKeyUID, uint(7))
 	statusCtx.Set(global.ContextKeyRequestStartTime, time.Now())
 	UserTodoController{}.Status(statusCtx)
 	if statusRecorder.Code != http.StatusOK || fake.statusUID != 7 || fake.statusID != 42 || fake.status != model.TodoStatusCompleted {
-		t.Fatalf("status code=%d uid=%d id=%d status=%q body=%s", statusRecorder.Code, fake.statusUID, fake.statusID, fake.status, statusRecorder.Body.String())
+		t.Fatalf("status code=%d uid=%d id=%d status=%d body=%s", statusRecorder.Code, fake.statusUID, fake.statusID, fake.status, statusRecorder.Body.String())
 	}
 
 	preferenceRecorder := httptest.NewRecorder()
@@ -60,6 +61,7 @@ func TestUserTodoControllerUsesCurrentUserID(t *testing.T) {
 	}
 }
 
+// TestUserTodoListIncludesCurrentGroupSummary 验证待办列表按请求的分组返回该组待办总数和待处理数。
 func TestUserTodoListIncludesCurrentGroupSummary(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fake := &fakeUserTodoService{}
@@ -69,7 +71,7 @@ func TestUserTodoListIncludesCurrentGroupSummary(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodGet, "/admin/v1/todo/list?page=1&per_page=10&group_id=7&status=completed", nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/admin/v1/todo/list?page=1&per_page=10&group_id=7&status=3", nil)
 	c.Set(global.ContextKeyUID, uint(9))
 	c.Set(global.ContextKeyRequestStartTime, time.Now())
 	UserTodoController{}.List(c)
@@ -91,6 +93,7 @@ func TestUserTodoListIncludesCurrentGroupSummary(t *testing.T) {
 	}
 }
 
+// TestUserTodoListStillReturnsRowsWhenSummaryFails 验证统计查询失败时，待办列表仍成功返回记录数组且省略汇总。
 func TestUserTodoListStillReturnsRowsWhenSummaryFails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fake := &fakeUserTodoService{summaryErr: errors.New("summary unavailable")}
@@ -126,7 +129,7 @@ type fakeUserTodoService struct {
 	createTitle     string
 	statusUID       uint
 	statusID        uint
-	status          string
+	status          uint8
 	preferenceUID   uint
 	preferenceInApp bool
 	preferenceSMS   bool
@@ -159,7 +162,7 @@ func (f *fakeUserTodoService) UpdateManual(context.Context, uint, *form.UserTodo
 	return &model.UserTodo{}, nil
 }
 
-func (f *fakeUserTodoService) UpdateStatus(_ context.Context, uid, id uint, status string) (*model.UserTodo, error) {
+func (f *fakeUserTodoService) UpdateStatus(_ context.Context, uid, id uint, status uint8) (*model.UserTodo, error) {
 	f.statusUID = uid
 	f.statusID = id
 	f.status = status

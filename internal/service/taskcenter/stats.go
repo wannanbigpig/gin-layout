@@ -13,14 +13,17 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 )
 
+// taskRunStatsWindow 是任务统计按小时聚合时使用的窗口时长。
 const taskRunStatsWindow = time.Hour
 
+// detailDecision 指明本次任务执行是否保留明细及采用的记录模式。
 type detailDecision struct {
-	Keep bool
-	Mode string
+	Keep bool  // 是否为本次任务运行保留可查询的执行明细
+	Mode uint8 // 明细记录方式，1=全量，2=抽样命中，3=强制保留，4=不保留
 }
 
-func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun, status string) detailDecision {
+// resolveDetailDecision 结合任务状态和成功记录策略决定是否保留本次执行明细。
+func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun, status uint8) detailDecision {
 	if run == nil {
 		return detailDecision{Keep: true, Mode: model.TaskDetailRecordAll}
 	}
@@ -54,15 +57,17 @@ func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun, status string) detai
 	}
 }
 
-func normalizeRecordSuccessMode(mode string) string {
-	switch strings.TrimSpace(mode) {
+// normalizeRecordSuccessMode 校准成功记录策略值，未识别的值采用默认模式。
+func normalizeRecordSuccessMode(mode uint8) uint8 {
+	switch mode {
 	case model.TaskRecordSuccessSample, model.TaskRecordSuccessInterval, model.TaskRecordSuccessNone:
-		return strings.TrimSpace(mode)
+		return mode
 	default:
 		return model.TaskRecordSuccessAll
 	}
 }
 
+// loadTaskDefinitionForStats 读取用于任务统计与明细保留判断的有效任务定义。
 func loadTaskDefinitionForStats(tx *gorm.DB, taskCode string) *model.TaskDefinition {
 	taskCode = strings.TrimSpace(taskCode)
 	if tx == nil || taskCode == "" {
@@ -75,11 +80,12 @@ func loadTaskDefinitionForStats(tx *gorm.DB, taskCode string) *model.TaskDefinit
 	return &definition
 }
 
+// shouldForceSuccessDetail 判断取消请求、重试或人工触发等运行是否应强制保留成功明细。
 func shouldForceSuccessDetail(run *model.TaskRun, definition *model.TaskDefinition) bool {
 	if run == nil {
 		return false
 	}
-	if run.RetryOfRunID > 0 || run.RetryRootRunID > 0 {
+	if run.CancelRequestedAt != nil || run.RetryOfRunID > 0 || run.RetryRootRunID > 0 {
 		return true
 	}
 	if run.Source == model.TaskSourceManual || run.TriggerUserID > 0 {
@@ -90,10 +96,11 @@ func shouldForceSuccessDetail(run *model.TaskRun, definition *model.TaskDefiniti
 	if definition != nil && definition.IsHighRisk == model.TaskHighRisk {
 		return true
 	}
-	return isExportTaskCode(run.TaskCode)
+	return IsExportTaskCode(run.TaskCode)
 }
 
-func isExportTaskCode(taskCode string) bool {
+// IsExportTaskCode 判断任务编码是否为受导出专用策略约束的内置导出任务。
+func IsExportTaskCode(taskCode string) bool {
 	switch strings.TrimSpace(taskCode) {
 	case jobs.TypeExportRequestLog, jobs.TypeExportFileList:
 		return true
@@ -102,6 +109,7 @@ func isExportTaskCode(taskCode string) bool {
 	}
 }
 
+// shouldSampleSuccess 基于任务运行标识进行稳定采样，决定是否保留此次成功明细。
 func shouldSampleSuccess(run *model.TaskRun, rate uint8) bool {
 	if rate >= 100 {
 		return true
@@ -118,6 +126,7 @@ func shouldSampleSuccess(run *model.TaskRun, rate uint8) bool {
 	return h.Sum32()%100 < uint32(rate)
 }
 
+// shouldRecordByInterval 根据最近保留记录的时间判断是否达到下一次记录间隔。
 func shouldRecordByInterval(tx *gorm.DB, run *model.TaskRun, seconds int) bool {
 	if tx == nil || run == nil {
 		return true
@@ -132,12 +141,13 @@ func shouldRecordByInterval(tx *gorm.DB, run *model.TaskRun, seconds int) bool {
 			run.ID,
 			run.TaskCode,
 			model.TaskRunStatusSuccess,
-			[]string{model.TaskDetailRecordAll, model.TaskDetailRecordSampled, model.TaskDetailRecordForced},
+			[]any{model.TaskDetailRecordAll, model.TaskDetailRecordSampled, model.TaskDetailRecordForced},
 			cutoff).
 		Count(&count).Error
 	return err != nil || count == 0
 }
 
+// recordTaskRunStat 将本次任务运行汇入相应统计窗口，并返回窗口开始时间。
 func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, sampledSuccess bool) (time.Time, error) {
 	if tx == nil || run == nil || strings.TrimSpace(run.TaskCode) == "" {
 		return time.Time{}, nil
@@ -205,6 +215,7 @@ func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, sampledSuccess bool) (ti
 	}).Create(stat).Error
 }
 
+// deleteRunDetail 删除运行明细及其关联的任务事件。
 func deleteRunDetail(tx *gorm.DB, runID uint) error {
 	if tx == nil || runID == 0 {
 		return nil

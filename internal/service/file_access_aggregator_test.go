@@ -17,8 +17,9 @@ import (
 
 // fakeFileAccessStore 是内存版 ZSet，仅实现 ZAddGT(GT 语义) + ZPopMin。
 type fakeFileAccessStore struct {
-	mu     sync.Mutex
-	scores map[string]float64
+	mu       sync.Mutex
+	scores   map[string]float64
+	popCalls int
 }
 
 func newFakeFileAccessStore() *fakeFileAccessStore {
@@ -38,6 +39,7 @@ func (s *fakeFileAccessStore) ZAddGT(_ context.Context, _ string, score float64,
 func (s *fakeFileAccessStore) ZPopMin(_ context.Context, _ string, count int64) ([]redis.Z, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.popCalls++
 	type pair struct {
 		member string
 		score  float64
@@ -225,10 +227,6 @@ func TestFileAccessAggregatorMarkFallbackOnRedisFailure(t *testing.T) {
 	}
 
 	failStore := failingFileAccessStore{}
-	// 兜底走 model 默认的 GetDB；这里没法替换全局 DB，直接走最低成本：构造一个
-	// uploadFile 并通过 SetDB 注入测试 DB；UpdateById 会用 BaseModel 的 GetDB，
-	// 但 BaseModel.UpdateById 会调用 m.GetDB()。这里我们绕开兜底落库测试，
-	// 仅校验：Redis 调用失败时不 panic、不阻塞。
 	agg := &FileAccessAggregator{
 		store:     failStore,
 		dbFn:      func() (*gorm.DB, error) { return db, nil },
@@ -246,6 +244,25 @@ func TestFileAccessAggregatorMarkFallbackOnRedisFailure(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Mark blocked unexpectedly on redis failure")
+	}
+	store := newFakeFileAccessStore()
+	store.scores["7"] = 0
+	agg.store = store
+	n, err := agg.Flush(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("stale flush: n=%d", n)
+	}
+	var row struct{ LastAccessedAt time.Time }
+	if err := db.Table("upload_files").
+		Where("id = ?", 7).
+		Take(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !row.LastAccessedAt.Equal(time.Unix(1, 0)) {
+		t.Fatalf("fallback timestamp: %v", row.LastAccessedAt)
 	}
 }
 
@@ -269,12 +286,15 @@ func TestFileAccessAggregatorFlushRequeuesOnUpdateFailure(t *testing.T) {
 		dbFn:      func() (*gorm.DB, error) { return db, nil },
 		tableName: "not_exists_table",
 		now:       time.Now,
-		batchSize: 100,
+		batchSize: 2,
 	}
 
 	written, err := agg.Flush(context.Background())
-	if err != nil {
-		t.Fatalf("flush should swallow per-group update error, got %v", err)
+	if err == nil {
+		t.Fatal("expected update failure to stop the flush")
+	}
+	if store.popCalls != 1 {
+		t.Fatalf("popped a failing full batch %d times", store.popCalls)
 	}
 	if written != 0 {
 		t.Fatalf("expected 0 written rows on failure, got %d", written)

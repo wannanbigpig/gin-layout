@@ -73,16 +73,18 @@ HTTP 请求
 
 | 环节 | 实际入口与职责 |
 |---|---|
-| 路由与中间件 | `internal/routers/router.go` 注册全局中间件；`admin_router.go` 声明业务路由，`catalog.go` 解析继承的安全策略和处理器链。认证、权限、限流或依赖守卫失败时可提前响应，不进入 controller。 |
+| 路由与中间件 | `internal/routers/router.go` 注册全局中间件；`admin_router.go` 组织管理端路由大组，各大组的子组文件声明具体路由，`catalog.go` 解析继承的安全策略和处理器链。认证、权限、限流或依赖守卫失败时可提前响应，不进入 controller。 |
 | 控制器与参数 | `internal/controller/admin_v1/` 嵌入 `controller.Api`；`internal/validator/form/` 定义请求结构，`internal/validator/binding.go` 的 `CheckQueryParams` / `CheckPostParams` 绑定校验。校验失败已写出统一错误，控制器直接 `return`，不要再次响应。 |
 | 业务与读取数据 | `internal/service/` 组织业务条件、数据范围和事务；通过 model 的 CRUD、`ListPageE` 或既有 GORM 查询读取数据。`internal/model/base.go` 提供 `GetDB`，事务内复用同一 `tx`，不在 controller 查询数据库。 |
 | 资源转换 | `internal/resources/` 定义对外字段及转换器；service 调用 `ToStruct` / `ToCollection` 等转换结果后返回控制器。`resources/base.go` 提供通用转换和分页结构。 |
 | 统一写出 | `internal/controller/sys_base.go` 的 `Api.Success` / `Api.Err` 调用 `internal/pkg/response/response.go`；该层处理业务码、HTTP 状态、文案、耗时和请求 ID，最终调用 Gin 的 `AbortWithStatusJSON`。 |
 
-实际示例：`GET /admin/v1/product/list` → `admin_router.go` 的 `productGroup` → `internal/controller/admin_v1/auth_product.go` 的 `ProductController.List` → `form.ProductList` 与 `CheckQueryParams` → `internal/service/product/product.go` 的 `ProductService.List` → `model.ListPageE` 查询 `model.Product` → `resources.NewProductTransformer().ToCollection` → `api.Success`。查询条件包含产品筛选和数据权限，返回前补充资源展示字段。
+实际示例：`GET /admin/v1/product/list` → `admin_permission_router.go` 的 `productGroup` → `internal/controller/admin_v1/auth_product.go` 的 `ProductController.List` → `form.ProductList` 与 `CheckQueryParams` → `internal/service/product/product.go` 的 `ProductService.List` → `model.ListPageE` 查询 `model.Product` → `resources.NewProductTransformer().ToCollection` → `api.Success`。查询条件包含产品筛选和数据权限，返回前补充资源展示字段。
 
 ## 代码风格
 
+- 新增功能、修改已有功能或修复缺陷前，先看同一包中职责相近的实现。同包没有先例时，参考仓库中其他模块的同层代码。命名、函数组织、错误处理和注释沿用同类代码的约定，同一模块内同类操作保持一种写法。
+- 遇到多种写法时，以本文件的明确约定为准，并用 Git 历史核对该模块长期使用的风格。历史实现只作风格参考，业务逻辑按当前需求和接口契约验证，避免照搬已知缺陷或过时的库用法。
 - Go 代码必须通过 `gofmt`，import 顺序交给 `goimports` 或等价工具处理。
 - 遵循现有包职责，不把 controller、service、model、resource 的逻辑混在一起。
 - 控制器统一嵌入 `controller.Api`，成功响应用 `api.Success(c, data)`，错误响应优先用 `api.Err(c, err)`。
@@ -94,7 +96,14 @@ HTTP 请求
 - 模型使用 `BaseModel` 或 `ContainsDeleteBaseModel`，新增模型要实现 `NewXxx()` 和 `TableName()`。
 - 事务优先复用已有的 `access.RunInTransaction`、`PermissionSyncCoordinator` 或当前模块既有事务写法。
 - 不新增不必要依赖；已有库能解决的问题，优先使用当前项目已经引入的库。
-- 注释保持简洁，优先解释业务规则、风险和非显然决策，不写机械化注释。
+
+### 注释约定
+
+- 后端手写生产代码中的函数和方法都写简洁的中文注释，包括包内函数和私有方法。声明注释以函数或方法名开头，说明它完成的工作。调用方需要知道的前置条件、返回值含义或副作用也要写明。
+- 结构体说明用途，字段说明业务含义。单位、零值、空值或默认值会影响行为时，写明对应含义。包级变量和常量逐项说明用途，`var (...)` 和 `const (...)` 中的每项也要有注释。例如，锁的注释应指出它保护哪些共享状态。
+- 函数内在影响业务结果或执行顺序的关键位置说明原因。例如，权限变更为什么必须在事务提交后刷新缓存，或发送短信前为什么要先预占配额。简单赋值和常规错误返回无需逐行解释。
+- 状态、类型、来源、优先级等固定枚举字段列全实际的“数值=业务含义”。修改映射时，同步核对数据库列注释、初始化数据、Go 常量与字段、接口文档及相应前端的选项和展示文案。跨表表达同一业务含义的字段沿用同一映射；发现已有取值冲突时，先列出表名、字段和各自映射，等用户确认后再调整。
+- 修改实现时同步更新受影响的注释。生成代码的注释在源定义或生成器中维护，再重新生成。
 
 ## 新增或修改接口
 
@@ -104,7 +113,7 @@ HTTP 请求
 2. 在 `internal/service/` 实现业务逻辑、事务和错误码。
 3. 在 `internal/resources/` 定义或调整响应结构。
 4. 在 `internal/controller/` 绑定参数、调用 service、返回统一响应。
-5. 管理端路由在 `internal/routers/admin_router.go` 的 `AdminRouteTree()` 及对应子组中声明。
+5. 在大组对应的 Go 文件中声明管理端业务子组。新增子组时，在 `internal/routers/admin_router.go` 对应大组的 `Children` 中注册。
 6. 通过 `RouteGroupDef.Security` 选择凭证与权限策略；`AuthMode` / `api.is_auth` 仅为兼容投影，不作为独立配置入口。
 7. 路径、方法、认证策略或 API 展示元数据变化时，在已授权的目标环境执行 `go run main.go -c ./config.yaml command api-route -y`。该命令会写 API 表并同步权限；仅内部实现变化无需同步，只读分析或目标环境未明确时报告待同步项。
 8. 新增接口在 `tests/` 补业务场景，相关包测试按需补充。
@@ -159,8 +168,11 @@ HTTP 请求
 
 ## 数据库与迁移
 
+业务接入标签时，遵循 [业务标签接入规范](docs/BUSINESS_TAGS.md)，复用 `tag` 表和目录服务，以业务专属路由固定数据范围，并单独授权。
+
 - 迁移文件位于 `data/migrations/`，命名格式为 `YYYYMMDDHHMMSS_desc.up.sql` 和 `YYYYMMDDHHMMSS_desc.down.sql`。
 - 每个版本必须恰好有一对 `up/down`，版本号递增且唯一。
+- 建表时使用表级 `COMMENT` 说明每行记录代表什么。新增或修改业务字段时，使用列级 `COMMENT` 说明字段含义，枚举列按上述注释约定写全映射。
 - 创建和校验迁移优先使用项目命令：
 
 ```bash

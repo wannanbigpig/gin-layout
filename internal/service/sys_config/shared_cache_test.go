@@ -32,7 +32,7 @@ func newParameterTestDB(t *testing.T) *gorm.DB {
 	}
 	t.Cleanup(func() { _ = raw.Close() })
 	if err := db.Exec(`CREATE TABLE sys_config (
-		id integer primary key, config_key text, config_value text, value_type text default 'string',
+		id integer primary key, config_key text, config_value text, value_type integer default 1,
 		group_code text default 'test', is_sensitive integer default 0, sort integer default 0,
 		status integer default 1, deleted_at integer default 0
 	)`).Error; err != nil {

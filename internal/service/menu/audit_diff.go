@@ -12,6 +12,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// menuDiffRules 指定菜单审计比较的路由、层级和权限字段，以及菜单类型和开关的显示文案。
 var menuDiffRules = []auditdiff.FieldRule{
 	{Field: "id", Label: "菜单ID"},
 	{Field: "icon", Label: "图标"},
@@ -172,6 +173,7 @@ func (s *MenuService) DeleteWithAuditDiff(id uint) (string, error) {
 	return buildMenuDiff(before, nil), nil
 }
 
+// snapshotMenuByID 按菜单 ID 读取菜单信息及相关配置，构造编辑审计快照。
 func (s *MenuService) snapshotMenuByID(id uint) (map[string]any, error) {
 	menuModel := model.NewMenu()
 	if err := menuModel.GetById(id); err != nil {
@@ -222,6 +224,7 @@ func (s *MenuService) snapshotMenuByID(id uint) (map[string]any, error) {
 	}, nil
 }
 
+// buildMenuDiff 按菜单审计规则比较前后快照并返回差异 JSON。
 func buildMenuDiff(before, after map[string]any) string {
 	items := auditdiff.BuildFieldDiff(before, after, menuDiffRules)
 	return auditdiff.Marshal(items)

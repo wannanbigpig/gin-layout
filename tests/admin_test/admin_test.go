@@ -27,31 +27,36 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	os.Exit(tests.RunWithTestEnvironment(func() int { return runAdminTests(m) }))
+}
+
+// runAdminTests 初始化接口测试认证，并在退出前清理本轮会话。
+func runAdminTests(m *testing.M) int {
 	var err error
 	router, err = tests.SetupRouter()
 	if err != nil {
 		_, _ = os.Stderr.WriteString("初始化测试路由失败: " + err.Error() + "\n")
-		os.Exit(1)
+		return 1
 	}
 	db, err := model.GetDB()
 	if err != nil {
 		_, _ = os.Stderr.WriteString("获取测试库 MySQL 连接失败: " + err.Error() + "\n")
-		os.Exit(1)
+		return 1
 	}
 	adminUser := model.NewAdminUsers()
 	if err := db.Where("id = ? AND deleted_at = 0", global.SuperAdminId).First(adminUser).Error; err != nil {
 		_, _ = os.Stderr.WriteString("测试库缺少 ID=1 超级管理员，请先初始化系统数据: " + err.Error() + "\n")
-		os.Exit(1)
+		return 1
 	}
 	if adminUser.IsSuperAdmin != global.Yes {
 		_, _ = os.Stderr.WriteString("测试库 ID=1 用户不是超级管理员，请修复测试库初始数据\n")
-		os.Exit(1)
+		return 1
 	}
 	claims := token.NewAdminCustomClaims(adminUser)
 	accessToken, err := token.Generate(claims)
 	if err != nil {
 		_, _ = os.Stderr.WriteString("创建管理员Token失败: " + err.Error() + "\n")
-		os.Exit(1)
+		return 1
 	}
 	authorization = "Bearer " + accessToken
 	mysqlEnabled = true
@@ -68,7 +73,7 @@ func TestMain(m *testing.M) {
 	}
 	if err := db.Create(testSession).Error; err != nil {
 		_, _ = os.Stderr.WriteString("创建接口测试认证会话失败: " + err.Error() + "\n")
-		os.Exit(1)
+		return 1
 	}
 
 	exitCode := m.Run()
@@ -78,7 +83,7 @@ func TestMain(m *testing.M) {
 			exitCode = 1
 		}
 	}
-	os.Exit(exitCode)
+	return exitCode
 }
 
 func postRequest(route string, body *string) *httptest.ResponseRecorder {

@@ -7,6 +7,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/sensitive"
 )
 
+// TestDecodeMaskConfigNormalizesFields 验证脱敏配置解析后去重，并从各请求范围移除已由公共规则覆盖的字段。
 func TestDecodeMaskConfigNormalizesFields(t *testing.T) {
 	config, err := decodeMaskConfig(`{
 		"common": [" Password ", "password", "Token"],
@@ -45,6 +46,7 @@ func TestDecodeMaskConfigNormalizesFields(t *testing.T) {
 	}
 }
 
+// TestDecodeMaskConfigEmptyUsesDefault 验证空配置加载默认脱敏规则并去掉与公共字段的重复项。
 func TestDecodeMaskConfigEmptyUsesDefault(t *testing.T) {
 	config, err := decodeMaskConfig("   ")
 	if err != nil {
@@ -63,6 +65,7 @@ func TestDecodeMaskConfigEmptyUsesDefault(t *testing.T) {
 	}
 }
 
+// TestBuildMaskConfigAuditDiff 验证修改公共脱敏字段时，审计差异只包含发生变化的配置项。
 func TestBuildMaskConfigAuditDiff(t *testing.T) {
 	before := map[string]any{
 		"common":          []string{"password"},

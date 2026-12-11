@@ -9,6 +9,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/pkg/utils/crypto"
 )
 
+// TestDecryptLoginTokenIfNeeded 验证审计服务使用配置的密钥还原已加密的登录令牌。
 func TestDecryptLoginTokenIfNeeded(t *testing.T) {
 	key := testkit.SecretKey("audit-login-log")
 	const plain = "header.payload.signature"
@@ -23,6 +24,7 @@ func TestDecryptLoginTokenIfNeeded(t *testing.T) {
 	}
 }
 
+// TestDecryptLoginTokenIfNeededFallbackOnDecryptError 验证无法解密历史令牌时保留原值。
 func TestDecryptLoginTokenIfNeededFallbackOnDecryptError(t *testing.T) {
 	key := testkit.SecretKey("audit-login-log")
 	const raw = "not-encrypted-token"
@@ -32,6 +34,7 @@ func TestDecryptLoginTokenIfNeededFallbackOnDecryptError(t *testing.T) {
 	}
 }
 
+// TestCurrentAuditConfigUsesInjectedProvider 验证审计配置从注入的提供方取值。
 func TestCurrentAuditConfigUsesInjectedProvider(t *testing.T) {
 	service := NewAdminLoginLogServiceWithDeps(AdminLoginLogServiceDeps{
 		ConfigProvider: func() *config.Conf {

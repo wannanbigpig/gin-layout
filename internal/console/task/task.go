@@ -16,19 +16,26 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 )
 
+// asyncScanRow 表示一项任务在注册表、内置定义和数据库之间的核对结果。
 type asyncScanRow struct {
-	TaskType  string
+	// 队列注册表中的任务类型标识。
+	TaskType string
+	// 代码是否随附该任务的内置定义。
 	InBuiltin bool
-	InDB      bool
-	Queue     string
+	// 数据库中是否有对应任务定义，数据库可用时才核对。
+	InDB bool
+	// 任务所属的逻辑队列。
+	Queue string
 }
 
 var (
+	// Cmd 汇集任务注册扫描和内置任务定义同步命令。
 	Cmd = &cobra.Command{
 		Use:   "task",
 		Short: "Task helper commands",
 	}
 
+	// scanAsyncCmd 对照队列处理器、内置异步定义和可用的数据库定义，列出缺失或多余的任务。
 	scanAsyncCmd = &cobra.Command{
 		Use:   "scan-async",
 		Short: "Scan registered async queue tasks and compare definitions",
@@ -37,6 +44,7 @@ var (
 		},
 	}
 
+	// scanCronCmd 对照内置定时任务与可用的数据库定义，列出缺失或多余的任务。
 	scanCronCmd = &cobra.Command{
 		Use:   "scan-cron",
 		Short: "Scan built-in cron tasks and compare definitions",
@@ -45,6 +53,7 @@ var (
 		},
 	}
 
+	// syncDefinitionsCmd 将内置异步和定时任务同步到数据库，保留已有运行开关和记录策略。
 	syncDefinitionsCmd = &cobra.Command{
 		Use:   "sync-definitions",
 		Short: "Sync built-in task definitions to database without resetting data",
@@ -55,12 +64,14 @@ var (
 	}
 )
 
+// init 注册任务定义同步、异步任务扫描和定时任务扫描命令。
 func init() {
 	Cmd.AddCommand(scanAsyncCmd)
 	Cmd.AddCommand(scanCronCmd)
 	Cmd.AddCommand(syncDefinitionsCmd)
 }
 
+// runSyncDefinitions 同步代码内置任务定义，并输出同步结果。
 func runSyncDefinitions() error {
 	report, err := taskcron.SyncBuiltinDefinitionsWithReportIfAvailable(config.GetConfig())
 	if err != nil {
@@ -76,6 +87,7 @@ func runSyncDefinitions() error {
 	return nil
 }
 
+// runScanAsync 对照队列处理器、内置定义和可用的数据库定义，报告异步任务差异。
 func runScanAsync() error {
 	taskTypes := collectRegistryTaskTypes(jobs.NewRegistry())
 	if len(taskTypes) == 0 {
@@ -95,6 +107,7 @@ func runScanAsync() error {
 	return nil
 }
 
+// runScanCron 对照内置定时任务和数据库定义，输出扫描结果。
 func runScanCron() error {
 	builtinMap := collectBuiltinDefinitionsByKind(model.TaskKindCron)
 	taskTypes := sortedDefinitionCodes(builtinMap)
@@ -114,6 +127,7 @@ func runScanCron() error {
 	return nil
 }
 
+// collectRegistryTaskTypes 从队列注册表提取已注册的任务类型并排序。
 func collectRegistryTaskTypes(registry queue.Registry) []string {
 	if registry == nil {
 		return nil
@@ -135,7 +149,8 @@ func collectRegistryTaskTypes(registry queue.Registry) []string {
 	return taskTypes
 }
 
-func collectBuiltinDefinitionsByKind(kind string) map[string]model.TaskDefinition {
+// collectBuiltinDefinitionsByKind 按任务种类筛选内置定义，并以任务编码建立索引。
+func collectBuiltinDefinitionsByKind(kind uint8) map[string]model.TaskDefinition {
 	definitions := taskcron.BuiltinTaskDefinitions(config.GetConfig())
 	result := make(map[string]model.TaskDefinition, len(definitions))
 	for _, definition := range definitions {
@@ -151,6 +166,7 @@ func collectBuiltinDefinitionsByKind(kind string) map[string]model.TaskDefinitio
 	return result
 }
 
+// sortedDefinitionCodes 将任务定义的编码按字典序排列，供稳定输出。
 func sortedDefinitionCodes(definitions map[string]model.TaskDefinition) []string {
 	codes := make([]string, 0, len(definitions))
 	for code := range definitions {
@@ -160,7 +176,8 @@ func sortedDefinitionCodes(definitions map[string]model.TaskDefinition) []string
 	return codes
 }
 
-func loadDBDefinitionsByKind(kind string) (map[string]model.TaskDefinition, bool, error) {
+// loadDBDefinitionsByKind 查询指定种类且未删除的任务定义，并单独标识数据库是否可核对。
+func loadDBDefinitionsByKind(kind uint8) (map[string]model.TaskDefinition, bool, error) {
 	db, err := model.GetDB()
 	if err != nil {
 		return map[string]model.TaskDefinition{}, false, nil
@@ -185,6 +202,7 @@ func loadDBDefinitionsByKind(kind string) (map[string]model.TaskDefinition, bool
 	return result, true, nil
 }
 
+// buildAsyncScanRows 为每个任务类型整理内置定义、数据库登记情况及所属队列。
 func buildAsyncScanRows(taskTypes []string, builtinMap map[string]model.TaskDefinition, dbMap map[string]model.TaskDefinition, dbReady bool) []asyncScanRow {
 	rows := make([]asyncScanRow, 0, len(taskTypes))
 	for _, taskType := range taskTypes {
@@ -213,6 +231,7 @@ func buildAsyncScanRows(taskTypes []string, builtinMap map[string]model.TaskDefi
 	return rows
 }
 
+// printScanRows 以表格展示任务扫描结果，数据库可用时一并显示登记情况。
 func printScanRows(rows []asyncScanRow, dbReady bool) {
 	writer := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	if dbReady {
@@ -232,6 +251,7 @@ func printScanRows(rows []asyncScanRow, dbReady bool) {
 	_ = writer.Flush()
 }
 
+// printScanSummary 汇总注册表、内置定义和数据库之间缺失或多余的任务。
 func printScanSummary(sourceLabel string, taskTypes []string, rows []asyncScanRow, builtinMap map[string]model.TaskDefinition, dbMap map[string]model.TaskDefinition, dbReady bool) {
 	missingBuiltin := make([]string, 0)
 	missingDB := make([]string, 0)
@@ -288,6 +308,7 @@ func printScanSummary(sourceLabel string, taskTypes []string, rows []asyncScanRo
 	}
 }
 
+// contains 检查扫描得到的任务编码列表是否包含目标编码。
 func contains(values []string, target string) bool {
 	for _, value := range values {
 		if value == target {
@@ -297,6 +318,7 @@ func contains(values []string, target string) bool {
 	return false
 }
 
+// yesNo 将任务扫描表中的布尔值转换为 Y 或 N。
 func yesNo(value bool) string {
 	if value {
 		return "Y"

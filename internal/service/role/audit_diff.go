@@ -14,6 +14,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// roleDiffRules 指定角色审计比较的基础信息、菜单授权和数据范围，并将范围编号转换为显示文案。
 var roleDiffRules = []auditdiff.FieldRule{
 	{Field: "id", Label: "角色ID"},
 	{Field: "code", Label: "角色编码"},
@@ -29,6 +30,18 @@ var roleDiffRules = []auditdiff.FieldRule{
 	},
 	{Field: "sort", Label: "排序"},
 	{Field: "menu_list", Label: "菜单ID列表"},
+	{
+		Field: "data_scope",
+		Label: "数据范围",
+		ValueLabels: map[string]string{
+			"1": "全部数据",
+			"2": "本部门及子级",
+			"3": "本部门",
+			"4": "仅本人",
+			"5": "自定义部门",
+		},
+	},
+	{Field: "dept_ids", Label: "自定义部门ID列表"},
 }
 
 // CreateWithAuditDiff 新增角色并返回精确 change_diff。
@@ -85,6 +98,7 @@ func (s *RoleService) DeleteWithAuditDiff(id uint) (string, error) {
 	return buildRoleDiff(before, nil), nil
 }
 
+// snapshotRoleByCode 根据角色编码查找角色并取得审计快照。
 func (s *RoleService) snapshotRoleByCode(code string) (map[string]any, error) {
 	role := model.NewRole()
 	if err := role.FindByCode(strings.TrimSpace(code)); err != nil {
@@ -99,6 +113,7 @@ func (s *RoleService) snapshotRoleByCode(code string) (map[string]any, error) {
 	return s.snapshotRoleByID(role.ID)
 }
 
+// snapshotRoleByID 按角色 ID 读取角色及其权限配置，构造审计快照。
 func (s *RoleService) snapshotRoleByID(id uint) (map[string]any, error) {
 	role := model.NewRole()
 	if err := role.GetById(id); err != nil {
@@ -121,6 +136,11 @@ func (s *RoleService) snapshotRoleByID(id uint) (map[string]any, error) {
 	sort.Slice(menuIDs, func(i, j int) bool {
 		return menuIDs[i] < menuIDs[j]
 	})
+	deptIDs, err := model.NewRoleDataScopeDept().DeptIdsByRoleId(id)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(deptIDs, func(i, j int) bool { return deptIDs[i] < deptIDs[j] })
 	return map[string]any{
 		"id":          role.ID,
 		"code":        role.Code,
@@ -129,9 +149,12 @@ func (s *RoleService) snapshotRoleByID(id uint) (map[string]any, error) {
 		"status":      role.Status,
 		"sort":        role.Sort,
 		"menu_list":   menuIDs,
+		"data_scope":  role.DataScope,
+		"dept_ids":    deptIDs,
 	}, nil
 }
 
+// buildRoleDiff 按角色审计规则比较前后快照并返回差异 JSON。
 func buildRoleDiff(before, after map[string]any) string {
 	items := auditdiff.BuildFieldDiff(before, after, roleDiffRules)
 	return auditdiff.Marshal(items)

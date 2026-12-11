@@ -3,13 +3,96 @@ package cron
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
+
+func TestRuntimeCronStateTracksActualNextRun(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	if err := db.Exec(`CREATE TABLE cron_task_states (
+		id INTEGER PRIMARY KEY, task_code TEXT UNIQUE, cron_spec TEXT, active_status INTEGER,
+		active_cron_spec TEXT, last_sync_at DATETIME, last_sync_status INTEGER, last_sync_error TEXT,
+		scheduler_instance TEXT, next_run_at DATETIME, last_run_id INTEGER, last_status INTEGER,
+		last_started_at DATETIME, last_finished_at DATETIME, last_success_at DATETIME,
+		last_failed_at DATETIME, last_stats_window_start DATETIME, last_error TEXT,
+		created_at DATETIME, updated_at DATETIME
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	crontab := cron.New(cron.WithSeconds())
+	crontab.Start()
+	t.Cleanup(func() { <-crontab.Stop().Done() })
+	registry := newRuntimeCronRegistry(t.Context(), crontab, &cronLogger{})
+	registry.stateDB = func() (*gorm.DB, error) { return db, nil }
+	now := time.Now()
+	firstSpec := fmt.Sprintf("0 0 %d * * *", now.Add(2*time.Hour).Hour())
+	replacementSpec := fmt.Sprintf("0 0 %d * * *", now.Add(3*time.Hour).Hour())
+	definition := cronTaskDefinition{
+		TaskCode: "cron:demo", TaskName: "demo", Handler: "cron.demo",
+		CronSpec: firstSpec, Status: model.TaskStatusEnabled,
+	}
+	originalLoad := loadCronTaskDefinitions
+	loadCronTaskDefinitions = func(context.Context) ([]cronTaskDefinition, error) {
+		return []cronTaskDefinition{definition}, nil
+	}
+	t.Cleanup(func() { loadCronTaskDefinitions = originalLoad })
+	loadState := func() model.CronTaskState {
+		t.Helper()
+		registry.reconcileOnce(t.Context())
+		var state model.CronTaskState
+		if err := db.Where("task_code = ?", definition.TaskCode).First(&state).Error; err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	assertCurrentSchedule := func(state model.CronTaskState, spec string) {
+		t.Helper()
+		entry := crontab.Entry(registry.tasks[definition.TaskCode].entryID)
+		if state.ActiveCronSpec != spec || state.ActiveStatus != model.TaskStatusEnabled ||
+			state.NextRunAt == nil || !state.NextRunAt.Equal(entry.Next) || !entry.Next.After(time.Now()) {
+			t.Fatalf("state does not match the active entry: state=%+v, next=%v", state, entry.Next)
+		}
+	}
+	initial := loadState()
+	assertCurrentSchedule(initial, definition.CronSpec)
+
+	definition.CronSpec = replacementSpec
+	updated := loadState()
+	assertCurrentSchedule(updated, definition.CronSpec)
+	if updated.NextRunAt.Equal(initial.NextRunAt.Time) {
+		t.Fatal("replaced entry did not change its next run time")
+	}
+
+	definition.CronSpec = "invalid"
+	failed := loadState()
+	assertCurrentSchedule(failed, replacementSpec)
+	if failed.CronSpec != definition.CronSpec || failed.LastSyncStatus != cronRuntimeSyncFailed {
+		t.Fatalf("failed registration state is incomplete: %+v", failed)
+	}
+
+	definition.Status = model.TaskStatusDisabled
+	disabled := loadState()
+	if disabled.ActiveStatus != model.TaskStatusDisabled || disabled.ActiveCronSpec != "" || disabled.NextRunAt != nil {
+		t.Fatalf("disabled task kept an active schedule: %+v", disabled)
+	}
+}
 
 func TestRuntimeCronRegistryReconcilesDefinitionChanges(t *testing.T) {
 	crontab := cron.New(cron.WithSeconds())
@@ -239,5 +322,48 @@ func setCronTaskDefinitionsErrorForTest(t *testing.T, err error) func() {
 	}
 	return func() {
 		loadCronTaskDefinitions = previous
+	}
+}
+
+func TestOverlappingReconcilesApplyLatestDefinitionLast(t *testing.T) {
+	registry := newRuntimeCronRegistry(context.Background(), cron.New(cron.WithSeconds()), &cronLogger{})
+	previous := loadCronTaskDefinitions
+	defer func() { loadCronTaskDefinitions = previous }()
+	firstStarted, releaseFirst, secondStarted := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var loads atomic.Int32
+	loadCronTaskDefinitions = func(context.Context) ([]cronTaskDefinition, error) {
+		def := cronTaskDefinition{
+			TaskCode: "cron:demo",
+			TaskName: "demo",
+			Handler:  "cron.demo",
+			CronSpec: "0 0 4 * * *",
+			Status:   model.TaskStatusDisabled,
+		}
+		if loads.Add(1) == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			def.Status = model.TaskStatusEnabled
+		} else {
+			close(secondStarted)
+		}
+		return []cronTaskDefinition{def}, nil
+	}
+	done := make(chan struct{}, 2)
+	reconcile := func() {
+		registry.reconcileOnce(context.Background())
+		done <- struct{}{}
+	}
+	go reconcile()
+	<-firstStarted
+	go reconcile()
+	select {
+	case <-secondStarted:
+	case <-time.After(40 * time.Millisecond):
+	}
+	close(releaseFirst)
+	<-done
+	<-done
+	if len(registry.tasks) != 0 || len(registry.crontab.Entries()) != 0 {
+		t.Fatal("stale result re-enabled the disabled schedule")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
@@ -19,12 +20,14 @@ import (
 
 // SysConfigService 系统参数服务。
 type SysConfigService struct {
-	service.Base
-	parameters *parameterCache // 该服务读取和刷新系统参数时使用的缓存
+	service.Base                 // 当前请求上下文及操作管理员身份
+	parameters   *parameterCache // 该服务读取和刷新系统参数时使用的缓存
 }
 
+// maskedConfigValue 是敏感系统配置在普通读取接口中的脱敏占位值。
 const maskedConfigValue = "******"
 
+// dedicatedManagedConfigKeys 列出由审计脱敏、存储和短信专属管理入口维护的系统参数键。
 var dedicatedManagedConfigKeys = map[string]struct{}{
 	AuditSensitiveFieldsConfigKey: {},
 	"storage.active_driver":       {},
@@ -32,6 +35,7 @@ var dedicatedManagedConfigKeys = map[string]struct{}{
 	"sms.config":                  {},
 }
 
+// NewSysConfigService 创建系统参数管理服务。
 func NewSysConfigService() *SysConfigService {
 	return &SysConfigService{}
 }
@@ -44,13 +48,16 @@ func (s *SysConfigService) parameterCache() *parameterCache {
 	return processParameters
 }
 
+// List 按条件分页查询系统配置，并按请求语言填充名称、遮盖敏感值。
 func (s *SysConfigService) List(params *form.SysConfigList, locale string) (*resources.Collection, error) {
 	query := query_builder.New().
 		AddLike("config_key", params.ConfigKey).
 		AddEq("group_code", params.GroupCode).
-		AddEq("value_type", params.ValueType).
 		AddEq("manage_tab", params.ManageTab).
 		AddEq("status", params.Status)
+	if params.ValueType != 0 {
+		query.AddEq("value_type", params.ValueType)
+	}
 	if params.IsVisible != nil {
 		query.AddEq("is_visible", params.IsVisible)
 	} else if params.IncludeHidden == nil || *params.IncludeHidden == 0 {
@@ -72,6 +79,7 @@ func (s *SysConfigService) List(params *form.SysConfigList, locale string) (*res
 	return resources.NewSysConfigTransformer().ToCollection(params.Page, params.PerPage, total, collection), nil
 }
 
+// Detail 读取配置详情及多语言名称，敏感值以掩码返回。
 func (s *SysConfigService) Detail(id uint, locale string) (any, error) {
 	config := model.NewSysConfig()
 	if err := config.GetById(id); err != nil {
@@ -94,16 +102,19 @@ func (s *SysConfigService) Detail(id uint, locale string) (any, error) {
 	return resources.NewSysConfigTransformer().ToStruct(config), nil
 }
 
+// Create 创建系统配置及其多语言名称。
 func (s *SysConfigService) Create(params *form.CreateSysConfig) error {
 	_, err := s.CreateWithAuditDiff(params)
 	return err
 }
 
+// Update 保存系统配置及本次提交的多语言名称变更。
 func (s *SysConfigService) Update(params *form.UpdateSysConfig) error {
 	_, err := s.UpdateWithAuditDiff(params)
 	return err
 }
 
+// Delete 按 ID 删除允许通过通用配置入口管理的系统配置。
 func (s *SysConfigService) Delete(id uint) error {
 	_, err := s.DeleteWithAuditDiff(id)
 	return err
@@ -158,7 +169,8 @@ func (s *SysConfigService) refreshCache(notify bool) error {
 	return nil
 }
 
-func (s *SysConfigService) applyMutation(id uint, params *form.SysConfigPayload) error {
+// applyMutation 在同一事务内校验和保存配置、更新多语言名称并生成前后审计快照。
+func (s *SysConfigService) applyMutation(id uint, params *form.SysConfigPayload) (map[string]any, map[string]any, error) {
 	params.ConfigKey = strings.TrimSpace(params.ConfigKey)
 	params.ConfigNameI18n = service.NormalizeLocaleTextMap(params.ConfigNameI18n)
 	params.GroupCode = strings.TrimSpace(params.GroupCode)
@@ -169,43 +181,84 @@ func (s *SysConfigService) applyMutation(id uint, params *form.SysConfigPayload)
 		params.GroupCode = "default"
 	}
 	if len(params.ConfigNameI18n) == 0 {
-		return e.NewBusinessError(e.InvalidParameter)
+		return nil, nil, e.NewBusinessError(e.InvalidParameter)
 	}
 	if isDedicatedManagedConfigKey(params.ConfigKey) {
-		return e.NewBusinessError(e.AuthorizationErr)
+		return nil, nil, e.NewBusinessError(e.AuthorizationErr)
 	}
 
-	config := model.NewSysConfig()
-	if id > 0 {
-		if err := config.GetById(id); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return e.NewBusinessError(e.NotFound)
+	db, err := model.GetDB()
+	if err != nil {
+		return nil, nil, err
+	}
+	var before, after map[string]any
+	if err := access.RunInTransaction(db, func(tx *gorm.DB) error {
+		config := model.NewSysConfig()
+		if id > 0 {
+			config, err = loadConfigForUpdate(tx, id)
+			if err != nil {
+				return err
 			}
+			before, err = snapshotConfig(tx, config)
+			if err != nil {
+				return err
+			}
+		}
+		oldValue, wasSensitive := config.ConfigValue, config.IsSensitive == 1
+		if err := prepareConfigMutation(tx, config, params); err != nil {
 			return err
 		}
-		if config.ID == 0 {
-			return e.NewBusinessError(e.NotFound)
-		}
-		// 专属配置由各自的受权接口维护，禁止通过通用系统参数写接口绕过权限。
-		if isDedicatedManagedConfig(config) {
-			return e.NewBusinessError(e.AuthorizationErr)
-		}
-		// 系统内置参数禁止修改稳定字段。
-		if config.IsProtected() {
-			if params.ConfigKey != config.ConfigKey {
-				return e.NewBusinessError(e.InvalidParameter)
+		if id == 0 {
+			if err := service.CreateWithExplicitFields(tx, config, map[string]any{"status": config.Status, "is_visible": config.IsVisible}); err != nil {
+				return err
 			}
-			if model.NormalizeValueType(params.ValueType) != config.ValueType {
-				return e.NewBusinessError(e.InvalidParameter)
-			}
-			if strings.TrimSpace(params.GroupCode) != config.GroupCode {
-				return e.NewBusinessError(e.InvalidParameter)
-			}
-			// 敏感标记禁止降级。
-			if params.IsSensitive != nil && *params.IsSensitive == 0 && config.IsSensitive == 1 {
-				return e.NewBusinessError(e.InvalidParameter)
+		} else {
+			// 显式更新既有记录，保留软删除与系统内置标记由各自的入口维护。
+			if err := tx.Model(config).Select("config_key", "config_value", "value_type", "group_code", "is_sensitive", "is_visible",
+				"manage_tab", "status", "sort", "remark").Updates(config).Error; err != nil {
+				return err
 			}
 		}
+		if err := model.NewSysConfigI18n().UpsertConfigNames(config.ID, params.ConfigNameI18n, tx); err != nil {
+			return err
+		}
+		after, err = snapshotConfig(tx, config)
+		if err != nil {
+			return err
+		}
+		if id == 0 && config.IsSensitive == 1 {
+			after["sensitive_value_changed"] = true
+		} else if id > 0 && (wasSensitive || config.IsSensitive == 1) && oldValue != config.ConfigValue {
+			before["sensitive_value_changed"] = false
+			after["sensitive_value_changed"] = true
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
+	return before, after, s.RefreshCache()
+}
+
+// loadConfigForUpdate 在事务内锁定活动配置，使编辑、软删除和译文修改使用同一条记录。
+func loadConfigForUpdate(tx *gorm.DB, id uint) (*model.SysConfig, error) {
+	config := model.NewSysConfig()
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(config, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, e.NewBusinessError(e.NotFound)
+		}
+		return nil, err
+	}
+	return config, nil
+}
+
+// prepareConfigMutation 校验专属配置和稳定字段，读取锁定记录的当前值并填充可编辑字段。
+func prepareConfigMutation(tx *gorm.DB, config *model.SysConfig, params *form.SysConfigPayload) error {
+	if isDedicatedManagedConfig(config) {
+		return e.NewBusinessError(e.AuthorizationErr)
+	}
+	if config.IsProtected() && (params.ConfigKey != config.ConfigKey || params.ValueType != config.ValueType || params.GroupCode != config.GroupCode ||
+		params.IsSensitive != nil && *params.IsSensitive == 0 && config.IsSensitive == 1) {
+		return e.NewBusinessError(e.InvalidParameter)
 	}
 	configValue := resolveMutationConfigValue(config, params.ConfigValue)
 	if err := validateConfigValue(params.ValueType, configValue); err != nil {
@@ -214,7 +267,9 @@ func (s *SysConfigService) applyMutation(id uint, params *form.SysConfigPayload)
 	if err := validateKnownConfigValue(params.ConfigKey, configValue); err != nil {
 		return err
 	}
-	if exists, err := model.NewSysConfig().ExistsByKeyExcludeID(params.ConfigKey, id); err != nil {
+	keyCheck := model.NewSysConfig()
+	keyCheck.SetDB(tx)
+	if exists, err := keyCheck.ExistsByKeyExcludeID(params.ConfigKey, config.ID); err != nil {
 		return err
 	} else if exists {
 		return e.NewBusinessError(e.InvalidParameter)
@@ -226,41 +281,22 @@ func (s *SysConfigService) applyMutation(id uint, params *form.SysConfigPayload)
 	config.GroupCode = params.GroupCode
 	config.IsSensitive = valueOrDefault(params.IsSensitive, config.IsSensitive)
 	defaultIsVisible := config.IsVisible
-	if id == 0 && defaultIsVisible == 0 {
+	if config.ID == 0 && defaultIsVisible == 0 {
 		defaultIsVisible = 1
 	}
 	config.IsVisible = valueOrDefault(params.IsVisible, defaultIsVisible)
 	config.ManageTab = params.ManageTab
 	defaultConfigStatus := config.Status
-	if id == 0 && defaultConfigStatus == 0 {
+	if config.ID == 0 && defaultConfigStatus == 0 {
 		defaultConfigStatus = 1
 	}
 	config.Status = valueOrDefault(params.Status, defaultConfigStatus)
 	config.Sort = params.Sort
 	config.Remark = params.Remark
-
-	db, err := config.GetDB()
-	if err != nil {
-		return err
-	}
-	if err := access.RunInTransaction(db, func(tx *gorm.DB) error {
-		config.SetDB(tx)
-		var saveErr error
-		if id == 0 {
-			saveErr = service.CreateWithExplicitFields(tx, config, map[string]any{"status": config.Status, "is_visible": config.IsVisible})
-		} else {
-			saveErr = config.Save()
-		}
-		if saveErr != nil {
-			return saveErr
-		}
-		return model.NewSysConfigI18n().UpsertConfigNames(config.ID, params.ConfigNameI18n, tx)
-	}); err != nil {
-		return err
-	}
-	return s.RefreshCache()
+	return nil
 }
 
+// resolveMutationConfigValue 编辑敏感配置时识别掩码占位符，保留原有真实值。
 func resolveMutationConfigValue(existing *model.SysConfig, incoming string) string {
 	if existing != nil && existing.ID > 0 && existing.IsSensitive == 1 && strings.TrimSpace(incoming) == maskedConfigValue {
 		return existing.ConfigValue
@@ -268,15 +304,18 @@ func resolveMutationConfigValue(existing *model.SysConfig, incoming string) stri
 	return incoming
 }
 
+// isDedicatedManagedConfig 判断一项受保护配置是否由专门的管理页维护。
 func isDedicatedManagedConfig(config *model.SysConfig) bool {
 	return config != nil && config.IsProtected() && strings.TrimSpace(config.ManageTab) != ""
 }
 
+// isDedicatedManagedConfigKey 判断配置键是否保留给专门的管理入口。
 func isDedicatedManagedConfigKey(key string) bool {
 	_, ok := dedicatedManagedConfigKeys[strings.TrimSpace(key)]
 	return ok
 }
 
+// fillLocalizedNames 按请求语言批量填充配置列表中的展示名称。
 func (s *SysConfigService) fillLocalizedNames(configs []*model.SysConfig, locale string) {
 	ids := make([]uint, 0, len(configs))
 	for _, config := range configs {
@@ -300,6 +339,7 @@ func (s *SysConfigService) fillLocalizedNames(configs []*model.SysConfig, locale
 	}
 }
 
+// maskSensitiveValues 将返回给调用方的敏感配置值替换为掩码。
 func (s *SysConfigService) maskSensitiveValues(configs []*model.SysConfig) {
 	for _, config := range configs {
 		if config == nil {
@@ -311,7 +351,8 @@ func (s *SysConfigService) maskSensitiveValues(configs []*model.SysConfig) {
 	}
 }
 
-func validateConfigValue(valueType, value string) error {
+// validateConfigValue 校验配置值能否按声明的值类型解析。
+func validateConfigValue(valueType uint8, value string) error {
 	value = strings.TrimSpace(value)
 	switch valueType {
 	case model.SysConfigValueTypeString:
@@ -334,6 +375,7 @@ func validateConfigValue(valueType, value string) error {
 	return nil
 }
 
+// validateKnownConfigValue 校验具有专门取值约束的内置配置。
 func validateKnownConfigValue(key, value string) error {
 	switch strings.TrimSpace(key) {
 	case TodoReminderLeadMinutesKey, TodoReminderCatchupMinutesKey:
@@ -345,6 +387,7 @@ func validateKnownConfigValue(key, value string) error {
 	return nil
 }
 
+// valueOrDefault 优先使用提交的数值，省略字段时沿用给定的回退值。
 func valueOrDefault(value *uint8, fallback uint8) uint8 {
 	if value == nil {
 		return fallback

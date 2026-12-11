@@ -27,6 +27,7 @@ func ResponseError(c *gin.Context, err error) {
 	}
 }
 
+// handleValidationError 使用请求语言返回首个字段校验错误。
 func handleValidationError(c *gin.Context, errs validator.ValidationErrors) {
 	primary := validatorRuntime.translatorForRequest(c)
 	fallback := validatorRuntime.fallbackTranslator(primary)
@@ -37,6 +38,7 @@ func handleValidationError(c *gin.Context, errs validator.ValidationErrors) {
 	}
 }
 
+// translateFieldError 依次尝试首选语言和备用语言的字段提示，翻译缺失时返回原始错误。
 func translateFieldError(fieldErr validator.FieldError, primary, fallback ut.Translator) string {
 	if primary != nil {
 		if translated := fieldErr.Translate(primary); translated != "" && translated != fieldErr.Error() {
@@ -51,7 +53,7 @@ func translateFieldError(fieldErr validator.FieldError, primary, fallback ut.Tra
 	return fieldErr.Error()
 }
 
-// CheckParams 检查请求参数。
+// CheckParams 绑定并校验参数，失败时写出统一响应并返回错误，调用方应结束处理。
 func CheckParams(c *gin.Context, obj interface{}, bindFunc func(obj interface{}) error) error {
 	if err := bindFunc(obj); err != nil {
 		ResponseError(c, err)

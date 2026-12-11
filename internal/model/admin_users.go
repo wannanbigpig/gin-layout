@@ -21,31 +21,33 @@ var AdminUserStatusDict modelDict.Dict = map[uint8]string{
 	AdminUserStatusDisabled: "禁用",
 }
 
+// adminUserUniqueFieldAllowList 限制管理员唯一性查询中可直接组成 SQL 条件的列名。
 var adminUserUniqueFieldAllowList = map[string]struct{}{
 	"username":          {},
 	"full_phone_number": {},
 	"email":             {},
 }
 
-// AdminUser 总管理员表
+// AdminUser 保存后台管理员账号、登录状态及其直接关联的部门和角色。
 type AdminUser struct {
-	ContainsDeleteBaseModel
-	IsSuperAdmin    uint8              `json:"is_super_admin"`    // 是否是总管理员
-	Nickname        string             `json:"nickname"`          // 用户昵称
-	Username        string             `json:"username"`          // 用户名
-	Password        string             `json:"password"`          // 密码
-	PhoneNumber     string             `json:"phone_number"`      // 手机号
-	FullPhoneNumber string             `json:"full_phone_number"` // 完整手机号
-	CountryCode     string             `json:"country_code"`      // 国际区号
-	Email           string             `json:"email"`             // 邮箱
-	Avatar          string             `json:"avatar"`            // 头像
-	Status          uint8              `json:"status"`            // 状态 1启用 0禁用
-	LastLogin       utils.FormatDate   `json:"last_login"`        // 最后登录时间
-	LastIp          string             `json:"last_ip"`           // 最后登录IP
-	Department      []Department       `json:"department" gorm:"many2many:admin_user_department_map;foreignKey:ID;joinForeignKey:Uid;References:ID;joinReferences:DeptId"`
-	RoleList        []AdminUserRoleMap `json:"role_list" gorm:"foreignKey:uid;references:id"`
+	ContainsDeleteBaseModel                    // 记录主键、时间戳和软删除标记
+	IsSuperAdmin            uint8              `json:"is_super_admin"`                                                                                                             // 超级管理员标志，0=普通管理员，1=超级管理员
+	Nickname                string             `json:"nickname"`                                                                                                                   // 用户昵称
+	Username                string             `json:"username"`                                                                                                                   // 用户名
+	Password                string             `json:"password"`                                                                                                                   // 管理员登录密码哈希
+	PhoneNumber             string             `json:"phone_number"`                                                                                                               // 手机号
+	FullPhoneNumber         string             `json:"full_phone_number"`                                                                                                          // 完整手机号
+	CountryCode             string             `json:"country_code"`                                                                                                               // 国际区号
+	Email                   string             `json:"email"`                                                                                                                      // 邮箱
+	Avatar                  string             `json:"avatar"`                                                                                                                     // 头像
+	Status                  uint8              `json:"status"`                                                                                                                     // 状态，0=禁用，1=启用
+	LastLogin               utils.FormatDate   `json:"last_login"`                                                                                                                 // 最后登录时间
+	LastIp                  string             `json:"last_ip"`                                                                                                                    // 最后登录IP
+	Department              []Department       `json:"department" gorm:"many2many:admin_user_department_map;foreignKey:ID;joinForeignKey:Uid;References:ID;joinReferences:DeptId"` // 管理员直接加入的部门
+	RoleList                []AdminUserRoleMap `json:"role_list" gorm:"foreignKey:uid;references:id"`                                                                              // 管理员直接绑定的角色关系
 }
 
+// NewAdminUsers 创建管理员账号模型，并将通用模型方法绑定到该实例。
 func NewAdminUsers() *AdminUser {
 	return BindModel(&AdminUser{})
 }
@@ -79,9 +81,9 @@ func (m *AdminUser) StatusMap() string {
 
 // SyncUserRow 权限同步时需要的用户简要信息。
 type SyncUserRow struct {
-	ID           uint
-	Status       uint8
-	IsSuperAdmin uint8
+	ID           uint  // 参与权限同步的管理员 ID
+	Status       uint8 // 状态，0=禁用，1=启用
+	IsSuperAdmin uint8 // 超级管理员标志，0=普通管理员，1=超级管理员
 }
 
 // SyncUserRows 根据用户 ID 列表查询未删除用户的同步信息（id, status, is_super_admin）。
@@ -116,26 +118,8 @@ func (m *AdminUser) AllIds() ([]uint, error) {
 	return ids, nil
 }
 
-// ExistsWithLock 带行锁检查指定条件的记录是否存在。
-func (m *AdminUser) ExistsWithLock(condition string, args ...any) (bool, error) {
-	db, err := m.GetDB()
-	if err != nil {
-		return false, err
-	}
-	var exists bool
-	if err := db.Model(m).
-		Select("1").
-		Where(condition, args...).
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Limit(1).
-		Scan(&exists).Error; err != nil {
-		return false, err
-	}
-	return exists, nil
-}
-
-// ExistsWithLockExcludeId 带行锁检查指定条件的记录是否存在（排除指定 ID）。
-func (m *AdminUser) ExistsWithLockExcludeId(field string, value string, excludeId uint) (bool, error) {
+// ExistsExcludeId 检查指定字段值是否被其他未删除的账号占用。
+func (m *AdminUser) ExistsExcludeId(field string, value string, excludeId uint) (bool, error) {
 	if _, ok := adminUserUniqueFieldAllowList[field]; !ok {
 		return false, fmt.Errorf("field is not allowed for unique check: %s", field)
 	}
@@ -149,7 +133,6 @@ func (m *AdminUser) ExistsWithLockExcludeId(field string, value string, excludeI
 		Select("1").
 		Where(clause.Eq{Column: clause.Column{Name: field}, Value: value}).
 		Where("id != ? AND deleted_at = 0", excludeId).
-		Clauses(clause.Locking{Strength: "UPDATE"}).
 		Limit(1).
 		Scan(&exists).Error; err != nil {
 		return false, err

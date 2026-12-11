@@ -66,10 +66,10 @@ func TestNotificationSendReadAndReadAllFlowWithConfiguredMySQL(t *testing.T) {
 	deleteResp := postRequest("/admin/v1/system/notification/delete", &deletePayload)
 	assert.Equal(t, http.StatusOK, deleteResp.Code)
 	assert.Equal(t, e.SUCCESS, decodeResult(t, deleteResp).Code)
-	if err := db.First(third, third.ID).Error; err != nil {
+	if err := db.Unscoped().First(third, third.ID).Error; err != nil {
 		t.Fatalf("查询删除后的通知失败: %v", err)
 	}
-	assert.NotNil(t, third.DeletedAt)
+	assert.NotZero(t, third.DeletedAt)
 	listResp = getRequest("/admin/v1/system/notification/list", &url.Values{"category": {category}})
 	assert.Equal(t, http.StatusOK, listResp.Code)
 	assert.NotContains(t, listResp.Body.String(), "第三条待删除通知")
@@ -81,7 +81,7 @@ func sendNotificationToSuperAdmin(t *testing.T, category, title string) *model.S
 		"title":         title,
 		"message":       "由真实 MySQL 接口测试创建",
 		"category":      category,
-		"audience_type": "user_ids",
+		"audience_type": 2,
 		"user_ids":      []uint{1},
 	})
 	resp := postRequest("/admin/v1/system/notification/send", &payload)

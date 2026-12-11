@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+// TestInvalidRecipientDoesNotStarveSMSOutbox 验证一整批无效收件人会被取消，后续有效收件人的提醒仍能发送。
 func TestInvalidRecipientDoesNotStarveSMSOutbox(t *testing.T) {
 	db := newReminderTestDB(t)
 	db.Config.Logger = logger.Default.LogMode(logger.Silent)

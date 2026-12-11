@@ -13,25 +13,30 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestStreamFileListExportCSVMatchesListHiddenFilterAndUsesStableCursor 同一创建时间的文件跨批次导出时，CSV 行数应与隐藏目录筛选条件一致。
 func TestStreamFileListExportCSVMatchesListHiddenFilterAndUsesStableCursor(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	hidden := model.UploadFileFolder{Name: "hidden", LogicalPath: "/hidden", IsHidden: global.Yes}
 	if err := db.Create(&hidden).Error; err != nil {
 		t.Fatalf("create hidden folder failed: %v", err)
 	}
+	nested := model.UploadFileFolder{ParentID: hidden.ID, Name: "nested", LogicalPath: "/hidden/nested"}
+	if err := db.Create(&nested).Error; err != nil {
+		t.Fatalf("create nested folder failed: %v", err)
+	}
 	createdAt := time.Now().Truncate(time.Second)
 	rows := make([]model.UploadFiles, 0, fileListExportBatchSize+5)
 	for i := 0; i < fileListExportBatchSize+4; i++ {
 		rows = append(rows, model.UploadFiles{
 			OriginName: fmt.Sprintf("visible-%04d.txt", i),
-			UUID:       fmt.Sprintf("%032x", i+1), FileType: "text", MimeType: "text/plain",
+			UUID:       fmt.Sprintf("%032x", i+1), FileType: model.FileTypeText, MimeType: "text/plain",
 			StorageDriver: model.StorageDriverLocal, StorageStatus: model.StorageStatusStored,
 		})
 		rows[len(rows)-1].CreatedAt.Time = createdAt
 	}
 	rows = append(rows, model.UploadFiles{
-		FolderID: hidden.ID, OriginName: "hidden.txt", UUID: fmt.Sprintf("%032x", len(rows)+1),
-		FileType: "text", MimeType: "text/plain", StorageDriver: model.StorageDriverLocal,
+		FolderID: nested.ID, OriginName: "hidden.txt", UUID: fmt.Sprintf("%032x", len(rows)+1),
+		FileType: model.FileTypeText, MimeType: "text/plain", StorageDriver: model.StorageDriverLocal,
 		StorageStatus: model.StorageStatusStored,
 	})
 	rows[len(rows)-1].CreatedAt.Time = createdAt

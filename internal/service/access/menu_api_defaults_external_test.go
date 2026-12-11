@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// TestAddExternalBinding 验证注册单条外部菜单绑定后能读到对应菜单编码和外部来源标记。
 func TestAddExternalBinding(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -23,10 +24,11 @@ func TestAddExternalBinding(t *testing.T) {
 		t.Fatalf("unexpected menu code: %s", bindings[0].MenuCode)
 	}
 	if bindings[0].Source != BindingSourceExternal {
-		t.Fatalf("expected source external, got %s", bindings[0].Source)
+		t.Fatalf("expected external source %d, got %d", BindingSourceExternal, bindings[0].Source)
 	}
 }
 
+// TestAddExternalBindings 验证批量注册的两条外部菜单绑定均可读取。
 func TestAddExternalBindings(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -43,6 +45,7 @@ func TestAddExternalBindings(t *testing.T) {
 	}
 }
 
+// TestLoadExternalBindingsReturnsClone 验证修改加载结果不会改变注册的外部菜单绑定。
 func TestLoadExternalBindingsReturnsClone(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -62,6 +65,7 @@ func TestLoadExternalBindingsReturnsClone(t *testing.T) {
 	}
 }
 
+// TestClearExternalBindings 验证清空外部菜单绑定后再次加载得到空列表。
 func TestClearExternalBindings(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -79,6 +83,7 @@ func TestClearExternalBindings(t *testing.T) {
 	}
 }
 
+// TestMergeBindingsNoDuplicates 验证内置和外部菜单绑定合并时，同一条绑定只计一次。
 func TestMergeBindingsNoDuplicates(t *testing.T) {
 	builtin := []defaultMenuAPIBinding{
 		{MenuCode: "menu:list", Route: "/admin/v1/menu/list", Method: http.MethodGet},
@@ -95,6 +100,7 @@ func TestMergeBindingsNoDuplicates(t *testing.T) {
 	}
 }
 
+// TestMergeBindingsEmptyBuiltin 验证仅有外部绑定时仍保留其菜单编码。
 func TestMergeBindingsEmptyBuiltin(t *testing.T) {
 	external := []ExternalMenuAPIBinding{
 		{MenuCode: "product:list", Route: "/admin/v1/product/list", Method: http.MethodGet},
@@ -109,6 +115,7 @@ func TestMergeBindingsEmptyBuiltin(t *testing.T) {
 	}
 }
 
+// TestMergeBindingsEmptyExternal 验证未注册外部绑定时仍保留内置绑定。
 func TestMergeBindingsEmptyExternal(t *testing.T) {
 	builtin := []defaultMenuAPIBinding{
 		{MenuCode: "menu:list", Route: "/admin/v1/menu/list", Method: http.MethodGet},
@@ -120,6 +127,7 @@ func TestMergeBindingsEmptyExternal(t *testing.T) {
 	}
 }
 
+// TestGetBindingStats 验证分别统计内置、外部、重复绑定以及去重后的绑定总数。
 func TestGetBindingStats(t *testing.T) {
 	builtin := []defaultMenuAPIBinding{
 		{MenuCode: "menu:list", Route: "/admin/v1/menu/list", Method: http.MethodGet},
@@ -144,6 +152,7 @@ func TestGetBindingStats(t *testing.T) {
 	}
 }
 
+// TestBindingDiff 验证绑定差集仅返回外部新增的菜单绑定。
 func TestBindingDiff(t *testing.T) {
 	builtin := []defaultMenuAPIBinding{
 		{MenuCode: "menu:list", Route: "/admin/v1/menu/list", Method: http.MethodGet},
@@ -162,6 +171,7 @@ func TestBindingDiff(t *testing.T) {
 	}
 }
 
+// TestNewMenuAPIDefaultsServiceWithExternalBindings 验证默认服务同时加载内置绑定和已注册的外部绑定。
 func TestNewMenuAPIDefaultsServiceWithExternalBindings(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -183,6 +193,7 @@ func TestNewMenuAPIDefaultsServiceWithExternalBindings(t *testing.T) {
 	}
 }
 
+// TestNewMenuAPIDefaultsServiceWithDepsExternalBindings 验证显式注入依赖时也能加载已注册的外部绑定。
 func TestNewMenuAPIDefaultsServiceWithDepsExternalBindings(t *testing.T) {
 	service := NewMenuAPIDefaultsServiceWithDeps(MenuAPIDefaultsServiceDeps{
 		ExternalBindings: []ExternalMenuAPIBinding{
@@ -196,6 +207,7 @@ func TestNewMenuAPIDefaultsServiceWithDepsExternalBindings(t *testing.T) {
 	}
 }
 
+// TestNewMenuAPIDefaultsServiceWithoutExternalBindings 验证关闭外部绑定后，已注册的外部条目不会加载到服务中。
 func TestNewMenuAPIDefaultsServiceWithoutExternalBindings(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -217,6 +229,7 @@ func TestNewMenuAPIDefaultsServiceWithoutExternalBindings(t *testing.T) {
 	}
 }
 
+// TestMenuAPIDefaultsServiceAddExternalBinding 验证向服务追加外部绑定后，外部条目数和合并总数同时更新。
 func TestMenuAPIDefaultsServiceAddExternalBinding(t *testing.T) {
 	service := NewMenuAPIDefaultsServiceWithDeps(MenuAPIDefaultsServiceDeps{
 		Bindings: []defaultMenuAPIBinding{
@@ -239,6 +252,7 @@ func TestMenuAPIDefaultsServiceAddExternalBinding(t *testing.T) {
 	}
 }
 
+// TestMenuAPIDefaultsServiceBuiltinBindings 验证单独读取内置和外部绑定时，各自只包含相应来源的条目。
 func TestMenuAPIDefaultsServiceBuiltinBindings(t *testing.T) {
 	service := NewMenuAPIDefaultsServiceWithDeps(MenuAPIDefaultsServiceDeps{
 		Bindings: []defaultMenuAPIBinding{
@@ -257,6 +271,7 @@ func TestMenuAPIDefaultsServiceBuiltinBindings(t *testing.T) {
 	}
 }
 
+// TestDefaultMenuAPIBindingRouteSetIncludesExternal 验证默认绑定路由集合包含已注册的外部路由。
 func TestDefaultMenuAPIBindingRouteSetIncludesExternal(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -274,6 +289,7 @@ func TestDefaultMenuAPIBindingRouteSetIncludesExternal(t *testing.T) {
 	}
 }
 
+// TestBuiltinDefaultMenuAPIBindingRouteSetExcludesExternal 验证内置绑定路由集合排除已注册的外部路由。
 func TestBuiltinDefaultMenuAPIBindingRouteSetExcludesExternal(t *testing.T) {
 	ClearExternalBindings()
 	defer ClearExternalBindings()
@@ -291,6 +307,7 @@ func TestBuiltinDefaultMenuAPIBindingRouteSetExcludesExternal(t *testing.T) {
 	}
 }
 
+// TestFormatExternalBindings 验证生成的外部绑定代码包含菜单编码。
 func TestFormatExternalBindings(t *testing.T) {
 	bindings := []ExternalMenuAPIBinding{
 		{MenuCode: "product:list", Route: "/admin/v1/product/list", Method: http.MethodGet, Source: BindingSourceExternal, Description: "产品列表"},
@@ -305,6 +322,7 @@ func TestFormatExternalBindings(t *testing.T) {
 	}
 }
 
+// TestFormatExternalBindingsEmpty 验证没有外部绑定时生成结果为空。
 func TestFormatExternalBindingsEmpty(t *testing.T) {
 	code := FormatExternalBindings(nil)
 	if code != "" {

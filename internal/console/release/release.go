@@ -16,25 +16,39 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/global"
 )
 
+// Range 描述可兼容的前端版本区间，包含下界、不包含上界。
 type Range struct {
-	Min          string `json:"min"`
+	// 允许的最低前端版本，包含该版本。
+	Min string `json:"min"`
+	// 允许范围的上界，不包含该版本。
 	MaxExclusive string `json:"maxExclusive"`
 }
 
+// APIChange 记录发布清单中的契约变更、兼容性分类及原因。
 type APIChange struct {
+	// 受影响的接口或错误码的标识，用于和检测到的差异对应。
 	Operation string `json:"operation"`
-	Kind      string `json:"kind"`
-	Reason    string `json:"reason"`
+	// 兼容性判断，compatible=兼容，breaking=破坏性变更。
+	Kind string `json:"kind"`
+	// 对该兼容性判断的业务说明。
+	Reason string `json:"reason"`
 }
 
+// Policy 定义版本发布时核对的上一版本、前端兼容范围及接口变更清单。
 type Policy struct {
-	PreviousTag        *string     `json:"previousTag"`
-	ChangeType         string      `json:"changeType"`
-	CompatibleFrontend Range       `json:"compatibleFrontend"`
-	UpgradeGuide       string      `json:"upgradeGuide"`
-	APIChanges         []APIChange `json:"apiChanges"`
+	// 对比接口和迁移时使用的上一个发布标签，首次发布可为空。
+	PreviousTag *string `json:"previousTag"`
+	// 发布类型，initial=首次发布，patch=补丁，feature=功能更新，breaking=破坏性更新。
+	ChangeType string `json:"changeType"`
+	// 与本后端版本兼容的前端版本区间。
+	CompatibleFrontend Range `json:"compatibleFrontend"`
+	// 该版本升级说明的相对路径。
+	UpgradeGuide string `json:"upgradeGuide"`
+	// 需要在发布时核对的接口及错误码差异。
+	APIChanges []APIChange `json:"apiChanges"`
 }
 
+// Cmd 对照发布基线检查版本、API 契约、迁移文件及升级说明。
 var Cmd = &cobra.Command{
 	Use:   "release-check",
 	Short: "Check release version, API changes and immutable migrations without database access",
@@ -49,11 +63,13 @@ var Cmd = &cobra.Command{
 	},
 }
 
+// init 为发布检查命令注册仓库根目录和发布标签选项。
 func init() {
 	Cmd.Flags().String("root", ".", "Repository root")
 	Cmd.Flags().String("tag", "", "Release tag; require a clean checkout at this tag with full tag history")
 }
 
+// git 在指定仓库执行 Git 子命令并返回输出，供发布校验读取版本信息。
 func git(root string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = root
@@ -64,6 +80,7 @@ func git(root string, args ...string) ([]byte, error) {
 	return output, nil
 }
 
+// Check 检查发布版本与基线、接口契约、数据库迁移和升级说明是否一致。
 func Check(root, version, tag string) error {
 	current, err := parseVersion(version)
 	if err != nil {
@@ -281,26 +298,10 @@ func Check(root, version, tag string) error {
 	if len(reviews) != 0 {
 		return fmt.Errorf("apiChanges contains entries absent from the actual diff")
 	}
-	files, err := git(root, "ls-tree", "-r", "--name-only", *policy.PreviousTag, "--", "data/migrations")
-	if err != nil {
-		return err
-	}
-	for _, name := range strings.Split(strings.TrimSpace(string(files)), "\n") {
-		if name == "" {
-			continue
-		}
-		old, err := git(root, "show", *policy.PreviousTag+":"+name)
-		if err != nil {
-			return err
-		}
-		now, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil || !bytes.Equal(old, now) {
-			return fmt.Errorf("published migration is immutable: %s", name)
-		}
-	}
-	return nil
+	return checkReleaseMigrations(root, *policy.PreviousTag, version, policy.ChangeType, before)
 }
 
+// containsLine 检查多行文本是否包含与期望值完全一致的一行。
 func containsLine(value, expected string) bool {
 	for _, line := range strings.Split(value, "\n") {
 		if line == expected {

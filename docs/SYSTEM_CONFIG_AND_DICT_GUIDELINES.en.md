@@ -73,6 +73,8 @@ Recommended display dictionaries:
 - `task_record_success_mode`: task success-detail policy labels.
 - `task_detail_record_mode`: task detail-record mode labels.
 
+The options API returns JSON numbers for built-in numeric dictionaries. HTTP methods and custom dictionaries preserve their original strings, including leading zeros. The editor reads the selected list row. Item listings and writes use the same types. Each row stores exactly one value in either the numeric `number_value` column or the text `value` column.
+
 When backend code provides dictionary options, it is only responsible for display data output. Even if dictionary items are disabled, deleted, or edited incorrectly, backend core APIs must still enforce legality through validators, model constants, and service logic.
 
 ## When Not to Use `sys_dict`

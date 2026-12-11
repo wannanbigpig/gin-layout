@@ -31,15 +31,15 @@ func RegisterAllWithDeps(registry queue.Registry, deps AuditLogHandlerDeps) {
 	queue.RegisterJSON(registry, TypeExportFileList, handleExportFileList)
 }
 
+// registerAuditLogJob 将审计日志持久化处理器注册到队列，支持注入具体写入函数。
 func registerAuditLogJob(registry queue.Registry, deps AuditLogHandlerDeps) {
 	persistFn := deps.Persist
-	// 生产默认走 auditsvc.PersistAuditLog，仅测试或特殊场景显式注入时才覆盖。
+	// 生产入库继承队列任务上下文，超时或取消时由数据库驱动停止等待。
 	if persistFn == nil {
-		persistFn = auditsvc.PersistAuditLog
+		persistFn = auditsvc.PersistAuditLogContext
 	}
 	queue.RegisterJSON(registry, AuditLogTaskType, func(ctx context.Context, payload AuditLogPayload) error {
-		_ = ctx
-		if err := persistFn(payload.Snapshot); err != nil {
+		if err := persistFn(ctx, payload.Snapshot); err != nil {
 			log.Error("Persist audit log failed",
 				zap.String("request_id", payload.Snapshot.RequestID),
 				zap.Error(err))

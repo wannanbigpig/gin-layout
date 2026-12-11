@@ -8,11 +8,13 @@ import (
 	"github.com/wannanbigpig/gin-layout/config/autoload"
 )
 
+// setActiveConfig 发布当前配置，使全局入口和原子快照指向同一实例。
 func setActiveConfig(cfg *Conf) {
 	Config = cfg
 	configValue.Store(cfg)
 }
 
+// cloneDefaultConfig 从各模块的默认值构建独立配置，避免修改默认集合。
 func cloneDefaultConfig() *Conf {
 	return &Conf{
 		AppConfig: cloneAppConfig(autoload.App),
@@ -26,6 +28,7 @@ func cloneDefaultConfig() *Conf {
 	}
 }
 
+// cloneAppConfig 复制应用配置及其中的切片和时区设置。
 func cloneAppConfig(src autoload.AppConfig) autoload.AppConfig {
 	cloned := src
 	cloned.TrustedProxies = cloneStringSlice(src.TrustedProxies)
@@ -40,6 +43,7 @@ func cloneAppConfig(src autoload.AppConfig) autoload.AppConfig {
 	return cloned
 }
 
+// cloneQueueConfig 复制队列配置，为队列权重映射创建独立副本。
 func cloneQueueConfig(src autoload.QueueConfig) autoload.QueueConfig {
 	cloned := src
 	if src.Queues != nil {
@@ -51,6 +55,7 @@ func cloneQueueConfig(src autoload.QueueConfig) autoload.QueueConfig {
 	return cloned
 }
 
+// cloneStringSlice 复制配置中的字符串切片，保留 nil 值。
 func cloneStringSlice(src []string) []string {
 	if src == nil {
 		return nil

@@ -8,51 +8,61 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// SysConfigI18n 保存系统参数在指定语言下的名称。
 type SysConfigI18n struct {
-	BaseModel
-	ConfigID   uint   `json:"config_id" gorm:"column:config_id;type:int unsigned;not null;default:0;index:uniq_config_id_locale,unique"`
-	Locale     string `json:"locale" gorm:"column:locale;type:varchar(20);not null;default:'';index:uniq_config_id_locale,unique;index:idx_locale_config_name"`
-	ConfigName string `json:"config_name" gorm:"column:config_name;type:varchar(100);not null;default:''"`
+	BaseModel         // 记录主键、创建及更新时间
+	ConfigID   uint   `json:"config_id" gorm:"column:config_id;type:int unsigned;not null;default:0;index:uniq_config_id_locale,unique"`                        // 系统参数ID
+	Locale     string `json:"locale" gorm:"column:locale;type:varchar(20);not null;default:'';index:uniq_config_id_locale,unique;index:idx_locale_config_name"` // 语言编码
+	ConfigName string `json:"config_name" gorm:"column:config_name;type:varchar(100);not null;default:''"`                                                      // 参数名称
 }
 
+// SysDictTypeI18n 保存字典类型在指定语言下的名称。
 type SysDictTypeI18n struct {
-	BaseModel
-	DictTypeID uint   `json:"dict_type_id" gorm:"column:dict_type_id;type:int unsigned;not null;default:0;index:uniq_dict_type_id_locale,unique"`
-	Locale     string `json:"locale" gorm:"column:locale;type:varchar(20);not null;default:'';index:uniq_dict_type_id_locale,unique;index:idx_locale_type_name"`
-	TypeName   string `json:"type_name" gorm:"column:type_name;type:varchar(100);not null;default:''"`
+	BaseModel         // 记录主键、创建及更新时间
+	DictTypeID uint   `json:"dict_type_id" gorm:"column:dict_type_id;type:int unsigned;not null;default:0;index:uniq_dict_type_id_locale,unique"`                // 字典类型ID
+	Locale     string `json:"locale" gorm:"column:locale;type:varchar(20);not null;default:'';index:uniq_dict_type_id_locale,unique;index:idx_locale_type_name"` // 语言编码
+	TypeName   string `json:"type_name" gorm:"column:type_name;type:varchar(100);not null;default:''"`                                                           // 字典类型名称
 }
 
+// SysDictItemI18n 保存字典项在指定语言下的标签。
 type SysDictItemI18n struct {
-	BaseModel
-	DictItemID uint   `json:"dict_item_id" gorm:"column:dict_item_id;type:int unsigned;not null;default:0;index:uniq_dict_item_id_locale,unique"`
-	Locale     string `json:"locale" gorm:"column:locale;type:varchar(20);not null;default:'';index:uniq_dict_item_id_locale,unique;index:idx_locale_label"`
-	Label      string `json:"label" gorm:"column:label;type:varchar(100);not null;default:''"`
+	BaseModel         // 记录主键、创建及更新时间
+	DictItemID uint   `json:"dict_item_id" gorm:"column:dict_item_id;type:int unsigned;not null;default:0;index:uniq_dict_item_id_locale,unique"`            // 字典项ID
+	Locale     string `json:"locale" gorm:"column:locale;type:varchar(20);not null;default:'';index:uniq_dict_item_id_locale,unique;index:idx_locale_label"` // 语言编码
+	Label      string `json:"label" gorm:"column:label;type:varchar(100);not null;default:''"`                                                               // 字典标签
 }
 
+// NewSysConfigI18n 创建系统配置多语言名称模型，并将通用模型方法绑定到该实例。
 func NewSysConfigI18n() *SysConfigI18n {
 	return BindModel(&SysConfigI18n{})
 }
 
+// NewSysDictTypeI18n 创建字典类型多语言名称模型，并将通用模型方法绑定到该实例。
 func NewSysDictTypeI18n() *SysDictTypeI18n {
 	return BindModel(&SysDictTypeI18n{})
 }
 
+// NewSysDictItemI18n 创建字典项多语言标签模型，并将通用模型方法绑定到该实例。
 func NewSysDictItemI18n() *SysDictItemI18n {
 	return BindModel(&SysDictItemI18n{})
 }
 
+// TableName 指定系统配置多语言名称对应的数据库表名。
 func (m *SysConfigI18n) TableName() string {
 	return "sys_config_i18n"
 }
 
+// TableName 指定字典类型多语言名称对应的数据库表名。
 func (m *SysDictTypeI18n) TableName() string {
 	return "sys_dict_type_i18n"
 }
 
+// TableName 指定字典项多语言标签对应的数据库表名。
 func (m *SysDictItemI18n) TableName() string {
 	return "sys_dict_item_i18n"
 }
 
+// UpsertConfigNames 按配置和语言新增或更新系统配置名称。
 func (m *SysConfigI18n) UpsertConfigNames(configID uint, localeNames map[string]string, tx ...*gorm.DB) error {
 	if configID == 0 || len(localeNames) == 0 {
 		return nil
@@ -64,6 +74,7 @@ func (m *SysConfigI18n) UpsertConfigNames(configID uint, localeNames map[string]
 	if err != nil {
 		return err
 	}
+	// 配置名称按语言增量更新，本次缺省或空白的翻译保留原值。
 	rows := make([]SysConfigI18n, 0, len(localeNames))
 	for locale, name := range localeNames {
 		trimmedLocale := strings.TrimSpace(locale)
@@ -86,6 +97,7 @@ func (m *SysConfigI18n) UpsertConfigNames(configID uint, localeNames map[string]
 	}).Create(&rows).Error
 }
 
+// UpsertTypeNames 增量更新字典类型的各语言名称，保留本次缺省的翻译。
 func (m *SysDictTypeI18n) UpsertTypeNames(dictTypeID uint, localeNames map[string]string, tx ...*gorm.DB) error {
 	if dictTypeID == 0 || len(localeNames) == 0 {
 		return nil
@@ -119,6 +131,7 @@ func (m *SysDictTypeI18n) UpsertTypeNames(dictTypeID uint, localeNames map[strin
 	}).Create(&rows).Error
 }
 
+// UpsertLabels 按字典项和语言新增或更新标签。
 func (m *SysDictItemI18n) UpsertLabels(dictItemID uint, localeLabels map[string]string, tx ...*gorm.DB) error {
 	if dictItemID == 0 || len(localeLabels) == 0 {
 		return nil
@@ -152,6 +165,7 @@ func (m *SysDictItemI18n) UpsertLabels(dictItemID uint, localeLabels map[string]
 	}).Create(&rows).Error
 }
 
+// LocalizedNameMapByConfigIDs 按语言优先级为每个系统配置选择显示名称。
 func (m *SysConfigI18n) LocalizedNameMapByConfigIDs(configIDs []uint, localePriority []string) (map[uint]string, error) {
 	result := make(map[uint]string, len(configIDs))
 	rows, priorities, err := m.listRowsByConfigIDs(configIDs, localePriority)
@@ -172,6 +186,7 @@ func (m *SysConfigI18n) LocalizedNameMapByConfigIDs(configIDs []uint, localePrio
 	return result, nil
 }
 
+// LocaleNameMapByConfigID 按语言标识列出单条系统配置的全部名称。
 func (m *SysConfigI18n) LocaleNameMapByConfigID(configID uint) (map[string]string, error) {
 	result := make(map[string]string)
 	if configID == 0 {
@@ -196,6 +211,7 @@ func (m *SysConfigI18n) LocaleNameMapByConfigID(configID uint) (map[string]strin
 	return result, nil
 }
 
+// DeleteByConfigIDs 删除指定系统配置的所有语言名称。
 func (m *SysConfigI18n) DeleteByConfigIDs(configIDs []uint, tx ...*gorm.DB) error {
 	if len(configIDs) == 0 {
 		return nil
@@ -210,6 +226,7 @@ func (m *SysConfigI18n) DeleteByConfigIDs(configIDs []uint, tx ...*gorm.DB) erro
 	return db.Where("config_id IN ?", configIDs).Delete(&SysConfigI18n{}).Error
 }
 
+// LocalizedNameMapByTypeIDs 按语言优先级为每个字典类型选择显示名称。
 func (m *SysDictTypeI18n) LocalizedNameMapByTypeIDs(typeIDs []uint, localePriority []string) (map[uint]string, error) {
 	result := make(map[uint]string, len(typeIDs))
 	rows, priorities, err := m.listRowsByTypeIDs(typeIDs, localePriority)
@@ -230,6 +247,7 @@ func (m *SysDictTypeI18n) LocalizedNameMapByTypeIDs(typeIDs []uint, localePriori
 	return result, nil
 }
 
+// LocaleNameMapByTypeID 按语言标识列出单个字典类型的全部名称。
 func (m *SysDictTypeI18n) LocaleNameMapByTypeID(dictTypeID uint) (map[string]string, error) {
 	result := make(map[string]string)
 	if dictTypeID == 0 {
@@ -254,6 +272,7 @@ func (m *SysDictTypeI18n) LocaleNameMapByTypeID(dictTypeID uint) (map[string]str
 	return result, nil
 }
 
+// DeleteByTypeIDs 删除指定字典类型的所有语言名称。
 func (m *SysDictTypeI18n) DeleteByTypeIDs(dictTypeIDs []uint, tx ...*gorm.DB) error {
 	if len(dictTypeIDs) == 0 {
 		return nil
@@ -268,6 +287,7 @@ func (m *SysDictTypeI18n) DeleteByTypeIDs(dictTypeIDs []uint, tx ...*gorm.DB) er
 	return db.Where("dict_type_id IN ?", dictTypeIDs).Delete(&SysDictTypeI18n{}).Error
 }
 
+// LocalizedLabelMapByItemIDs 按语言优先级为每个字典项选择显示标签。
 func (m *SysDictItemI18n) LocalizedLabelMapByItemIDs(itemIDs []uint, localePriority []string) (map[uint]string, error) {
 	result := make(map[uint]string, len(itemIDs))
 	rows, priorities, err := m.listRowsByItemIDs(itemIDs, localePriority)
@@ -316,6 +336,7 @@ func (m *SysDictItemI18n) LocaleLabelMapsByItemIDs(itemIDs []uint) (map[uint]map
 	return result, nil
 }
 
+// LocaleLabelMapByItemID 按语言标识列出单个字典项的全部标签。
 func (m *SysDictItemI18n) LocaleLabelMapByItemID(dictItemID uint) (map[string]string, error) {
 	result := make(map[string]string)
 	if dictItemID == 0 {
@@ -340,6 +361,7 @@ func (m *SysDictItemI18n) LocaleLabelMapByItemID(dictItemID uint) (map[string]st
 	return result, nil
 }
 
+// DeleteByItemIDs 删除指定字典项的所有语言标签。
 func (m *SysDictItemI18n) DeleteByItemIDs(dictItemIDs []uint, tx ...*gorm.DB) error {
 	if len(dictItemIDs) == 0 {
 		return nil
@@ -354,6 +376,7 @@ func (m *SysDictItemI18n) DeleteByItemIDs(dictItemIDs []uint, tx ...*gorm.DB) er
 	return db.Where("dict_item_id IN ?", dictItemIDs).Delete(&SysDictItemI18n{}).Error
 }
 
+// listRowsByConfigIDs 查询指定系统配置在候选语言下的名称，并返回整理后的语言优先级。
 func (m *SysConfigI18n) listRowsByConfigIDs(configIDs []uint, localePriority []string) ([]SysConfigI18n, []string, error) {
 	priorities := normalizeLocalePriority(localePriority)
 	if len(configIDs) == 0 || len(priorities) == 0 {
@@ -370,6 +393,7 @@ func (m *SysConfigI18n) listRowsByConfigIDs(configIDs []uint, localePriority []s
 	return rows, priorities, nil
 }
 
+// listRowsByTypeIDs 查询指定字典类型在候选语言下的名称及整理后的语言优先级。
 func (m *SysDictTypeI18n) listRowsByTypeIDs(typeIDs []uint, localePriority []string) ([]SysDictTypeI18n, []string, error) {
 	priorities := normalizeLocalePriority(localePriority)
 	if len(typeIDs) == 0 || len(priorities) == 0 {
@@ -386,6 +410,7 @@ func (m *SysDictTypeI18n) listRowsByTypeIDs(typeIDs []uint, localePriority []str
 	return rows, priorities, nil
 }
 
+// listRowsByItemIDs 查询指定字典项在候选语言下的标签及整理后的语言优先级。
 func (m *SysDictItemI18n) listRowsByItemIDs(itemIDs []uint, localePriority []string) ([]SysDictItemI18n, []string, error) {
 	priorities := normalizeLocalePriority(localePriority)
 	if len(itemIDs) == 0 || len(priorities) == 0 {
@@ -402,6 +427,7 @@ func (m *SysDictItemI18n) listRowsByItemIDs(itemIDs []uint, localePriority []str
 	return rows, priorities, nil
 }
 
+// normalizeLocalePriority 整理语言标识并按首次出现的顺序去重。
 func normalizeLocalePriority(localePriority []string) []string {
 	priorities := make([]string, 0, len(localePriority))
 	seen := make(map[string]struct{}, len(localePriority))
@@ -419,6 +445,7 @@ func normalizeLocalePriority(localePriority []string) []string {
 	return priorities
 }
 
+// pickLocalizedText 按语言优先级选取首个非空文案，没有命中时按语言标识排序回退。
 func pickLocalizedText(localeText map[string]string, priorities []string) string {
 	if len(localeText) == 0 {
 		return ""

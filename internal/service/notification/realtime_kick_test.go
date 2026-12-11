@@ -73,6 +73,7 @@ func expectStillOpen(t *testing.T, conn *websocket.Conn) {
 	}
 }
 
+// TestHubKickSingleSessionOnlyKicksTarget 验证按会话踢下线只关闭目标连接，同一用户的其他会话继续在线。
 func TestHubKickSingleSessionOnlyKicksTarget(t *testing.T) {
 	targetServer, targetClient, cleanupTarget := newServerClientPair(t)
 	defer cleanupTarget()
@@ -96,6 +97,7 @@ func TestHubKickSingleSessionOnlyKicksTarget(t *testing.T) {
 	}
 }
 
+// TestHubKickAllSessionsWhenSessionIDEmpty 验证未指定会话 ID 时关闭该用户的全部连接。
 func TestHubKickAllSessionsWhenSessionIDEmpty(t *testing.T) {
 	server1, client1, cleanup1 := newServerClientPair(t)
 	defer cleanup1()

@@ -15,12 +15,16 @@ import (
 )
 
 const (
+	// 默认生成 OpenAPI 文档的位置。
 	defaultOutputPath = "docs/openapi.yaml"
-	docTitle          = "go-layout API"
-	docDescription    = "由 `go-layout command gen-openapi` 基于声明式路由树自动生成。"
+	// 写入 OpenAPI info.title 的应用名称。
+	docTitle = "go-layout API"
+	// 标识 OpenAPI 描述来自声明式路由树。
+	docDescription = "由 `go-layout command gen-openapi` 基于声明式路由树自动生成。"
 )
 
 var (
+	// outputPath 指定从路由目录生成的 OpenAPI YAML 文件的写入路径。
 	outputPath string
 
 	// Cmd 暴露给上层注册的子命令。
@@ -34,6 +38,7 @@ var (
 	}
 )
 
+// init 为 OpenAPI 生成命令注册文档输出路径选项。
 func init() {
 	Cmd.Flags().StringVarP(&outputPath, "output", "o", defaultOutputPath, "Output file path for the generated OpenAPI document")
 }
@@ -85,15 +90,18 @@ func runGenOpenAPI() error {
 	return nil
 }
 
+// collectEndpoints 按实际可请求的方法展开路由，并保留声明中的路径、说明和安全策略。
 func collectEndpoints(catalog *routers.Catalog) []endpoint {
 	routes := catalog.Routes()
 	endpoints := make([]endpoint, 0, len(routes))
 	for _, route := range routes {
-		endpoints = append(endpoints, endpoint{
-			Path: route.Path, Method: strings.ToLower(route.Method), Summary: route.Title,
-			Desc: strings.TrimSpace(route.Desc), Tag: resolveTag(route.GroupCode, route.Path),
-			Auth: route.Auth, Security: route.Security,
-		})
+		for _, method := range route.HTTPMethods() {
+			endpoints = append(endpoints, endpoint{
+				Path: route.Path, Method: strings.ToLower(method), Summary: route.Title,
+				Desc: strings.TrimSpace(route.Desc), Tag: resolveTag(route.GroupCode, route.Path),
+				Auth: route.Auth, Security: route.Security,
+			})
+		}
 	}
 	return endpoints
 }
@@ -172,6 +180,11 @@ func buildYAML(endpoints []endpoint) string {
 		sort.Slice(methods, func(i, j int) bool { return methods[i].Method < methods[j].Method })
 
 		for _, ep := range methods {
+			// OpenAPI 3.0 仅支持八种标准操作键，CONNECT 在路径扩展中注明。
+			if ep.Method == "connect" {
+				b.WriteString("    x-additional-methods: [CONNECT]\n")
+				continue
+			}
 			writeOperation(&b, ep, p)
 		}
 	}
@@ -205,6 +218,24 @@ func writeComponents(b *strings.Builder) {
 	b.WriteString(quote("通过一次性 ticket 建立 WebSocket 连接"))
 	b.WriteString("\n")
 	b.WriteString("  schemas:\n")
+	b.WriteString(`    Readiness:
+      type: object
+      required: [ready, timestamp, dependencies]
+      properties:
+        ready: {type: boolean}
+        timestamp: {type: string, format: date-time}
+        dependencies:
+          type: object
+          required: [mysql, redis, queue]
+          additionalProperties:
+            type: object
+            required: [enabled, required, ready]
+            properties:
+              enabled: {type: boolean}
+              required: {type: boolean}
+              ready: {type: boolean}
+              message: {type: string}
+`)
 	b.WriteString("    Response:\n")
 	b.WriteString("      type: object\n")
 	b.WriteString("      description: ")
@@ -342,8 +373,60 @@ func writeOperation(b *strings.Builder, ep endpoint, originalPath string) {
 	b.WriteString(quote(ep.Security.String()))
 	b.WriteString("\n")
 
+	if originalPath == "/admin/v1/article/upload" {
+		b.WriteString(`      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+`)
+	}
 	b.WriteString(indent)
 	b.WriteString("  responses:\n")
+	switch {
+	case originalPath == "/admin/v1/article/attachment" || originalPath == "/admin/v1/article-center/attachment":
+		b.WriteString(`        '200':
+          description: Article attachment
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+            image/*:
+              schema: {type: string, format: binary}
+`)
+		return
+	case originalPath == "/ping":
+		b.WriteString(`        '200':
+          description: OK
+          content:
+            text/plain:
+              schema: {type: string, example: pong}
+`)
+		return
+	case originalPath == "/health/readiness":
+		b.WriteString(`        '200':
+          description: Ready
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+        '503':
+          description: Required dependency unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+`)
+		return
+	case ep.Security == routers.SecurityWebSocketTicket:
+		b.WriteString(`        '101':
+          description: Switching Protocols
+        '401':
+          description: Invalid or expired WebSocket ticket
+`)
+		return
+	}
 	b.WriteString(indent)
 	b.WriteString("    '200':\n")
 	b.WriteString(indent)

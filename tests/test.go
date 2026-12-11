@@ -1,69 +1,158 @@
 package tests
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/data"
+	taskcron "github.com/wannanbigpig/gin-layout/internal/cron"
+	"github.com/wannanbigpig/gin-layout/internal/middleware"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/routers"
-	"github.com/wannanbigpig/gin-layout/internal/validator"
+	"github.com/wannanbigpig/gin-layout/internal/service/auth"
+	"github.com/wannanbigpig/gin-layout/internal/service/system"
 )
+
+var (
+	// prepareTestEnvironmentOnce 初始化本测试进程的依赖，供所有用例复用。
+	prepareTestEnvironmentOnce = sync.OnceValue(prepareTestEnvironment)
+	// closeTestEnvironment 在测试进程退出前关闭本进程创建的资源。
+	closeTestEnvironment func() error
+)
+
+// RunWithTestEnvironment 执行测试入口，在 os.Exit 前清理已初始化的隔离环境。
+func RunWithTestEnvironment(run func() int) (exitCode int) {
+	defer func() {
+		if closeTestEnvironment != nil {
+			if err := closeTestEnvironment(); err != nil {
+				_, _ = fmt.Fprintln(os.Stderr, "清理接口测试环境失败:", err)
+				if exitCode == 0 {
+					exitCode = 1
+				}
+			}
+		}
+	}()
+	return run()
+}
 
 // SetupRouter 初始化测试用路由。
 func SetupRouter() (*gin.Engine, error) {
+	if err := prepareTestEnvironmentOnce(); err != nil {
+		return nil, err
+	}
+	return routers.SetRouters()
+}
+
+// prepareTestEnvironment 在启动应用依赖前准备本进程独占的数据库、缓存和文件目录。
+func prepareTestEnvironment() (err error) {
 	rootPath, err := projectRootPath()
 	if err != nil {
-		return nil, err
+		return err
 	}
-
 	configPath, err := testConfigPath(rootPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	dir, err := os.MkdirTemp("", "go-layout-interface-")
+	if err != nil {
+		return fmt.Errorf("创建接口测试目录: %w", err)
+	}
+	cleanups := []func() error{func() error { return os.RemoveAll(dir) }}
+	closeFixtures := func() error {
+		var cleanupErr error
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanupErr = errors.Join(cleanupErr, cleanups[i]())
+		}
+		return cleanupErr
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, closeFixtures())
+		}
+	}()
 
-	// 1、初始化配置：仅使用测试专用配置，禁止回退业务 config.yaml
-	if err := config.InitConfig(configPath); err != nil {
-		return nil, fmt.Errorf("加载测试配置失败: %w", err)
+	// 配置快照仅供当前进程使用，原测试配置的热更新不能切换已隔离的连接。
+	rawConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("读取测试配置失败: %w", err)
 	}
-	cfg := config.GetConfig()
-	if cfg == nil {
-		return nil, fmt.Errorf("测试配置加载成功但配置对象为空")
+	snapshot := filepath.Join(dir, "config"+filepath.Ext(configPath))
+	if err := os.WriteFile(snapshot, rawConfig, 0600); err != nil {
+		return fmt.Errorf("保存测试配置快照失败: %w", err)
 	}
-	if !cfg.Mysql.Enable {
-		return nil, fmt.Errorf("接口测试必须在测试配置中启用真实 MySQL（配置: %s）", configPath)
+	if err := config.InitConfig(snapshot); err != nil {
+		return fmt.Errorf("加载测试配置失败: %w", err)
 	}
-	cfg.BasePath = rootPath
+	cfg := config.CloneConf(config.GetConfig())
+	cfg.BasePath = dir
 	cfg.Mysql.PrintSql = false
-	cfg.RateLimitEnabled = false
-	cfg.LoginRateLimitEnabled = false
-	// 2、初始化zap日志
-	if err := logger.InitLogger(); err != nil {
-		return nil, err
+
+	ctx, cancel := context.WithTimeout(context.Background(), testMySQLTimeout)
+	defer cancel()
+	cleanupMySQL, err := prepareTestMySQL(ctx, cfg)
+	if err != nil {
+		return err
 	}
-	// 初始化数据库
+	cleanups = append(cleanups, cleanupMySQL)
+	cleanupRedis, err := prepareTestRedis(cfg)
+	if err != nil {
+		return err
+	}
+	cleanups = append(cleanups, func() error {
+		cleanupRedis()
+		return nil
+	})
+
+	// 测试进程结束前一直保留私有配置，避免异步清理回退到原连接。
+	config.ReplaceConfigForTesting(cfg)
+	if err := logger.InitLogger(); err != nil {
+		return err
+	}
+	cleanups = append(cleanups, closeTestData)
 	if err := data.InitData(); err != nil {
-		return nil, err
+		return err
 	}
 	if status := data.MysqlRuntimeStatus(); !status.Ready {
-		return nil, fmt.Errorf("测试配置指向的 MySQL 不可用（配置: %s）: %w", configPath, status.Error)
+		return fmt.Errorf("临时测试库 %s 不可用: %w", cfg.Mysql.Database, status.Error)
 	}
-	// 初始化验证器
-	if err := validator.InitValidatorTrans("zh"); err != nil {
-		return nil, err
+	if err := taskcron.SyncBuiltinDefinitionsIfAvailable(config.GetConfig()); err != nil {
+		return fmt.Errorf("同步测试库内置任务: %w", err)
 	}
+	if err := system.InitApiRoutes(); err != nil {
+		return fmt.Errorf("初始化测试库路由与权限: %w", err)
+	}
+	closeTestEnvironment = closeFixtures
+	return nil
+}
 
-	engine, err := routers.SetRouters()
-	if err != nil {
-		return nil, err
+// closeTestData 排空请求和登录日志后再关闭本进程的数据源。
+func closeTestData() error {
+	const drainTimeout = 3 * time.Second
+	var drainErr error
+	if !middleware.WaitWebSocketAudits(drainTimeout) {
+		drainErr = errors.New("等待接口测试 WebSocket 审计超时")
 	}
-	return engine, nil
+	if drained, pending := middleware.StopAuditLogQueueDrain(drainTimeout); !drained {
+		drainErr = errors.Join(drainErr, fmt.Errorf("等待接口测试审计日志超时，剩余 %d 条", pending))
+	}
+	auth.StopLoginLogWorker(drainTimeout)
+	// 关闭数据源后，迟到的后台回调也不能重新打开已结束的测试连接。
+	config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Mysql.Enable = false
+		cfg.Redis.Enable = false
+		cfg.Queue.Enable = false
+	})
+	return errors.Join(drainErr, data.Shutdown())
 }
 
 // testConfigPath 解析接口测试专用配置路径，不与业务 config.yaml 混用。

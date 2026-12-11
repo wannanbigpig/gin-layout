@@ -2,6 +2,7 @@ package access
 
 import "testing"
 
+// BenchmarkBatchPermissionSync 衡量多个角色共用菜单时，合并用户 API 策略的耗时和分配次数。
 func BenchmarkBatchPermissionSync(b *testing.B) {
 	roleIDs := []uint{11, 12, 13, 14}
 	roleMenuMap := roleMenuIDMap{

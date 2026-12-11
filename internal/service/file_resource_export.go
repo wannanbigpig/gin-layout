@@ -16,11 +16,15 @@ import (
 )
 
 const (
+	// defaultFileListExportLimit 是未指定导出上限时采用的文件条数。
 	defaultFileListExportLimit = 1000
-	maxFileListExportLimit     = 50000
-	fileListExportBatchSize    = 1000
+	// maxFileListExportLimit 限制单次文件列表导出的最大记录数。
+	maxFileListExportLimit = 50000
+	// fileListExportBatchSize 是文件列表导出时单批读取的记录数。
+	fileListExportBatchSize = 1000
 )
 
+// fileExportProgressReporter 接收文件列表导出过程中的已处理数和总数。
 type fileExportProgressReporter func(processed, total int) error
 
 // HasFileListExportRows 使用与流式导出相同的过滤条件，在创建异步任务前快速判断是否为空。
@@ -34,6 +38,7 @@ func (s *FileResourceService) HasFileListExportRows(ctx context.Context, params 
 	return result.RowsAffected > 0, result.Error
 }
 
+// fileListExportQuery 依据文件列表筛选条件构造导出查询。
 func (s *FileResourceService) fileListExportQuery(ctx context.Context, params *form.FileResourceList) (*gorm.DB, error) {
 	if params == nil {
 		params = &form.FileResourceList{}
@@ -74,6 +79,7 @@ func (s *FileResourceService) GenerateFileListExportCSVWithProgress(params *form
 	return s.generateFileListExportCSV(params, reporter)
 }
 
+// generateFileListExportCSV 将文件列表写为 CSV 并返回文件内容和名称，按需报告进度。
 func (s *FileResourceService) generateFileListExportCSV(params *form.FileResourceList, reporter fileExportProgressReporter) ([]byte, string, error) {
 	buffer := &bytes.Buffer{}
 	if err := s.StreamFileListExportCSV(context.Background(), params, buffer, reporter); err != nil {
@@ -160,12 +166,12 @@ func (s *FileResourceService) StreamFileListExportCSV(ctx context.Context, param
 				strconv.FormatUint(uint64(row.ID), 10),
 				csvutil.SanitizeCell(row.UUID),
 				csvutil.SanitizeCell(row.OriginName),
-				csvutil.SanitizeCell(row.FileType),
+				strconv.Itoa(int(row.FileType)),
 				csvutil.SanitizeCell(row.MimeType),
 				strconv.FormatUint(uint64(row.Size), 10),
 				strconv.Itoa(int(row.IsPublic)),
 				csvutil.SanitizeCell(row.StorageDriver),
-				csvutil.SanitizeCell(row.StorageStatus),
+				strconv.Itoa(int(row.StorageStatus)),
 				strconv.FormatUint(uint64(row.FolderID), 10),
 				row.CreatedAt.String(),
 			}); err != nil {

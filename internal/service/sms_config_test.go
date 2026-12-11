@@ -12,6 +12,7 @@ import (
 	cryptox "github.com/wannanbigpig/gin-layout/pkg/utils/crypto"
 )
 
+// TestBuildSMSTestDispatcherRequiresEnabledDraftConfig 短信试发要求当前草稿启用短信服务，否则返回指向草稿配置的参数错误。
 func TestBuildSMSTestDispatcherRequiresEnabledDraftConfig(t *testing.T) {
 	_, err := buildSMSTestDispatcher(sms.DefaultConfig())
 	var businessErr *e.BusinessError
@@ -23,6 +24,7 @@ func TestBuildSMSTestDispatcherRequiresEnabledDraftConfig(t *testing.T) {
 	}
 }
 
+// TestSMSTestDraftCanReuseStoredSecretWithoutMutatingStoredConfig 试发草稿使用掩码时沿用已保存的密钥，并保留原配置。
 func TestSMSTestDraftCanReuseStoredSecretWithoutMutatingStoredConfig(t *testing.T) {
 	stored := sms.DefaultConfig()
 	draft := sms.DefaultConfig()
@@ -39,6 +41,7 @@ func TestSMSTestDraftCanReuseStoredSecretWithoutMutatingStoredConfig(t *testing.
 	}
 }
 
+// TestSMSTestDraftKeepsNewSecretWithoutMutatingStoredConfig 试发草稿提供新密钥时优先使用新值，原配置仍保留旧密钥。
 func TestSMSTestDraftKeepsNewSecretWithoutMutatingStoredConfig(t *testing.T) {
 	stored := sms.DefaultConfig()
 	draft := sms.DefaultConfig()
@@ -55,6 +58,7 @@ func TestSMSTestDraftKeepsNewSecretWithoutMutatingStoredConfig(t *testing.T) {
 	}
 }
 
+// TestMergeAliyunSecretKeepsExplicitEmptyValue 草稿显式清空阿里云短信密钥时保留空值，且不修改已保存的配置。
 func TestMergeAliyunSecretKeepsExplicitEmptyValue(t *testing.T) {
 	stored := sms.DefaultConfig()
 	draft := sms.DefaultConfig()
@@ -71,6 +75,7 @@ func TestMergeAliyunSecretKeepsExplicitEmptyValue(t *testing.T) {
 	}
 }
 
+// TestSMSCredentialSecretKeyMissingIsDependencyNotReady 缺少短信凭证加密密钥时返回依赖未就绪，并指出缺失的配置项。
 func TestSMSCredentialSecretKeyMissingIsDependencyNotReady(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) { cfg.Security.CredentialEncryptionKey = "" })
 	t.Cleanup(restore)
@@ -84,6 +89,7 @@ func TestSMSCredentialSecretKeyMissingIsDependencyNotReady(t *testing.T) {
 	}
 }
 
+// TestSMSTestConfigErrorReturnsSafeActionableValidation 短信试发配置未启用供应商时，提示具体配置问题并隐藏凭证。
 func TestSMSTestConfigErrorReturnsSafeActionableValidation(t *testing.T) {
 	settings := sms.DefaultConfig()
 	settings.Enabled = true
@@ -102,6 +108,7 @@ func TestSMSTestConfigErrorReturnsSafeActionableValidation(t *testing.T) {
 	}
 }
 
+// TestSMSProviderFailureClientMessageDoesNotExposeRawResponse 客户端可见的短信失败提示隐去供应商原始响应中的凭证。
 func TestSMSProviderFailureClientMessageDoesNotExposeRawResponse(t *testing.T) {
 	rawProviderError := errors.New("provider raw response contains access_key_secret=should-not-leak")
 	businessErr := e.NewBusinessError(e.SMSProviderFailed)
@@ -111,6 +118,7 @@ func TestSMSProviderFailureClientMessageDoesNotExposeRawResponse(t *testing.T) {
 	}
 }
 
+// TestMergeAliyunSecretKeepsStoredValueForMask 合并阿里云短信密钥时，掩码占位符沿用已保存的值。
 func TestMergeAliyunSecretKeepsStoredValueForMask(t *testing.T) {
 	current := sms.DefaultConfig()
 	next := sms.DefaultConfig()
@@ -124,6 +132,7 @@ func TestMergeAliyunSecretKeepsStoredValueForMask(t *testing.T) {
 	}
 }
 
+// TestDecryptStoredSMSSecretRejectsPlaintextAndUsesDedicatedKey 已持久化的短信凭证必须为密文，解密使用独立于 JWT 的专用密钥。
 func TestDecryptStoredSMSSecretRejectsPlaintextAndUsesDedicatedKey(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
 		cfg.Jwt.SecretKey = "jwt-secret-must-not-be-used"
@@ -154,6 +163,7 @@ func TestDecryptStoredSMSSecretRejectsPlaintextAndUsesDedicatedKey(t *testing.T)
 	}
 }
 
+// TestSMSSecretEncryptedAtRestDoesNotContainPlaintext 持久化短信配置前将密钥加密，运行时可以解密还原。
 func TestSMSSecretEncryptedAtRestDoesNotContainPlaintext(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
 		cfg.Security.CredentialEncryptionKey = "sms-storage-master-key-for-tests-32"
@@ -185,6 +195,7 @@ func TestSMSSecretEncryptedAtRestDoesNotContainPlaintext(t *testing.T) {
 	}
 }
 
+// TestCustomProviderSensitiveFieldsUseGenericLifecycle 自定义短信供应商注册的敏感字段同样支持加密、解密和掩码回填。
 func TestCustomProviderSensitiveFieldsUseGenericLifecycle(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
 		cfg.Security.CredentialEncryptionKey = "custom-provider-master-key-for-tests"
@@ -243,6 +254,7 @@ func TestCustomProviderSensitiveFieldsUseGenericLifecycle(t *testing.T) {
 	}
 }
 
+// TestClearAliyunSecretRemovesValueFromAuditCopy 清理审计用配置副本时移除阿里云短信密钥。
 func TestClearAliyunSecretRemovesValueFromAuditCopy(t *testing.T) {
 	settings := sms.DefaultConfig()
 	setTestAliyunSecret(t, &settings, "must-not-leak")
@@ -277,6 +289,7 @@ func testSMSProviderSecret(t *testing.T, settings sms.Config, provider, field st
 	return value
 }
 
+// TestSMSConfigModelMapping 默认短信配置各组成部分经过 JSON 往返转换后，供应商数量和验证码有效期保持一致。
 func TestSMSConfigModelMapping(t *testing.T) {
 	cfg := sms.DefaultConfig()
 	cfg.Enabled = true

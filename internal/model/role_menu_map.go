@@ -2,11 +2,12 @@ package model
 
 // RoleMenuMap 角色菜单关联表
 type RoleMenuMap struct {
-	BaseModel
-	MenuId uint `json:"menu_id"` // 菜单ID
-	RoleId uint `json:"role_id"` // RoleID
+	BaseModel      // 记录主键、创建及更新时间
+	MenuId    uint `json:"menu_id"` // 菜单ID
+	RoleId    uint `json:"role_id"` // 关联角色 ID，对应 role.id
 }
 
+// NewRoleMenuMap 创建角色菜单授权模型，并将通用模型方法绑定到该实例。
 func NewRoleMenuMap() *RoleMenuMap {
 	return BindModel(&RoleMenuMap{})
 }
@@ -16,6 +17,7 @@ func (m *RoleMenuMap) TableName() string {
 	return "role_menu_map"
 }
 
+// CreateBatch 批量保存角色与菜单的授权关联。
 func (m *RoleMenuMap) CreateBatch(mappings []*RoleMenuMap) error {
 	db, err := m.GetDB()
 	if err != nil {
@@ -66,9 +68,10 @@ func (m *RoleMenuMap) RoleMenuMapByRoleIds(roleIds []uint) (map[uint][]uint, err
 	if err != nil {
 		return nil, err
 	}
+	// row 只读取角色与其直接授权菜单的关联 ID，供批量查询分组。
 	type row struct {
-		RoleId uint
-		MenuId uint
+		RoleId uint // 直接绑定关系所涉及的角色 ID
+		MenuId uint // 直接授权给角色的菜单节点 ID
 	}
 	var rows []row
 	if err := db.Table(m.TableName()).Select("role_id,menu_id").Where("role_id IN ?", roleIds).Scan(&rows).Error; err != nil {

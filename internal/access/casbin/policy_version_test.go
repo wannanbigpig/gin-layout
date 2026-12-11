@@ -3,6 +3,8 @@ package casbinx
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/internal/testutil/redistest"
 )
 
@@ -158,6 +161,32 @@ func TestPolicyVersionRedisFailureUsesCooldown(t *testing.T) {
 	}
 }
 
+func TestRedisPolicyVersionIsIsolatedByMySQLDatabase(t *testing.T) {
+	client := redistest.Start(t)
+	store := &policyVersionStore{
+		dbProvider: func() *gorm.DB { return nil }, redisProvider: func() *redis.Client { return client },
+		cacheTTL: policyVersionCacheTTL,
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		database string
+		version  uint64
+	}{
+		{"old_db", 88}, {"restored_db", 3}, {"old_db", 88},
+	} {
+		t.Run(tc.database, func(t *testing.T) {
+			restore := config.UpdateConfigForTesting(func(cfg *config.Conf) { cfg.Mysql.Database = tc.database })
+			t.Cleanup(restore)
+			if err := store.RecordLoaded(ctx, tc.version); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := store.Current(ctx); err != nil || got != tc.version {
+				t.Fatalf("database %q read policy version %d, want %d, err=%v", tc.database, got, tc.version, err)
+			}
+		})
+	}
+}
+
 func TestPolicyReloadsDuringRedisCooldown(t *testing.T) {
 	db := newPolicyVersionWriteTestDB(t)
 	if err := db.Exec("UPDATE permission_policy_versions SET version = 2 WHERE id = 1").Error; err != nil {
@@ -179,8 +208,7 @@ func TestPolicyReloadsDuringRedisCooldown(t *testing.T) {
 		versionStore: store,
 	}
 
-	allowed, err := managed.EnforceContext(ctx, "user", "/resource", "GET")
-	version := managed.policyState.loadedVersion
+	allowed, version, err := managed.EnforceContextVersion(ctx, "user", "/resource", "GET")
 	if err != nil || allowed || version != 2 {
 		t.Fatalf("revoked policy after request reload: allowed=%v version=%d err=%v", allowed, version, err)
 	}
@@ -352,5 +380,54 @@ func assertStoredPolicyVersion(t *testing.T, db *gorm.DB, version uint64, route 
 	}
 	if count != 1 {
 		t.Fatalf("expected persisted route %s, got count %d", route, count)
+	}
+}
+
+func TestBulkPolicyReplacementCommitsOrRollsBackAllBatches(t *testing.T) {
+	db := newPolicyVersionWriteTestDB(t)
+	replace := func(rows [][]string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			return replacePermissionsInDB(tx, map[string][][]string{"user": rows})
+		})
+	}
+	policies := make([][]string, 10000)
+	for i := range policies {
+		policies[i] = []string{fmt.Sprintf("/old/%d", i), "GET"}
+	}
+	if err := replace(policies); err != nil {
+		t.Fatal(err)
+	}
+	assertStoredPolicyVersion(t, db, 2, "/old/9999")
+	// 第一批成功写入后，让下一批因数据库约束而失败。
+	const rejectPolicyTrigger = "CREATE TRIGGER reject_policy BEFORE INSERT ON casbin_rule " +
+		"WHEN NEW.v1 = '/reject' BEGIN SELECT RAISE(ABORT, 'rejected policy'); END"
+	if err := db.Exec(rejectPolicyTrigger).Error; err != nil {
+		t.Fatal(err)
+	}
+	updates := make([][]string, policyWriteBatchSize+1)
+	for i := range updates {
+		updates[i] = []string{fmt.Sprintf("/new/%d", i), "GET"}
+	}
+	updates[policyWriteBatchSize][0] = "/reject"
+	if err := replace(updates); err == nil || !strings.Contains(err.Error(), "rejected policy") {
+		t.Fatalf("expected second batch to fail, got %v", err)
+	}
+	assertStoredPolicyVersion(t, db, 2, "/old/0")
+	for _, tc := range []struct {
+		pattern string
+		want    int64
+	}{
+		{"/old/%", 10000},
+		{"/new/%", 0},
+	} {
+		var count int64
+		if err := db.Model(&casbinPolicyRule{}).
+			Where("v0 = ? AND v1 LIKE ?", "user", tc.pattern).
+			Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != tc.want {
+			t.Fatalf("after rollback, %s count = %d, want %d", tc.pattern, count, tc.want)
+		}
 	}
 }

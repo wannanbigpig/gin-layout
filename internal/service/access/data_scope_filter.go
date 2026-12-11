@@ -31,24 +31,26 @@ const (
 	// DataScopeCustom 自定义部门
 	DataScopeCustom uint8 = 5
 
+	// dataScopeCachePrefix 是按管理员 ID 存储数据范围缓存时使用的键前缀。
 	dataScopeCachePrefix = "data_scope:"
-	dataScopeCacheTTL    = 10 * time.Minute
+	// dataScopeCacheTTL 限定已计算的数据范围在缓存中的保留时长。
+	dataScopeCacheTTL = 10 * time.Minute
 )
 
 // DataScopeInput 数据权限过滤输入。
 // 不依赖 *gin.Context，controller 从 AuthPrincipal 转换，worker/cron 从 payload 传入。
 type DataScopeInput struct {
-	UID          uint
-	IsSuperAdmin bool
+	UID          uint // 当前登录管理员 ID
+	IsSuperAdmin bool // 超级管理员可访问全部数据
 }
 
 // DataScopeSnapshot 数据权限快照，用于异步导出等脱离 HTTP 上下文的场景。
 type DataScopeSnapshot struct {
-	ScopeAll bool   `json:"scope_all"`
-	DeptIDs  []uint `json:"dept_ids"`
-	OwnerUID uint   `json:"owner_uid"`
-	DeptCol  string `json:"dept_col"`
-	OwnerCol string `json:"owner_col"`
+	ScopeAll bool   `json:"scope_all"` // true 表示可访问全部数据
+	DeptIDs  []uint `json:"dept_ids"`  // 各有效角色授予的部门 ID 并集
+	OwnerUID uint   `json:"owner_uid"` // 按本人授权时允许访问的记录所有者 ID
+	DeptCol  string `json:"dept_col"`  // 业务表中表示所属部门的列名
+	OwnerCol string `json:"owner_col"` // 业务表中表示记录所有者的列名
 }
 
 // DataScopeFilter 负责构建行级数据权限过滤条件。
@@ -58,10 +60,13 @@ type DataScopeFilter struct {
 }
 
 var (
-	dataScopeSingleflightGroup  singleflight.Group
+	// dataScopeSingleflightGroup 按用户 ID 和权限版本合并缓存未命中时的数据权限计算。
+	dataScopeSingleflightGroup singleflight.Group
+	// computeScopeForSingleflight 在合并同一用户的并发回源请求时计算其数据范围。
 	computeScopeForSingleflight = func(f *DataScopeFilter, ctx context.Context, uid uint) (*scopeResult, error) {
 		return f.computeScope(ctx, uid)
 	}
+	// currentDataScopeCacheVersion 读取数据权限缓存使用的权限版本，回源后再次核对以识别并发授权变更。
 	currentDataScopeCacheVersion = casbinx.CurrentPermissionVersion
 	// currentDataScopeMysqlRevision 读取 MySQL 连接代际，避免切换数据库后命中旧库的数据范围。
 	currentDataScopeMysqlRevision = data.MysqlConnectionRevision
@@ -99,7 +104,12 @@ func (f *DataScopeFilter) Build(ctx context.Context, input DataScopeInput, deptC
 			zap.Error(err))
 		return "1=0", nil
 	}
-	return buildScopeCondition(scopeConditionInput{
+	return result.forOperation(ctx, input.UID).condition(deptCol, ownerCol)
+}
+
+// condition 将可访问的部门和属主范围转换为查询条件和绑定参数。
+func (result *scopeResult) condition(deptCol, ownerCol string) (string, []any) {
+	cond, args := buildScopeCondition(scopeConditionInput{
 		ScopeAll:    result.ScopeAll,
 		DeptIDs:     result.DeptIDs,
 		OwnerUID:    result.OwnerUID,
@@ -108,6 +118,14 @@ func (f *DataScopeFilter) Build(ctx context.Context, input DataScopeInput, deptC
 		DeptCol:     deptCol,
 		OwnerCol:    ownerCol,
 	})
+	if result.ScopeAll || result.HasOwnerUID || len(result.OwnDeptIDs) == 0 {
+		return cond, args
+	}
+	owned := fmt.Sprintf("(%s IN (?) AND %s = ?)", deptCol, ownerCol)
+	if !result.HasDeptIDs {
+		return owned, []any{result.OwnDeptIDs, result.OwnerUID}
+	}
+	return "(" + cond + " OR " + owned + ")", append(args, result.OwnDeptIDs, result.OwnerUID)
 }
 
 // ResolveDepartmentScope 返回用户合并后的部门数据范围。
@@ -121,6 +139,7 @@ func (f *DataScopeFilter) ResolveDepartmentScope(ctx context.Context, input Data
 	if err != nil {
 		return false, nil, err
 	}
+	result = result.forOperation(ctx, input.UID)
 	return result.ScopeAll, append([]uint(nil), result.DeptIDs...), nil
 }
 
@@ -134,6 +153,9 @@ func (f *DataScopeFilter) resolveScope(ctx context.Context, uid uint) (*scopeRes
 		version, err := currentDataScopeCacheVersion(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read data scope version: %w", err)
+		}
+		if err := checkRequestPermissionVersion(ctx, version); err != nil {
+			return nil, err
 		}
 		result, cacheErr := getScopeFromCache(ctx, store, key, version)
 		if cacheErr != nil {
@@ -190,16 +212,18 @@ func (f *DataScopeFilter) BuildFromSnapshot(snapshot DataScopeSnapshot) (string,
 	})
 }
 
+// scopeConditionInput 描述数据范围及其使用的列，用于拼装部门和所有者查询条件。
 type scopeConditionInput struct {
-	ScopeAll    bool
-	DeptIDs     []uint
-	OwnerUID    uint
-	HasDeptIDs  bool
-	HasOwnerUID bool
-	DeptCol     string
-	OwnerCol    string
+	ScopeAll    bool   // true 表示可访问全部数据
+	DeptIDs     []uint // 各有效角色授予的部门 ID 并集
+	OwnerUID    uint   // 按本人授权时允许访问的记录所有者 ID
+	HasDeptIDs  bool   // 是否启用部门范围条件
+	HasOwnerUID bool   // 是否启用本人数据条件
+	DeptCol     string // 业务表中表示所属部门的列名
+	OwnerCol    string // 业务表中表示记录所有者的列名
 }
 
+// buildScopeCondition 将部门和所有者范围组合为 SQL 条件及参数，无可见范围时拒绝匹配。
 func buildScopeCondition(input scopeConditionInput) (string, []any) {
 	if input.ScopeAll {
 		return "", nil
@@ -222,55 +246,48 @@ func buildScopeCondition(input scopeConditionInput) (string, []any) {
 
 // scopeResult 内部计算结果。
 type scopeResult struct {
-	ScopeAll    bool   `json:"scope_all"`
-	DeptIDs     []uint `json:"dept_ids"`
-	OwnerUID    uint   `json:"owner_uid"`
-	HasDeptIDs  bool   `json:"has_dept_ids"`
-	HasOwnerUID bool   `json:"has_owner_uid"`
+	Positions   map[string]*positionOperationScope `json:"position_operations,omitempty"` // 按 HTTP 方法和路由区分的岗位授权范围
+	OwnDeptIDs  []uint                             `json:"own_dept_ids,omitempty"`        // 仅可访问本人记录的任职部门 ID
+	ScopeAll    bool                               `json:"scope_all"`                     // true 表示可访问全部数据
+	DeptIDs     []uint                             `json:"dept_ids"`                      // 各有效角色授予的部门 ID 并集
+	OwnerUID    uint                               `json:"owner_uid"`                     // 按本人授权时允许访问的记录所有者 ID
+	HasDeptIDs  bool                               `json:"has_dept_ids"`                  // 是否启用部门范围条件
+	HasOwnerUID bool                               `json:"has_owner_uid"`                 // 是否启用本人数据条件
 }
 
 // computeScope 从数据库计算用户的数据权限范围。
 func (f *DataScopeFilter) computeScope(ctx context.Context, uid uint) (*scopeResult, error) {
-	// 1. 查用户直接角色 ID
-	directRoleIDs, err := model.NewAdminUserRoleMap().RoleIdsByUid(uid)
+	db, err := model.GetDB()
 	if err != nil {
-		return nil, fmt.Errorf("query direct roles: %w", err)
+		return nil, err
 	}
+	return computeUserScope(db.WithContext(ctx), uid)
+}
 
-	// 2. 查用户部门 → 部门角色 ID
-	deptIDs, err := model.NewAdminUserDeptMap().DeptIdsByUid(uid)
+// computeUserScope 用调用方的连接读取全部授权关系。权限写事务持有版本锁时，另开连接重取该锁会阻塞当前事务。
+func computeUserScope(db *gorm.DB, uid uint) (*scopeResult, error) {
+	enabledRoleIDs, deptIDs, err := legacyRolesAndDepartments(db, uid)
 	if err != nil {
-		return nil, fmt.Errorf("query user depts: %w", err)
+		return nil, err
 	}
-	var deptRoleIDs []uint
-	if len(deptIDs) > 0 {
-		deptRoleIDs, err = model.NewDeptRoleMap().RoleIdsByDeptIds(deptIDs)
+	legacy := &scopeResult{}
+	if len(enabledRoleIDs) > 0 {
+		var roles []*model.Role
+		if err := db.Where("id IN ?", enabledRoleIDs).Select("id", "data_scope").Find(&roles).Error; err != nil {
+			return nil, err
+		}
+		legacy, err = legacyScope(db, uid, roles, deptIDs)
 		if err != nil {
-			return nil, fmt.Errorf("query dept roles: %w", err)
+			return nil, err
 		}
 	}
+	legacy.Positions, err = positionOperationScopes(db, uid, enabledRoleIDs)
+	return legacy, err
+}
 
-	// 3. 合并角色 ID 并去重
-	allRoleIDs := UniqueUintSlice(append(directRoleIDs, deptRoleIDs...))
-	if len(allRoleIDs) == 0 {
-		return &scopeResult{}, nil
-	}
-
-	// 4. 查询启用角色的 data_scope
-	enabledRoleIDs, err := model.NewRole().EnabledIdsByIds(allRoleIDs)
-	if err != nil {
-		return nil, fmt.Errorf("query enabled roles: %w", err)
-	}
-	if len(enabledRoleIDs) == 0 {
-		return &scopeResult{}, nil
-	}
-
-	roles, err := f.loadRoles(enabledRoleIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load roles: %w", err)
-	}
-
-	// 5. 按 data_scope 分组计算
+// legacyScope 合并管理员的直接角色和部门角色对应的数据范围。
+func legacyScope(db *gorm.DB, uid uint, roles []*model.Role, deptIDs []uint) (*scopeResult, error) {
+	// 按原有角色的数据范围分组计算
 	result := &scopeResult{
 		OwnerUID: uid, // 默认设置，仅在 scope=4 时使用
 	}
@@ -294,7 +311,7 @@ func (f *DataScopeFilter) computeScope(ctx context.Context, uid uint) (*scopeRes
 	// 本部门及子级
 	if roleIDs, ok := scopeDeptIDs[DataScopeDeptAndChildren]; ok && len(roleIDs) > 0 {
 		hasDeptScope = true
-		subDeptIDs, err := f.collectDeptAndChildren(deptIDs)
+		subDeptIDs, err := collectDeptAndChildrenFromDB(db, deptIDs)
 		if err != nil {
 			return nil, fmt.Errorf("collect dept children: %w", err)
 		}
@@ -310,7 +327,9 @@ func (f *DataScopeFilter) computeScope(ctx context.Context, uid uint) (*scopeRes
 	// 自定义部门
 	if roleIDs, ok := scopeDeptIDs[DataScopeCustom]; ok && len(roleIDs) > 0 {
 		hasDeptScope = true
-		customDeptIDs, err := model.NewRoleDataScopeDept().DeptIdsByRoleIds(roleIDs)
+		custom := model.NewRoleDataScopeDept()
+		custom.SetDB(db)
+		customDeptIDs, err := custom.DeptIdsByRoleIds(roleIDs)
 		if err != nil {
 			return nil, fmt.Errorf("query custom dept scope: %w", err)
 		}
@@ -334,31 +353,7 @@ func (f *DataScopeFilter) computeScope(ctx context.Context, uid uint) (*scopeRes
 	return result, nil
 }
 
-// loadRoles 批量加载角色信息。
-func (f *DataScopeFilter) loadRoles(roleIDs []uint) ([]*model.Role, error) {
-	db, err := model.GetDB(model.NewRole())
-	if err != nil {
-		return nil, err
-	}
-	var roles []*model.Role
-	if err := db.Where("id IN ?", roleIDs).Select("id", "data_scope").Find(&roles).Error; err != nil {
-		return nil, err
-	}
-	return roles, nil
-}
-
-// collectDeptAndChildren 收集直属部门及其所有子部门 ID。
-func (f *DataScopeFilter) collectDeptAndChildren(deptIDs []uint) ([]uint, error) {
-	if len(deptIDs) == 0 {
-		return nil, nil
-	}
-	db, err := model.GetDB(model.NewDepartment())
-	if err != nil {
-		return nil, err
-	}
-	return collectDeptAndChildrenFromDB(db, deptIDs)
-}
-
+// collectDeptAndChildrenFromDB 从指定部门开始逐层查询子部门，返回包含起点的去重部门 ID。
 func collectDeptAndChildrenFromDB(db *gorm.DB, deptIDs []uint) ([]uint, error) {
 	roots := UniqueUintSlice(deptIDs)
 	if len(roots) == 0 {
@@ -406,14 +401,15 @@ func collectDeptAndChildrenFromDB(db *gorm.DB, deptIDs []uint) ([]uint, error) {
 
 // cacheEntry 缓存条目。
 type cacheEntry struct {
-	Result   *scopeResult `json:"result"`
-	Version  uint64       `json:"version"`
-	CachedAt time.Time    `json:"cached_at"`
+	IncludesPositionScopes bool         `json:"includes_position_scopes,omitempty"` // 标记快照已纳入岗位授权，供读取时识别旧格式
+	Result                 *scopeResult `json:"result"`                             // 与权限版本一同缓存的行级数据范围
+	Version                uint64       `json:"version"`                            // 计算这份数据范围时读取的权限版本
+	CachedAt               time.Time    `json:"cached_at"`                          // 缓存写入时间
 }
 
-// dataScopeCacheKey 为本机缓存加入数据库连接代际，避免切换数据库后混用同一用户的旧授权。Redis 键按用户跨进程共享。
+// dataScopeCacheKey 按 MySQL 数据源区分数据范围。本机缓存还使用进程内连接代际，Redis 键供同库实例共享。
 func dataScopeCacheKey(store *cache.Cache, uid uint) string {
-	key := redisutil.Channel(fmt.Sprintf("%s%d", dataScopeCachePrefix, uid))
+	key := redisutil.MySQLPermissionKey(fmt.Sprintf("%s%d", dataScopeCachePrefix, uid))
 	if store.IsMemory() {
 		key += fmt.Sprintf(":mysql:%d", currentDataScopeMysqlRevision())
 	}
@@ -437,15 +433,20 @@ func getScopeFromCache(ctx context.Context, store *cache.Cache, key string, vers
 	if entry.Version == 0 || entry.Version != version || entry.Result == nil {
 		return nil, fmt.Errorf("stale cache version")
 	}
+	// 滚动升级期间，旧实例即使使用同一策略版本，写入的并集也无法区分岗位操作。
+	if ctx.Value(permissionOperationKey{}) != nil && !entry.IncludesPositionScopes {
+		return nil, fmt.Errorf("data scope entry missing position grants")
+	}
 	return entry.Result, nil
 }
 
 // setScopeToCache 只回填查询开始时的键，切库时不能把旧快照写进新库的缓存。
 func setScopeToCache(ctx context.Context, store *cache.Cache, key string, result *scopeResult, version uint64) {
 	entry := cacheEntry{
-		Result:   result,
-		Version:  version,
-		CachedAt: time.Now(),
+		IncludesPositionScopes: true,
+		Result:                 result,
+		Version:                version,
+		CachedAt:               time.Now(),
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -461,7 +462,7 @@ func setScopeToCache(ctx context.Context, store *cache.Cache, key string, result
 }
 
 // InvalidateCache 使指定用户的数据权限缓存失效。
-// 应在以下场景调用：角色 data_scope/自定义部门、用户部门、用户角色、部门角色、部门树结构变化。
+// 应在以下场景调用：角色 data_scope/自定义部门、用户部门、用户角色、部门角色、任岗及岗位角色、部门树结构变化。
 // 权限变更事务必须已推进共享版本；删除只是清理，版本复核才是并发失效边界。
 func (f *DataScopeFilter) InvalidateCache(ctx context.Context, uids ...uint) {
 	uids = UniqueUintSlice(uids)
@@ -484,7 +485,7 @@ func (f *DataScopeFilter) InvalidateCache(ctx context.Context, uids ...uint) {
 // InvalidateAllCache 使所有用户的数据权限缓存失效。
 // 部门树结构变化会影响多个祖先部门的子级范围，该场景优先保证正确性。
 func (f *DataScopeFilter) InvalidateAllCache(ctx context.Context) {
-	if err := f.cacheStore().DeletePrefix(ctx, redisutil.Channel(dataScopeCachePrefix)); err != nil {
+	if err := f.cacheStore().DeletePrefix(ctx, redisutil.MySQLPermissionKey(dataScopeCachePrefix)); err != nil {
 		log.Error("DataScopeFilter: invalidate all cache entries failed", zap.Error(err))
 	}
 }

@@ -2,11 +2,13 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/samber/lo"
 	"gorm.io/gorm"
 
+	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
@@ -59,6 +61,7 @@ func (s *AdminUserService) BindDept(uid uint, deptId []uint, tx ...*gorm.DB) (er
 	return access.NewPermissionSyncCoordinator().SyncUser(uid, tx...)
 }
 
+// updateDeptUserNumber 在事务中按增量调整部门人数，减少人数时最低为零。
 func (s *AdminUserService) updateDeptUserNumber(deptIds []uint, delta int, tx *gorm.DB) error {
 	if len(deptIds) == 0 {
 		return nil
@@ -82,6 +85,9 @@ func (s *AdminUserService) BindRole(params *form.BindRole) error {
 	if err := s.requireUserInDataScope(params.UserId); err != nil {
 		return err
 	}
+	if params.UserId == global.SuperAdminId {
+		return e.NewBusinessError(e.SuperAdminMustKeepRole)
+	}
 	adminUserModel := model.NewAdminUsers()
 	err := adminUserModel.GetById(params.UserId)
 	if err != nil {
@@ -92,29 +98,42 @@ func (s *AdminUserService) BindRole(params *form.BindRole) error {
 	if err != nil {
 		return err
 	}
-	if err := access.NewSystemDefaultsService().RequireSuperAdminRoleForUser(adminUserModel.ID, ids); err != nil {
-		return err
-	}
-
 	db, err := model.NewAdminUserRoleMap().GetDB()
 	if err != nil {
 		return e.NewBusinessError(e.UpdateUserFailed)
 	}
 	err = access.NewPermissionSyncCoordinator().RunAfterCommitWithCode(db, e.UpdateUserFailed, func(tx *gorm.DB) error {
-		return s.updateAdminUserRole(adminUserModel.ID, ids, tx)
+		if err := s.requirePositionWriteScope(tx, params.UserId, nil); err != nil {
+			return err
+		}
+		var current model.AdminUser
+		if err := tx.First(&current, params.UserId).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return e.NewBusinessError(e.UserDoesNotExist)
+			}
+			return err
+		}
+		roleModel := model.NewRole()
+		roleModel.SetDB(tx)
+		currentIDs, err := model.VerifyExistingIDs(roleModel, ids)
+		if err != nil {
+			return err
+		}
+		return s.updateAdminUserRole(adminUserModel.ID, currentIDs, tx)
 	})
 	if err != nil {
+		var scopeErr *e.BusinessError
+		if errors.As(err, &scopeErr) && scopeErr.GetCode() == e.AuthorizationErr {
+			return scopeErr
+		}
 		return e.NewBusinessError(e.UpdateUserFailed)
 	}
 	access.NewDataScopeFilter().InvalidateCache(context.Background(), adminUserModel.ID)
 	return nil
 }
 
+// updateAdminUserRole 按目标角色增删管理员的直接绑定并重建其接口权限，传入事务时两步共用该事务。
 func (s *AdminUserService) updateAdminUserRole(uid uint, roleIds []uint, tx ...*gorm.DB) error {
-	if err := access.NewSystemDefaultsService().RequireSuperAdminRoleForUser(uid, roleIds); err != nil {
-		return err
-	}
-
 	adminUserRoleMap := model.NewAdminUserRoleMap()
 	if len(tx) > 0 {
 		adminUserRoleMap.SetDB(tx[0])

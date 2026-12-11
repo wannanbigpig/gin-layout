@@ -7,7 +7,7 @@ const (
 	CacheDriverRedis = "redis"
 )
 
-// CacheConfig 选择业务缓存的存储，Redis 连接取自 redis.*。
+// CacheConfig 为业务缓存和 HTTP 限流选择存储驱动，Redis 连接取自 redis.*。
 type CacheConfig struct {
 	Driver string `mapstructure:"driver"` // 缓存驱动，memory=进程内存，redis=共享 Redis。
 }

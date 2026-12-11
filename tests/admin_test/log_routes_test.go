@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 )
 
@@ -80,6 +82,20 @@ func TestExportRecordListRouteWithAuthorization(t *testing.T) {
 	assert.Equal(t, e.SUCCESS, result.Code)
 }
 
+func TestExportRecordListRetainsExportStatuses(t *testing.T) {
+	for status := model.ExportStageQueued; status <= model.ExportStageInterrupted; status++ {
+		query := url.Values{"status": {strconv.Itoa(int(status))}}
+		resp := getRequest("/admin/v1/system/export/list", &query)
+		if result := decodeResult(t, resp); resp.Code != http.StatusOK || result.Code != e.SUCCESS {
+			t.Fatalf("export status %d: HTTP %d, code %d", status, resp.Code, result.Code)
+		}
+	}
+	query := url.Values{"status": {strconv.Itoa(int(model.TaskRunStatusCanceling))}}
+	resp := getRequest("/admin/v1/system/export/list", &query)
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+	assert.Equal(t, e.InvalidParameter, decodeResult(t, resp).Code)
+}
+
 func TestExportRecordSummaryRouteWithAuthorization(t *testing.T) {
 	requireMySQL(t)
 
@@ -91,7 +107,7 @@ func TestExportRecordSummaryRouteWithAuthorization(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected export summary data: %#v", result.Data)
 	}
-	for _, status := range []string{"total", "pending", "running", "retrying", "success", "failed", "canceled"} {
+	for _, status := range []string{"total", "pending", "running", "retrying", "success", "failed", "canceled", "timeout", "interrupted"} {
 		if _, exists := counts[status]; !exists {
 			t.Errorf("missing export summary count %s: %#v", status, counts)
 		}

@@ -8,12 +8,13 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestRecorderFinalizesExpiredExecution 验证执行上下文已到期时，仍可保存超时或中断状态、结束时间及对应事件。
 func TestRecorderFinalizesExpiredExecution(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		err    error
-		status string
-		event  string
+		status uint8
+		event  uint8
 	}{
 		{"timeout", context.DeadlineExceeded, model.TaskRunStatusTimeout, model.TaskEventTimeout},
 		{"interrupted", context.Canceled, model.TaskRunStatusInterrupted, model.TaskEventInterrupted},
@@ -45,6 +46,7 @@ func TestRecorderFinalizesExpiredExecution(t *testing.T) {
 	}
 }
 
+// TestRecorderTimeoutWithAutomaticRetryReusesRun 验证超时后自动重试沿用同一条执行记录。
 func TestRecorderTimeoutWithAutomaticRetryReusesRun(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	r := NewRecorderWithDB(db)

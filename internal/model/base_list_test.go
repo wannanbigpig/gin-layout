@@ -51,3 +51,17 @@ func TestNormalizeSelectFieldsRejectsInjection(t *testing.T) {
 		t.Fatal("expected invalid select fields to return error")
 	}
 }
+
+func TestNormalizeOrderByPreservesQualifiedColumns(t *testing.T) {
+	allowed := map[string]struct{}{"id": {}, "created_at": {}}
+	got, err := normalizeOrderBy("u.created_at desc, u.id asc", allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "u.created_at DESC, u.id ASC" {
+		t.Fatalf("qualified ordering lost its column: got=%q", got)
+	}
+	if _, err := normalizeOrderBy("u.password desc", allowed); err == nil {
+		t.Fatal("qualified fields must still enforce the column allow-list")
+	}
+}

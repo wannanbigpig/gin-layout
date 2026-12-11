@@ -6,12 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/routers"
 )
 
 // TestAllProtectedRoutesRejectAnonymousRequests 直接从路由树生成用例，保证新增接口不会漏掉最基本的鉴权边界测试。
 func TestAllProtectedRoutesRejectAnonymousRequests(t *testing.T) {
-	routes := sortedAdminRoutes()
+	routes := adminRequestRoutes(t)
 	for _, route := range routes {
 		if route.Auth == routers.AuthModeNone {
 			continue
@@ -19,8 +20,13 @@ func TestAllProtectedRoutesRejectAnonymousRequests(t *testing.T) {
 		t.Run(route.Method+" "+route.Path, func(t *testing.T) {
 			body := requestBodyForMethod(route.Method)
 			resp := performRequest(route.Method, concreteRoutePath(route.Path), body, "")
-			if resp.Code != http.StatusUnauthorized {
-				t.Fatalf("受保护接口匿名请求未返回 401: http=%d body=%s", resp.Code, resp.Body.String())
+			want := http.StatusUnauthorized
+			if route.Method == http.MethodOptions {
+				// 全局 CORS 在鉴权前响应 OPTIONS。
+				want = http.StatusNoContent
+			}
+			if resp.Code != want {
+				t.Fatalf("匿名请求状态异常: want=%d got=%d body=%s", want, resp.Code, resp.Body.String())
 			}
 		})
 	}
@@ -46,7 +52,7 @@ func TestAllRoutesWithoutUnifiedLoginHaveExplicitScenarios(t *testing.T) {
 		http.MethodGet + " /admin/v1/common/ws":            {httpStatus: http.StatusUnauthorized},
 	}
 
-	for _, route := range sortedAdminRoutes() {
+	for _, route := range adminRequestRoutes(t) {
 		if route.Auth != routers.AuthModeNone {
 			continue
 		}
@@ -67,7 +73,7 @@ func TestAllRoutesWithoutUnifiedLoginHaveExplicitScenarios(t *testing.T) {
 // TestAllProtectedGetRoutesReachBusinessHandlersWithRealMySQL 确认所有受保护 GET 接口均能通过真实认证进入参数或业务层。
 func TestAllProtectedGetRoutesReachBusinessHandlersWithRealMySQL(t *testing.T) {
 	requireMySQL(t)
-	for _, route := range sortedAdminRoutes() {
+	for _, route := range adminRequestRoutes(t) {
 		if route.Method != http.MethodGet || route.Auth == routers.AuthModeNone {
 			continue
 		}
@@ -94,8 +100,8 @@ func TestAllProtectedMutationRoutesReachHandlersWithRealMySQL(t *testing.T) {
 		"/admin/v1/system/notification/read-all": `{"category":"test-auto-route-coverage-none"}`,
 	}
 
-	for _, route := range sortedAdminRoutes() {
-		if route.Method == http.MethodGet || route.Method == http.MethodHead || route.Auth == routers.AuthModeNone {
+	for _, route := range adminRequestRoutes(t) {
+		if route.Method == http.MethodGet || route.Method == http.MethodHead || route.Method == http.MethodOptions || route.Auth == routers.AuthModeNone {
 			continue
 		}
 		if route.Path == "/admin/v1/common/ws-ticket" {
@@ -131,6 +137,32 @@ func sortedAdminRoutes() []*routers.RouteMeta {
 		}
 		return routes[i].Path < routes[j].Path
 	})
+	return routes
+}
+
+// adminRequestRoutes 为请求用例列出管理端路由，ANY 使用测试引擎实际注册的方法。
+func adminRequestRoutes(t *testing.T) []routers.RouteMeta {
+	t.Helper()
+	methodsByPath := make(map[string][]string)
+	for _, registered := range router.Routes() {
+		methodsByPath[registered.Path] = append(methodsByPath[registered.Path], registered.Method)
+	}
+	var routes []routers.RouteMeta
+	for _, declaration := range sortedAdminRoutes() {
+		if declaration.Method != global.APIMethodAny {
+			routes = append(routes, *declaration)
+			continue
+		}
+		methods := methodsByPath[declaration.Path]
+		if len(methods) == 0 {
+			t.Fatalf("ANY 路由未注册到测试引擎: %s", declaration.Path)
+		}
+		for _, method := range methods {
+			route := *declaration
+			route.Method = method
+			routes = append(routes, route)
+		}
+	}
 	return routes
 }
 

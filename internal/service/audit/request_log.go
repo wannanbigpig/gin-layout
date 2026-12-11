@@ -22,10 +22,11 @@ import (
 
 // RequestLogService 请求日志服务
 type RequestLogService struct {
-	service.Base
-	db *gorm.DB
+	service.Base          // 当前请求上下文及操作管理员身份
+	db           *gorm.DB // 请求日志查询使用的数据库连接
 }
 
+// selfRequestLogReadPaths 列出查看本人日志的列表和详情路由，供个人操作日志单独筛选这些访问。
 var selfRequestLogReadPaths = []string{
 	"/admin/v1/log/request/self-list",
 	"/admin/v1/log/request/self-detail",
@@ -36,6 +37,7 @@ func NewRequestLogService() *RequestLogService {
 	return &RequestLogService{}
 }
 
+// dbOrDefault 优先使用注入的请求日志数据库，否则获取默认连接。
 func (s *RequestLogService) dbOrDefault() (*gorm.DB, error) {
 	if s.db != nil {
 		return s.db, nil
@@ -56,6 +58,7 @@ func (s *RequestLogService) SelfList(params *form.RequestLogList, operatorID uin
 	return s.list(params, operatorID, true)
 }
 
+// list 根据筛选条件和操作人范围分页查询请求日志。
 func (s *RequestLogService) list(params *form.RequestLogList, operatorID uint, excludeSelfReadPaths bool) (*resources.Collection, error) {
 	if err := ValidateRequestLogTimeRange(params.StartTime, params.EndTime); err != nil {
 		return nil, err
@@ -157,21 +160,21 @@ func ValidateRequestLogTimeRange(startTime, endTime string) error {
 	return nil
 }
 
+// applySelfRequestLogScope 按个人日志视图选择全部、重要或默认范围的操作记录。
 func applySelfRequestLogScope(query *logListQuery, params *form.RequestLogList) {
-	scope := strings.TrimSpace(params.Scope)
-	switch scope {
-	case "all":
+	switch params.Scope {
+	case form.SelfLogScopeAll:
 		return
-	case "important":
+	case form.SelfLogScopeImportant:
 		query.addCondition("base_url NOT IN (?, ?)", selfRequestLogReadPaths[0], selfRequestLogReadPaths[1])
 		query.addCondition("(operation_status <> 0 OR is_high_risk = 1 OR (change_diff IS NOT NULL AND TRIM(change_diff) NOT IN (?, ?, ?)) OR method IN (?, ?, ?, ?))", "", "[]", "{}", "POST", "PUT", "PATCH", "DELETE")
-	case "changes":
+	case form.SelfLogScopeChanges:
 		query.addCondition("change_diff IS NOT NULL AND TRIM(change_diff) NOT IN (?, ?, ?)", "", "[]", "{}")
-	case "failed":
+	case form.SelfLogScopeFailed:
 		query.addCondition("operation_status <> ?", 0)
-	case "high_risk":
+	case form.SelfLogScopeHighRisk:
 		query.addCondition("is_high_risk = ?", 1)
-	case "self_reads":
+	case form.SelfLogScopeSelfReads:
 		query.addCondition("base_url IN (?, ?)", selfRequestLogReadPaths[0], selfRequestLogReadPaths[1])
 	default: // 空值与 regular 保持个人日志原有行为。
 		if strings.TrimSpace(params.OperationName) == "" {
@@ -180,6 +183,7 @@ func applySelfRequestLogScope(query *logListQuery, params *form.RequestLogList) 
 	}
 }
 
+// requestLogOrderAllowMap 限定请求日志分页查询允许排序的数据库列。
 var requestLogOrderAllowMap = map[string]struct{}{
 	"id":                {},
 	"created_at":        {},
@@ -188,6 +192,7 @@ var requestLogOrderAllowMap = map[string]struct{}{
 	"operation_status":  {},
 }
 
+// resolveRequestLogOrderBy 生成请求日志排序表达式，并追加 ID 降序以稳定同值记录的顺序。
 func resolveRequestLogOrderBy(orderBy string) string {
 	orderBy = strings.TrimSpace(orderBy)
 	if orderBy == "" {
@@ -253,23 +258,25 @@ func (s *RequestLogService) SelfDetail(id, operatorID uint) (any, error) {
 	return transformer.ToSelfDetail(requestLog), nil
 }
 
+// requestLogQueryInput 归集请求日志列表和导出共同使用的操作、风险及时间筛选条件。
 type requestLogQueryInput struct {
-	HasChangeDiff      uint8
-	RequestID          string
-	OperatorID         uint
-	OperatorAccount    string
-	OperationStatus    *int
-	IsHighRisk         *uint8
-	RequestKind        string
-	ExecutionTimeScope string
-	Method             string
-	BaseURL            string
-	OperationName      string
-	IP                 string
-	StartTime          string
-	EndTime            string
+	HasChangeDiff      uint8  // 是否只查有字段变更的日志，0=不限，1=仅有变更
+	RequestID          string // 用于串联同次请求的追踪 ID
+	OperatorID         uint   // 执行操作的管理员 ID
+	OperatorAccount    string // 请求发生时的操作人账号
+	OperationStatus    *int   // 操作结果筛选，nil=不限，0=仅成功，1=全部失败（库中结果码非零）
+	IsHighRisk         *uint8 // 风险筛选，nil=不限，0=普通操作，1=高风险操作
+	RequestKind        uint8  // 按存储值匹配请求类型，1=HTTP 请求，2=WebSocket 连接
+	ExecutionTimeScope uint8  // 按存储值匹配耗时口径，1=请求处理，2=连接存续，3=不统计
+	Method             string // 筛选请求的 HTTP 方法
+	BaseURL            string // 请求路径，不含查询参数
+	OperationName      string // 筛选请求日志中的操作名称
+	IP                 string // 筛选访问来源 IP
+	StartTime          string // 查询时间范围的起点
+	EndTime            string // 查询时间范围的终点
 }
 
+// buildRequestLogQuery 将请求、操作人、状态、耗时和时间范围等筛选项组合为查询条件。
 func buildRequestLogQuery(input requestLogQueryInput) *logListQuery {
 	var operatorID any
 	if input.OperatorID > 0 {
@@ -280,14 +287,18 @@ func buildRequestLogQuery(input requestLogQueryInput) *logListQuery {
 		addEq("operator_id", operatorID).
 		addLike("operator_account", input.OperatorAccount).
 		addLike("base_url", input.BaseURL).
-		addEq("request_kind", input.RequestKind).
-		addEq("execution_time_scope", input.ExecutionTimeScope).
 		addEq("method", input.Method).
 		addLike("operation_name", input.OperationName).
 		addLike("ip", input.IP).
 		addEq("is_high_risk", input.IsHighRisk).
 		addCreatedAtRange(input.StartTime, input.EndTime)
 
+	if input.RequestKind != 0 {
+		query.addEq("request_kind", input.RequestKind)
+	}
+	if input.ExecutionTimeScope != 0 {
+		query.addEq("execution_time_scope", input.ExecutionTimeScope)
+	}
 	if input.HasChangeDiff == 1 {
 		query.addCondition("change_diff IS NOT NULL AND TRIM(change_diff) NOT IN (?, ?, ?)", "", "[]", "{}")
 	}

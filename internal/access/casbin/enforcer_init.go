@@ -17,7 +17,7 @@ import (
 
 // getModelPath 获取 rbac_model.conf 路径并校验是否存在
 func getModelPath() (string, error) {
-	const filename = "rbac_model.conf"
+	const filename = "rbac_model.conf" // 配置目录等候选位置共同使用的授权模型文件名
 	candidates := []string{}
 	if basePath := strings.TrimSpace(c.GetConfig().BasePath); basePath != "" {
 		candidates = append(candidates, filepath.Join(basePath, filename))
@@ -66,6 +66,7 @@ func ReloadEnforcer() error {
 	return initEnforcerLocked()
 }
 
+// initEnforcerLocked 在持有管理器锁时初始化全局执行器，失败时保留初始化错误。
 func initEnforcerLocked() error {
 	next, err := buildEnforcer(data.MysqlDB())
 	if err != nil {
@@ -93,6 +94,7 @@ func PrepareEnforcerReload(db *gorm.DB) (func(), error) {
 	}, nil
 }
 
+// buildEnforcer 从模型文件和数据库策略构建执行器，初始化本实例的版本跟踪状态。
 func buildEnforcer(db *gorm.DB) (*CasbinEnforcer, error) {
 	modelPath, err := getModelPath()
 	if err != nil {

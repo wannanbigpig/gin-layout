@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// newEnforcerFromDB 使用数据库策略适配器创建执行器，并开启策略变更自动保存。
 func newEnforcerFromDB(m model.Model, db *gorm.DB) (*casbin.Enforcer, error) {
 	adapter, err := newPolicyAdapter(db)
 	if err != nil {
@@ -22,6 +23,7 @@ func newEnforcerFromDB(m model.Model, db *gorm.DB) (*casbin.Enforcer, error) {
 	return enforcer, nil
 }
 
+// newPolicyAdapter 创建复用指定数据库连接的策略适配器，表结构由项目迁移维护。
 func newPolicyAdapter(db *gorm.DB) (persist.Adapter, error) {
 	gormadapter.TurnOffAutoMigrate(db)
 	return gormadapter.NewAdapterByDB(db)

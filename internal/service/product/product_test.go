@@ -23,6 +23,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestUpdateWithAuditDiffUsesExplicitFieldsAndTrimsName 验证更新会去除名称首尾空白、保留归属字段，并记录修改差异。
 func TestUpdateWithAuditDiffUsesExplicitFieldsAndTrimsName(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedProduct(t, db, model.Product{
@@ -60,6 +61,7 @@ func TestUpdateWithAuditDiffUsesExplicitFieldsAndTrimsName(t *testing.T) {
 	assertProductDiff(t, diff, "status", float64(1), float64(0), "禁用")
 }
 
+// TestUpdateWithAuditDiffDoesNotRecreateDeletedProduct 验证更新已软删除的产品会被拒绝，并保留原记录。
 func TestUpdateWithAuditDiffDoesNotRecreateDeletedProduct(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedProduct(t, db, model.Product{
@@ -85,6 +87,7 @@ func TestUpdateWithAuditDiffDoesNotRecreateDeletedProduct(t *testing.T) {
 	}
 }
 
+// TestUpdateWithAuditDiffKeepsDataScopePredicateOnWrite 验证更新部门范围外的产品返回 NotFound，原名称保持不变。
 func TestUpdateWithAuditDiffKeepsDataScopePredicateOnWrite(t *testing.T) {
 	previous := newProductDataScopeFilter
 	newProductDataScopeFilter = func() productDataScopeFilter {
@@ -112,6 +115,7 @@ func TestUpdateWithAuditDiffKeepsDataScopePredicateOnWrite(t *testing.T) {
 	}
 }
 
+// TestDeleteWithAuditDiffSoftDeletesAndCapturesBeforeState 验证产品软删除后从活动记录中移除，并保留删除前的审计值。
 func TestDeleteWithAuditDiffSoftDeletesAndCapturesBeforeState(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedProduct(t, db, model.Product{
@@ -140,6 +144,7 @@ func TestDeleteWithAuditDiffSoftDeletesAndCapturesBeforeState(t *testing.T) {
 	assertProductDiff(t, diff, "status", float64(1), nil, "")
 }
 
+// TestDeleteWithAuditDiffKeepsDataScopePredicateOnWrite 验证删除数据范围外的产品返回 NotFound，原记录仍然有效。
 func TestDeleteWithAuditDiffKeepsDataScopePredicateOnWrite(t *testing.T) {
 	previous := newProductDataScopeFilter
 	newProductDataScopeFilter = func() productDataScopeFilter {
@@ -167,6 +172,7 @@ func TestDeleteWithAuditDiffKeepsDataScopePredicateOnWrite(t *testing.T) {
 	}
 }
 
+// TestCreateWithAuditDiffPreservesDisabledStatus 验证创建停用产品时显式传入的零值状态能正确保存。
 func TestCreateWithAuditDiffPreservesDisabledStatus(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedDepartment(t, db, 4)
@@ -187,6 +193,62 @@ func TestCreateWithAuditDiffPreservesDisabledStatus(t *testing.T) {
 	assertProductDiff(t, diff, "status", nil, float64(0), "禁用")
 }
 
+// TestProductWritesUseCompleteDataScope 验证产品写入按部门、创建人及组合权限判定目标部门是否可用。
+func TestProductWritesUseCompleteDataScope(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		condition string
+		args      []any
+		owner     uint
+		allowed   bool
+	}{
+		{"all", "", nil, 99, true},
+		{"department_and_children", "dept_id IN (?)", []any{[]uint{3, 4}}, 99, true},
+		{"custom_department", "dept_id IN (?)", []any{[]uint{4}}, 99, true},
+		{"outside_department", "dept_id IN (?)", []any{[]uint{3}}, 99, false},
+		{"self", "created_by = ?", []any{uint(42)}, 42, true},
+		{"other_owner", "created_by = ?", []any{uint(42)}, 99, false},
+		{"union_own", "(dept_id IN (?) OR created_by = ?)", []any{[]uint{3}, uint(42)}, 42, true},
+		{"denied", "1=0", nil, 42, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := newProductDataScopeFilter
+			newProductDataScopeFilter = func() productDataScopeFilter {
+				return fixedProductDataScopeFilter{condition: tc.condition, args: tc.args}
+			}
+			defer func() { newProductDataScopeFilter = previous }()
+			db, service := newProductTestService(t)
+			seedDepartment(t, db, 4)
+			deptID, err := service.resolveWritableDeptID(db, 4, tc.owner)
+			if tc.allowed {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if deptID != 4 {
+					t.Fatalf("allowed candidate rejected: dept=%d", deptID)
+				}
+			} else {
+				assertBusinessErrorCode(t, err, e.InvalidParameter)
+			}
+		})
+	}
+}
+
+// TestProductSuperAdminIDFallback 验证默认超级管理员 ID 仍拥有完整产品数据范围。
+func TestProductSuperAdminIDFallback(t *testing.T) {
+	_, service := newProductTestService(t)
+	service.SetAdminUserId(global.SuperAdminId)
+	auth.StoreAuthPrincipal(service.GetCtx(), &auth.AuthPrincipal{UserID: global.SuperAdminId})
+	if !service.isSuperAdmin() {
+		t.Fatal("default super admin ID must retain its data scope")
+	}
+	condition, _ := service.buildDataScopeCondition()
+	if condition != "" {
+		t.Fatalf("default super admin unexpectedly restricted: %s", condition)
+	}
+}
+
+// TestDisabledProductTodoLifecycle 验证停用产品的待办随编辑更新、随启用完成，再次停用后新建并在删除产品时取消。
 func TestDisabledProductTodoLifecycle(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedDepartment(t, db, 4)
@@ -236,6 +298,7 @@ func TestDisabledProductTodoLifecycle(t *testing.T) {
 	}
 }
 
+// TestProductAndActivationTodoCommitAtomically 验证启用待办写入失败时，产品创建也随事务回滚。
 func TestProductAndActivationTodoCommitAtomically(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedDepartment(t, db, 4)
@@ -255,6 +318,7 @@ func TestProductAndActivationTodoCommitAtomically(t *testing.T) {
 	}
 }
 
+// TestEnabledProductDoesNotCreateActivationTodo 验证直接创建启用状态的产品不会产生启用待办。
 func TestEnabledProductDoesNotCreateActivationTodo(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedDepartment(t, db, 4)
@@ -270,6 +334,7 @@ func TestEnabledProductDoesNotCreateActivationTodo(t *testing.T) {
 	}
 }
 
+// TestProductMutationRejectsBlankAndTooLongNameBeforeDatabaseAccess 验证创建时的空白名称和更新时的超长名称均在访问数据库前被拒绝。
 func TestProductMutationRejectsBlankAndTooLongNameBeforeDatabaseAccess(t *testing.T) {
 	service := NewProductService()
 	_, err := service.CreateWithAuditDiff(createProductForm(" \t\n ", "", 0, 0, 0))
@@ -279,6 +344,7 @@ func TestProductMutationRejectsBlankAndTooLongNameBeforeDatabaseAccess(t *testin
 	assertBusinessErrorCode(t, err, e.InvalidParameter)
 }
 
+// TestUpdateWithAuditDiffPropagatesDatabaseErrors 验证更新时产品表不可读取会返回数据库技术错误。
 func TestUpdateWithAuditDiffPropagatesDatabaseErrors(t *testing.T) {
 	db, service := newProductTestService(t)
 	if err := db.Exec("DROP TABLE product").Error; err != nil {
@@ -289,6 +355,7 @@ func TestUpdateWithAuditDiffPropagatesDatabaseErrors(t *testing.T) {
 	assertTechnicalError(t, err)
 }
 
+// TestCreateWithAuditDiffPropagatesWriteErrors 验证数据库拒绝插入产品时向上返回技术错误。
 func TestCreateWithAuditDiffPropagatesWriteErrors(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedDepartment(t, db, 4)
@@ -300,6 +367,7 @@ func TestCreateWithAuditDiffPropagatesWriteErrors(t *testing.T) {
 	assertTechnicalError(t, err)
 }
 
+// TestDeleteWithAuditDiffPropagatesWriteErrors 验证软删除写入失败后返回技术错误，并保留有效产品。
 func TestDeleteWithAuditDiffPropagatesWriteErrors(t *testing.T) {
 	db, service := newProductTestService(t)
 	seedProduct(t, db, model.Product{
@@ -363,8 +431,8 @@ func newProductTestService(t *testing.T) (*gorm.DB, *ProductService) {
 		source_key text not null default '',
 		title text not null default '',
 		description text,
-		priority text not null default 'normal',
-		status text not null default 'pending',
+		priority integer not null default 2,
+		status integer not null default 1,
 		action_url text not null default '',
 		due_at datetime,
 		completed_at datetime,
@@ -378,7 +446,7 @@ func newProductTestService(t *testing.T) (*gorm.DB, *ProductService) {
 	}
 	if err := db.Exec(`CREATE UNIQUE INDEX user_todos_active_source_key
 		ON user_todos(assignee_id, source_type, source_key)
-		WHERE deleted_at = 0 AND status IN ('pending', 'processing')`).Error; err != nil {
+		WHERE deleted_at = 0 AND status IN (1, 2)`).Error; err != nil {
 		t.Fatalf("create active user todo unique index: %v", err)
 	}
 
@@ -395,7 +463,7 @@ func newProductTestService(t *testing.T) (*gorm.DB, *ProductService) {
 func findActiveProductTodo(t *testing.T, db *gorm.DB, productID uint) model.UserTodo {
 	t.Helper()
 	var item model.UserTodo
-	err := db.Where("source_type = ? AND source_key = ? AND status IN ?", "product_activation", fmt.Sprintf("product:%d", productID), []string{model.TodoStatusPending, model.TodoStatusProcessing}).
+	err := db.Where("source_type = ? AND source_key = ? AND status IN ?", "product_activation", fmt.Sprintf("product:%d", productID), []any{model.TodoStatusPending, model.TodoStatusProcessing}).
 		Order("id DESC").First(&item).Error
 	if err != nil {
 		t.Fatalf("query active product todo: %v", err)

@@ -14,27 +14,39 @@ import (
 	"github.com/wannanbigpig/gin-layout/data"
 )
 
+// Item 是图形验证码的返回数据，包含验证标识、图片和按运行模式提供的答案。
 type Item struct {
-	Id     string `json:"id"`
-	B64s   string `json:"b64s"`
+	// 提交图形验证码答案时一并传回的标识。
+	Id string `json:"id"`
+	// 可在客户端展示的 Base64 验证码图片。
+	B64s string `json:"b64s"`
+	// 仅在 AppEnv 为 local 或 test 时返回答案，其他环境为空串。
 	Answer string `json:"answer"`
 }
 
 // 内存存储（未启用 Redis 时使用）
 type memoryStore struct {
+	// 按验证码 ID 暂存尚未过期或消费的答案。
 	data map[string]string
-	mu   sync.RWMutex
+	// 保护答案的写入、校验及删除。
+	mu sync.RWMutex
 }
 
+// memStore 在未启用 Redis 时按验证码 ID 保存答案，供本进程校验和消费。
 var memStore = &memoryStore{
 	data: make(map[string]string),
 }
 
 // captchaInstance 验证码实例
 var captchaInstance *base64Captcha.Captcha
+
+// captchaOnce 确保并发生成验证码时只创建一个图形验证码生成器。
 var captchaOnce sync.Once
+
+// captchaBaseContext 为验证码答案的 Redis 操作提供父上下文，再由调用方设置超时。
 var captchaBaseContext = context.Background
 
+// Set 在内存中保存验证码答案，并安排到期清除。
 func (m *memoryStore) Set(id, answer string, expiration time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -47,6 +59,7 @@ func (m *memoryStore) Set(id, answer string, expiration time.Duration) {
 	})
 }
 
+// Get 按验证码 ID 读取内存答案，并报告记录是否存在。
 func (m *memoryStore) Get(id string) (string, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -54,12 +67,14 @@ func (m *memoryStore) Get(id string) (string, bool) {
 	return answer, ok
 }
 
+// Delete 按验证码 ID 删除内存中的答案。
 func (m *memoryStore) Delete(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.data, id)
 }
 
+// VerifyAndDelete 在锁内忽略大小写校验答案，匹配成功后立即删除记录。
 func (m *memoryStore) VerifyAndDelete(id, value string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -85,6 +100,7 @@ const (
 	captchaCharset = base64Captcha.TxtAlphabet + base64Captcha.TxtNumbers
 )
 
+// withRedisTimeout 为验证码的 Redis 操作创建带超时的上下文。
 func withRedisTimeout() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(captchaBaseContext(), captchaRedisTimeout)
 }
@@ -132,6 +148,7 @@ func setCaptchaAnswer(id, answer string) error {
 	return nil
 }
 
+// setCaptchaAnswerInRedis 将验证码答案写入 Redis，并设置有效期。
 func setCaptchaAnswerInRedis(redisClient *redis.Client, id, answer string) error {
 	if redisClient == nil {
 		return data.ErrRedisUnavailable
@@ -154,6 +171,7 @@ func verifyAndConsumeCaptchaAnswer(id, value string) bool {
 		ctx, cancel := withRedisTimeout()
 		defer cancel()
 		key := captchaRedisKeyPrefix + id
+		// 在 Redis 中一次完成比对和删除，保证多个实例同时校验时只有一次能够成功。
 		const script = `local answer=redis.call('GET',KEYS[1]); if not answer then return 0 end; if string.lower(answer)~=string.lower(ARGV[1]) then return 0 end; redis.call('DEL',KEYS[1]); return 1`
 		verified, err := redisClient.Eval(ctx, script, []string{key}, value).Int()
 		return err == nil && verified == 1
@@ -168,6 +186,7 @@ func Generate() (item *Item, err error) {
 	return generateWithStore(setCaptchaAnswer)
 }
 
+// generateWithStore 生成验证码图片和 ID，将答案交给指定存储函数保存。
 func generateWithStore(storeAnswer func(string, string) error) (item *Item, err error) {
 	// 初始化验证码实例
 	initCaptcha()

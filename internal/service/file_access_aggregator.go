@@ -26,8 +26,11 @@ import (
 //
 // 兜底：Redis 不可用 / ZADD 出错时退化为直接同步 UpdateById，确保不丢访问时间。
 const (
-	fileAccessPendingKey     = "file_resource:last_accessed_pending"
-	fileAccessFlushBatch     = 1000
+	// fileAccessPendingKey 是暂存待写回文件访问时间的 Redis 键。
+	fileAccessPendingKey = "file_resource:last_accessed_pending"
+	// fileAccessFlushBatch 限定每批从缓存写回的文件访问记录数。
+	fileAccessFlushBatch = 1000
+	// fileAccessRedisTimeoutOp 限定一次文件访问聚合缓存操作的等待时长。
 	fileAccessRedisTimeoutOp = 500 * time.Millisecond
 	// fileAccessMaxFlushIterations 限制单次 Flush 的排空轮数，避免高访问量下 pending ZSet
 	// 持续累积（每分钟仅排一批会丢不掉积压），同时给个上限防止单轮 cron 长时间占用。
@@ -36,17 +39,21 @@ const (
 
 // fileAccessStore 抽象出 ZSet 操作，便于单测。
 type fileAccessStore interface {
+	// ZAddGT 记录文件的最新访问时间，已有记录只在时间更晚时更新。
 	ZAddGT(ctx context.Context, key string, score float64, member string) error
+	// ZPopMin 按访问时间从早到晚取出并移除一批待处理记录。
 	ZPopMin(ctx context.Context, key string, count int64) ([]redis.Z, error)
 	// ZAddBatch 按原 score 回写一批成员，用于 Flush 阶段 UPDATE 失败时无损回滚。
 	// 实现需保证：若同名成员已被新一次访问以更新的 score 写入，则保留较大者（不覆盖更新的 score）。
 	ZAddBatch(ctx context.Context, key string, members []redis.Z) error
 }
 
+// redisFileAccessStore 使用 Redis 存储尚待批量写回的文件访问时间。
 type redisFileAccessStore struct {
-	client redis.Cmdable
+	client redis.Cmdable // 保存文件最近访问时间的 Redis 客户端
 }
 
+// ZAddGT 将文件访问事件写入有序集合，仅用较新的时间更新已有成员。
 func (s redisFileAccessStore) ZAddGT(ctx context.Context, key string, score float64, member string) error {
 	if s.client == nil {
 		return errors.New("redis client unavailable")
@@ -59,6 +66,7 @@ func (s redisFileAccessStore) ZAddGT(ctx context.Context, key string, score floa
 	}).Err()
 }
 
+// ZPopMin 从有序集合取出并移除一批时间最早的文件访问事件。
 func (s redisFileAccessStore) ZPopMin(ctx context.Context, key string, count int64) ([]redis.Z, error) {
 	if s.client == nil {
 		return nil, errors.New("redis client unavailable")
@@ -87,15 +95,17 @@ func (s redisFileAccessStore) ZAddBatch(ctx context.Context, key string, members
 
 // FileAccessAggregator 负责把高频 last_accessed_at 写入合并到 Redis，再周期落库。
 type FileAccessAggregator struct {
-	store     fileAccessStore
-	dbFn      func() (*gorm.DB, error)
-	tableName string
-	now       func() time.Time
-	batchSize int64
+	store     fileAccessStore          // 按文件 ID 聚合最后访问时间的暂存区
+	dbFn      func() (*gorm.DB, error) // 获取可写入文件访问时间的数据库连接
+	tableName string                   // 写回最近访问时间的文件表名
+	now       func() time.Time         // 提供文件访问时间
+	batchSize int64                    // 每批出队并写回数据库的文件数
 }
 
 var (
-	defaultFileAccessAggregator     *FileAccessAggregator
+	// defaultFileAccessAggregator 是进程共用的文件访问时间聚合器，将频繁的访问写入合并后批量落库。
+	defaultFileAccessAggregator *FileAccessAggregator
+	// defaultFileAccessAggregatorOnce 保证首次获取默认聚合器时只初始化一次。
 	defaultFileAccessAggregatorOnce sync.Once
 )
 
@@ -149,17 +159,24 @@ func (a *FileAccessAggregator) Mark(uploadFile *model.UploadFiles) {
 		}
 	}
 
-	// 兜底：直接同步 UPDATE，确保不丢访问时间。
-	_ = uploadFile.UpdateById(uploadFile.ID, map[string]any{"last_accessed_at": now})
+	// 同步与延迟刷写使用相同的单调更新条件。
+	db, err := a.dbFn()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), fileAccessRedisTimeoutOp)
+		defer cancel()
+		err = a.advanceAccessTime(db.WithContext(ctx), []uint64{uint64(uploadFile.ID)}, now).Error
+	}
+	if err != nil && log.Logger != nil {
+		log.Logger.Warn("file access fallback update failed", zap.Uint("file_id", uploadFile.ID), zap.Error(err))
+	}
 }
 
 // Flush 从 Redis 取出待写入项并按时间戳分组批量 UPDATE。返回实际写入条数与可能的错误。
 //
 // 设计要点：
 //   - 使用 ZPOPMIN 消费式取出：成功取出即从 ZSet 移除，避免重复刷写；
-//   - UPDATE 失败时按原 score pipeline 回写到 ZSet（best-effort），保证数据不丢；
-//   - 回写自身失败时仅记录 Error 日志，不再无限重试（同一 batch 内只重试一次，
-//     下次 cron 调度自然会再次尝试拉取真正残留的 ID）。
+//   - UPDATE 失败时按原 score 回写到 ZSet，同时返回写库或回写错误；
+//   - 任一分组失败后返回错误，结束本轮，避免反复弹出同一批故障记录。
 func (a *FileAccessAggregator) Flush(ctx context.Context) (int, error) {
 	if a == nil {
 		return 0, nil
@@ -227,85 +244,47 @@ func (a *FileAccessAggregator) flushBatch(ctx context.Context, store fileAccessS
 	db, err := a.dbFn()
 	if err != nil {
 		// DB 不可用：把本批 ID 整体按原 score 回写，避免数据丢失。
-		a.requeueFailedGroups(ctx, store, groups, idScore, nil)
-		return 0, len(items), err
+		return 0, len(items), errors.Join(err, requeueFileAccess(ctx, store, items))
 	}
 
+	written := 0
+	var writeErr error
+	var pending []redis.Z
+	for ts, ids := range groups {
+		result := a.advanceAccessTime(db.WithContext(ctx), ids, time.Unix(ts, 0))
+		if result.Error != nil {
+			writeErr = errors.Join(writeErr, result.Error)
+			for _, id := range ids {
+				pending = append(pending, redis.Z{Score: idScore[id], Member: strconv.FormatUint(id, 10)})
+			}
+			continue
+		}
+		written += int(result.RowsAffected)
+	}
+	if writeErr != nil {
+		return written, len(items), errors.Join(writeErr, requeueFileAccess(ctx, store, pending))
+	}
+	return written, len(items), nil
+}
+
+// advanceAccessTime 批量写入较新的文件访问时间，避免迟到事件覆盖更新记录。
+func (a *FileAccessAggregator) advanceAccessTime(db *gorm.DB, ids []uint64, at time.Time) *gorm.DB {
 	tableName := a.tableName
 	if tableName == "" {
 		tableName = model.NewUploadFiles().TableName()
 	}
-
-	// retried 用作本次 batch 内"已计入回写"的短路集合：单条 ID 在本次 Flush 内不会被重复入队。
-	retried := make(map[uint64]struct{}, len(idScore))
-	written := 0
-	for ts, ids := range groups {
-		// 使用 FROM_UNIXTIME 在 MySQL 上把时间戳转回 datetime；sqlite 测试时不会执行真实路径，
-		// 测试聚合器写库流程时改走 GORM Updates，更便于 sqlite 模拟。
-		if err := db.Table(tableName).
-			Where("id IN ?", ids).
-			Updates(map[string]any{"last_accessed_at": time.Unix(ts, 0)}).Error; err != nil {
-			if log.Logger != nil {
-				log.Logger.Warn("file access aggregator flush update failed, requeue pending ids",
-					zap.Int64("ts", ts),
-					zap.Int("ids", len(ids)),
-					zap.Error(err))
-			}
-			a.requeueFailedGroups(ctx, store, map[int64][]uint64{ts: ids}, idScore, retried)
-			continue
-		}
-		written += len(ids)
-	}
-
-	return written, len(items), nil
+	return db.Table(tableName).Where("id IN ? AND (last_accessed_at IS NULL OR last_accessed_at < ?)", ids, at).
+		UpdateColumn("last_accessed_at", at)
 }
 
-// requeueFailedGroups 把指定分组按原 score 回写到 pending ZSet。
-// retried 为空时表示首次/整体回写，否则在本次 batch 内对每条 ID 仅回写一次，避免无限循环。
-func (a *FileAccessAggregator) requeueFailedGroups(
-	ctx context.Context,
-	store fileAccessStore,
-	groups map[int64][]uint64,
-	idScore map[uint64]float64,
-	retried map[uint64]struct{},
-) {
-	if store == nil || len(groups) == 0 {
-		return
-	}
-	members := make([]redis.Z, 0, len(idScore))
-	for _, ids := range groups {
-		for _, id := range ids {
-			if retried != nil {
-				if _, ok := retried[id]; ok {
-					continue
-				}
-				retried[id] = struct{}{}
-			}
-			score, ok := idScore[id]
-			if !ok {
-				continue
-			}
-			members = append(members, redis.Z{
-				Score:  score,
-				Member: strconv.FormatUint(id, 10),
-			})
-		}
-	}
-	if len(members) == 0 {
-		return
-	}
-
-	requeueCtx, cancel := context.WithTimeout(ctx, fileAccessRedisTimeoutOp)
+// requeueFileAccess 将未成功处理的文件访问事件放回 Redis 待处理集合。
+func requeueFileAccess(ctx context.Context, store fileAccessStore, items []redis.Z) error {
+	requeueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fileAccessRedisTimeoutOp)
 	defer cancel()
-	if err := store.ZAddBatch(requeueCtx, fileAccessPendingKey, members); err != nil {
-		if log.Logger != nil {
-			log.Logger.Error("file access aggregator requeue pending ids failed",
-				zap.Int("count", len(members)),
-				zap.Error(err))
-		}
-	}
+	return store.ZAddBatch(requeueCtx, fileAccessPendingKey, items)
 }
 
+// resolveStore 获取文件访问聚合使用的存储，默认实现跟随当前 Redis 连接。
 func (a *FileAccessAggregator) resolveStore() fileAccessStore {
 	if a == nil {
 		return nil

@@ -13,18 +13,19 @@ import (
 // 这里固定采用 claims-first 语义：中间件只保存 JWT claims 中已有的字段快照，
 // 不在请求上下文里缓存完整的 AdminUser 模型，避免每个请求默认回表。
 type AuthPrincipal struct {
-	Claims          *token.AdminCustomClaims
-	JWTID           string
-	UserID          uint
-	Username        string
-	Nickname        string
-	Email           string
-	FullPhoneNumber string
-	PhoneNumber     string
-	CountryCode     string
-	IsSuperAdmin    uint8
+	Claims          *token.AdminCustomClaims // 已通过校验的访问令牌声明
+	JWTID           string                   // 访问令牌的 jti，用于标识当前会话
+	UserID          uint                     // 登录管理员 ID
+	Username        string                   // 签发令牌时的登录账号
+	Nickname        string                   // 签发令牌时的显示昵称
+	Email           string                   // 签发令牌时的邮箱
+	FullPhoneNumber string                   // 由国家或地区代码和本地号码组成的完整手机号
+	PhoneNumber     string                   // 手机号的本地号码部分
+	CountryCode     string                   // 手机号的国家或地区代码
+	IsSuperAdmin    uint8                    // 管理员身份，0=普通管理员，1=超级管理员
 }
 
+// newAuthPrincipalFromClaims 将令牌中的管理员信息转换为请求使用的认证身份。
 func newAuthPrincipalFromClaims(claims *token.AdminCustomClaims) *AuthPrincipal {
 	if claims == nil {
 		return nil

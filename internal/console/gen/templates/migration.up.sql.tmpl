@@ -1,7 +1,7 @@
 BEGIN;
 
 -- 创建{{.Comment}}表
-CREATE TABLE IF NOT EXISTS `{{.TableName}}`
+CREATE TABLE `{{.TableName}}`
 (
     `id`          int unsigned    NOT NULL AUTO_INCREMENT,
 {{- range .Fields}}

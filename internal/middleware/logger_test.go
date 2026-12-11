@@ -51,6 +51,26 @@ func TestCacheRequestBodySkipsGet(t *testing.T) {
 	}
 }
 
+func TestArticleDraftAndReviewBodiesStayOutOfRequestLogs(t *testing.T) {
+	router := gin.New()
+	const draft = `{"content":"internal draft","reason":"confidential review"}`
+	for _, path := range []string{"/admin/v1/article/create", "/admin/v1/article/update", "/admin/v1/article/reject"} {
+		router.POST(path, func(c *gin.Context) {
+			cacheRequestBody(c)
+			if _, cached := c.Get(global.ContextKeyRequestBodyCache); cached || resolveAuditRequestBody(c) != "" {
+				t.Error("request log retained a copy of article content")
+			}
+			body, err := io.ReadAll(c.Request.Body)
+			if err != nil || string(body) != draft {
+				t.Error("article handler did not receive the original request")
+			}
+		})
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(draft))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), req)
+	}
+}
+
 func TestCacheRequestBodySkipsMultipartRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
@@ -215,18 +235,6 @@ func TestOperationStatusFromResponse(t *testing.T) {
 	}
 }
 
-// TestLogRequestSkipsPing 验证 ping 请求不会触发后续日志处理。
-func TestLogRequestSkipsPing(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/ping", nil)
-	ctx.Set(global.ContextKeyRequestStartTime, time.Now())
-
-	respRecorder := createResponseRecorder(ctx)
-	finalizeRequestLogging(ctx, respRecorder)
-}
-
 func TestBuildRequestAuditLogSnapshotUsesPrincipal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
@@ -256,8 +264,8 @@ func TestBuildRequestAuditLogSnapshotUsesPrincipal(t *testing.T) {
 	if snapshot.OperatorAccount != "tester" || snapshot.OperatorName != "Tester" {
 		t.Fatalf("unexpected operator names: %#v", snapshot)
 	}
-	if snapshot.RequestKind != "http" {
-		t.Fatalf("expected request kind http, got %q", snapshot.RequestKind)
+	if snapshot.RequestKind != model.RequestKindHTTP {
+		t.Fatalf("expected request kind http, got %d", snapshot.RequestKind)
 	}
 }
 
@@ -274,14 +282,14 @@ func TestBuildRequestAuditLogSnapshotMarksNotificationWSAsWebSocket(t *testing.T
 	if snapshot == nil {
 		t.Fatal("expected audit snapshot")
 	}
-	if snapshot.RequestKind != "websocket" {
-		t.Fatalf("expected request kind websocket, got %q", snapshot.RequestKind)
+	if snapshot.RequestKind != model.RequestKindWebSocket {
+		t.Fatalf("expected request kind websocket, got %d", snapshot.RequestKind)
 	}
 	if snapshot.ExecutionTimeUs <= 0 {
 		t.Fatalf("expected websocket execution_time_us > 0, got %d", snapshot.ExecutionTimeUs)
 	}
-	if snapshot.ExecutionTimeScope != "connection" {
-		t.Fatalf("expected websocket execution_time_scope connection, got %q", snapshot.ExecutionTimeScope)
+	if snapshot.ExecutionTimeScope != model.ExecutionTimeScopeConnection {
+		t.Fatalf("expected websocket execution_time_scope connection, got %d", snapshot.ExecutionTimeScope)
 	}
 }
 
@@ -291,12 +299,12 @@ func TestCalculateExecutionTimeMsClampsLargeHTTPDuration(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Set(global.ContextKeyRequestStartTime, time.Now().Add(-8*24*time.Hour))
 
-	got, scope := calculateExecutionTimeMeta(ctx, "http")
+	got, scope := calculateExecutionTimeMeta(ctx, model.RequestKindHTTP)
 	if got != requestLogExecutionTimeMaxUs {
 		t.Fatalf("expected clamped execution_time_us %d, got %d", requestLogExecutionTimeMaxUs, got)
 	}
-	if scope != "request" {
-		t.Fatalf("expected request scope, got %q", scope)
+	if scope != model.ExecutionTimeScopeRequest {
+		t.Fatalf("expected request scope, got %d", scope)
 	}
 }
 
@@ -338,6 +346,34 @@ func TestCollectAuditRequestMetaUsesTrustedContextAndIgnoresClientHeader(t *test
 	meta = collectAuditRequestMeta(ctx)
 	if meta == nil || meta.operationName == "客户端伪造名称" {
 		t.Fatalf("client header must not control audit operation name: %#v", meta)
+	}
+}
+
+func TestAuditAnyRouteUsesSharedMetadataAndRecordsActualRequest(t *testing.T) {
+	originalLookup := lookupOperationName
+	t.Cleanup(func() { lookupOperationName = originalLookup })
+	const template = "/records/:id"
+	lookupOperationName = func(route, method string) string {
+		if route != template || method != global.APIMethodAny {
+			t.Fatalf("unexpected API metadata key: %s %s", method, route)
+		}
+		return "操作记录"
+	}
+
+	router := gin.New()
+	router.POST(template, func(c *gin.Context) {
+		c.Set(global.ContextKeyAPIMethod, global.APIMethodAny)
+		c.Set(global.ContextKeyRequestID, "any-audit")
+		meta := collectAuditRequestMeta(c)
+		if meta.operationName != "操作记录" || meta.method != http.MethodPost || meta.path != "/records/42" {
+			t.Fatalf("unexpected audit metadata: %#v", meta)
+		}
+		c.Status(http.StatusNoContent)
+	})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/records/42", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("unexpected status %d", w.Code)
 	}
 }
 
@@ -440,7 +476,7 @@ func TestLogWebSocketConnectionEnqueuesWebSocketSnapshot(t *testing.T) {
 			t.Fatalf("attempt %d: expected websocket audit log to be enqueued", i)
 		}
 		if captured.RequestKind != model.RequestKindWebSocket {
-			t.Fatalf("attempt %d: expected request kind %q, got %q", i, model.RequestKindWebSocket, captured.RequestKind)
+			t.Fatalf("attempt %d: expected request kind %d, got %d", i, model.RequestKindWebSocket, captured.RequestKind)
 		}
 		if captured.ResponseStatus != http.StatusSwitchingProtocols {
 			t.Fatalf("attempt %d: expected response status 101, got %d", i, captured.ResponseStatus)
@@ -453,7 +489,7 @@ func TestLogWebSocketConnectionEnqueuesWebSocketSnapshot(t *testing.T) {
 		}
 		// 记录点在断开后：执行时长应为连接全程时长，按 WebSocket 类型计为 connection scope（微秒）。
 		if captured.ExecutionTimeScope != model.ExecutionTimeScopeConnection {
-			t.Fatalf("attempt %d: expected connection scope, got %q", i, captured.ExecutionTimeScope)
+			t.Fatalf("attempt %d: expected connection scope, got %d", i, captured.ExecutionTimeScope)
 		}
 		if captured.ExecutionTimeUs <= 0 {
 			t.Fatalf("attempt %d: expected positive connection duration, got %v", i, captured.ExecutionTimeUs)
@@ -461,9 +497,10 @@ func TestLogWebSocketConnectionEnqueuesWebSocketSnapshot(t *testing.T) {
 	}
 }
 
-// TestFinalizeRequestLoggingSkipsWebSocketPath 验证中间件收尾路径对 WS 路径跳过记录，
-// 避免与 handler 主动记录的连接日志重复。
-func TestFinalizeRequestLoggingSkipsWebSocketPath(t *testing.T) {
+// 只跳过 handler 已记录的连接；凭证校验提前失败仍必须有审计。
+func TestFinalizeRequestLoggingKeepsUnrecordedWebSocketFailure(t *testing.T) {
+	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) { cfg.Queue.Enable = true })
+	defer restoreConfig()
 	called := false
 	restoreDeps := setAuditQueueDepsForTesting(auditQueueDeps{
 		Enqueue: func(_ context.Context, _ string, _ *auditsvc.AuditLogSnapshot) error {
@@ -484,9 +521,16 @@ func TestFinalizeRequestLoggingSkipsWebSocketPath(t *testing.T) {
 	ctx.Set(global.ContextKeyRequestStartTime, time.Now())
 
 	respRecorder := createResponseRecorder(ctx)
+	respRecorder.WriteHeader(http.StatusUnauthorized)
+	finalizeRequestLogging(ctx, respRecorder)
+	if !called {
+		t.Fatal("expected failed websocket authentication to be audited")
+	}
+	LogWebSocketConnection(ctx)
+	called = false
 	finalizeRequestLogging(ctx, respRecorder)
 	if called {
-		t.Fatal("expected middleware finalize to skip websocket path (handler records it)")
+		t.Fatal("expected middleware finalize to skip an already recorded connection")
 	}
 }
 

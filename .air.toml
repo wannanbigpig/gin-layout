@@ -4,18 +4,16 @@ tmp_dir = "tmp"
 
 [build]
   args_bin = []
-  # 显式传入项目根目录 config.yaml，避免运行目录变化时查找错位
-  bin = "./tmp/main -c ./config.yaml service"
+  bin = "./tmp/main"
   cmd = "go build -o ./tmp/main"
-  # 设置环境变量
-  env = ["GO_ENV=development"]
   delay = 0
   exclude_dir = ["assets", "tmp", "vendor", "testdata", "logs", "tests"]
   exclude_file = []
   exclude_regex = ["_test.go"]
   exclude_unchanged = false
   follow_symlink = false
-  full_bin = ""
+  # 显式传入项目根目录 config.yaml，避免运行目录变化时查找错位
+  full_bin = "exec env GO_ENV=development ./tmp/main -c ./config.yaml service"
   include_dir = []
   include_ext = ["go", "tpl", "tmpl", "html"]
   include_file = []

@@ -31,7 +31,7 @@ func TestInferHTTPStatus(t *testing.T) {
 
 		// ---- 登录凭证类（前端 credential 分流契约依赖） ----
 		{"UserPasswordWrong -> 401", UserPasswordWrong, http.StatusUnauthorized},
-		{"UserDoesNotExist -> 401", UserDoesNotExist, http.StatusUnauthorized},
+		{"UserDoesNotExist -> 400", UserDoesNotExist, http.StatusBadRequest},
 		{"LoginAccountLocked -> 401", LoginAccountLocked, http.StatusUnauthorized},
 		{"SMSCredentialInvalid -> 401", SMSCredentialInvalid, http.StatusUnauthorized},
 		{"SMSLoginDisabled -> 400", SMSLoginDisabled, http.StatusBadRequest},

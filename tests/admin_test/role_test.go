@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 )
@@ -155,4 +158,40 @@ func TestRoleWriteFlow(t *testing.T) {
 	deleteResp := postRequest("/admin/v1/role/delete", &deletePayload)
 	deleteResult := decodeResult(t, deleteResp)
 	assert.Equal(t, e.SUCCESS, deleteResult.Code)
+}
+
+func TestRoleDeletePreservesOnlyRootDirectBindings(t *testing.T) {
+	requireWritableDB(t)
+	db, err := model.GetDB()
+	require.NoError(t, err)
+	deptIDs, err := model.NewAdminUserDeptMap().DeptIdsByUid(global.SuperAdminId)
+	require.NoError(t, err)
+	require.NotEmpty(t, deptIDs)
+
+	role := model.Role{Code: uniqueCompactTestName("rootrole"), Name: uniqueTestName("rootrole"), Status: global.Yes}
+	require.NoError(t, db.Create(&role).Error)
+	t.Cleanup(func() {
+		assert.NoError(t, db.Where("role_id = ?", role.ID).Delete(&model.AdminUserRoleMap{}).Error)
+		assert.NoError(t, db.Where("role_id = ?", role.ID).Delete(&model.DeptRoleMap{}).Error)
+		assert.NoError(t, db.Unscoped().Delete(&role).Error)
+	})
+	direct := model.AdminUserRoleMap{Uid: global.SuperAdminId, RoleId: role.ID}
+	inherited := model.DeptRoleMap{DeptId: deptIDs[0], RoleId: role.ID}
+	require.NoError(t, db.Create(&direct).Error)
+	require.NoError(t, db.Create(&inherited).Error)
+
+	body := mustJSONBody(t, map[string]any{"id": role.ID})
+	resp := postRequest("/admin/v1/role/delete", &body)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+	require.Equal(t, e.SuperAdminMustKeepRole, decodeResult(t, resp).Code)
+	require.NoError(t, model.NewRole().GetById(role.ID))
+	require.NoError(t, db.First(&model.AdminUserRoleMap{}, direct.ID).Error)
+	require.NoError(t, db.First(&model.DeptRoleMap{}, inherited.ID).Error)
+
+	require.NoError(t, db.Delete(&direct).Error)
+	resp = postRequest("/admin/v1/role/delete", &body)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, e.SUCCESS, decodeResult(t, resp).Code)
+	require.ErrorIs(t, model.NewRole().GetById(role.ID), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, db.First(&model.DeptRoleMap{}, inherited.ID).Error, gorm.ErrRecordNotFound)
 }

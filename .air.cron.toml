@@ -1,0 +1,18 @@
+root = "."
+testdata_dir = "testdata"
+tmp_dir = "tmp"
+
+[build]
+  bin = "./tmp/cron"
+  cmd = "go build -o ./tmp/cron"
+  # 让 cron 直接接收 Air 发出的退出信号。
+  full_bin = "exec env GO_ENV=development ./tmp/cron -c ./config.yaml cron"
+  delay = 0
+  exclude_dir = ["assets", "tmp", "vendor", "testdata", "logs", "tests"]
+  exclude_regex = ["_test.go"]
+  include_ext = ["go", "tpl", "tmpl", "html"]
+  log = "./logs/build-errors-cron.log"
+  send_interrupt = true
+  # cron 最多等待在途任务 10 秒，再关闭数据连接。
+  kill_delay = "12s"
+  stop_on_error = false

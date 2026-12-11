@@ -11,6 +11,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestCronRetryExecutesAndKeepsRetryChain 验证 cron 重试直接调用原处理器，并在成功、失败和中断时保留重试链。
 func TestCronRetryExecutesAndKeepsRetryChain(t *testing.T) {
 	for _, outcome := range []string{"success", "handler failure", "canceled"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -89,6 +90,7 @@ func TestCronRetryExecutesAndKeepsRetryChain(t *testing.T) {
 	}
 }
 
+// TestHighRiskCronCannotEnableRetry 验证尝试启用高风险定时任务的重试开关时被拒绝，并保留原配置。
 func TestHighRiskCronCannotEnableRetry(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	definition := &model.TaskDefinition{
@@ -115,6 +117,7 @@ func TestHighRiskCronCannotEnableRetry(t *testing.T) {
 	}
 }
 
+// TestHighRiskCronRetryRequiresConfirmedTrigger 验证高风险定时任务无法直接重试，须经手动确认触发。
 func TestHighRiskCronRetryRequiresConfirmedTrigger(t *testing.T) {
 	run := &model.TaskRun{BaseModel: model.BaseModel{ID: 1}, Kind: model.TaskKindCron, Status: model.TaskRunStatusFailed, TaskCode: "cron:risky"}
 	definition := &model.TaskDefinition{Kind: model.TaskKindCron, Status: 1, AllowRetry: 1, IsHighRisk: 1, Handler: "risky"}

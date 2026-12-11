@@ -24,6 +24,7 @@ import (
 
 var refreshTokenTestDBSequence atomic.Uint64
 
+// TestRefreshByTokenRotatesRefreshToken 验证刷新令牌后签发新凭证，撤销旧刷新令牌并保存新会话。
 func TestRefreshByTokenRotatesRefreshToken(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-refresh-rotate")
 	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
@@ -69,6 +70,9 @@ func TestRefreshByTokenRotatesRefreshToken(t *testing.T) {
 	if result == nil || result.AccessToken == "" || result.TokenType != tokenTypeBearer || result.ExpiresAt == 0 {
 		t.Fatalf("unexpected token response: %#v", result)
 	}
+	if result.PreviousSessionID != claims.ID {
+		t.Fatalf("expected previous session %s, got %s", claims.ID, result.PreviousSessionID)
+	}
 	if newRefreshToken == "" || newRefreshToken == refreshToken {
 		t.Fatalf("expected rotated refresh token, got %q", newRefreshToken)
 	}
@@ -94,6 +98,7 @@ func TestRefreshByTokenRotatesRefreshToken(t *testing.T) {
 	}
 }
 
+// TestRefreshByTokenRejectsDisabledUser 验证已停用用户使用原刷新令牌时返回 RefreshTokenInvalid。
 func TestRefreshByTokenRejectsDisabledUser(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-refresh-disabled")
 	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
@@ -138,6 +143,7 @@ func TestRefreshByTokenRejectsDisabledUser(t *testing.T) {
 	}
 }
 
+// TestRefreshCookieUsesPersistentHttpOnlySettings 验证刷新 Cookie 的有效期、路径和 HttpOnly 属性，以及清除时的过期设置。
 func TestRefreshCookieUsesPersistentHttpOnlySettings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	service := NewLoginServiceWithDeps(LoginServiceDeps{
@@ -179,6 +185,7 @@ func TestRefreshCookieUsesPersistentHttpOnlySettings(t *testing.T) {
 	}
 }
 
+// TestRefreshByTokenOnlyOneUseSucceedsWithSQLite 验证同一刷新令牌首次消费成功，后续重放均被拒绝。
 func TestRefreshByTokenOnlyOneUseSucceedsWithSQLite(t *testing.T) {
 	secretKey := testkit.SecretKey("auth-refresh-concurrent")
 	restoreConfig := config.UpdateConfigForTesting(func(cfg *config.Conf) {
@@ -254,6 +261,7 @@ func newRefreshTokenTestDB(t *testing.T) *gorm.DB {
 		uid integer,
 		username text,
 		jwt_id text,
+		session_id text not null default '',
 		access_token text,
 		refresh_token text,
 		token_hash text,
@@ -301,6 +309,7 @@ func insertRefreshTestUser(t *testing.T, db *gorm.DB, status uint8) {
 	}
 }
 
+// TestRevokeRefreshTokenRevokesActiveToken 验证主动撤销刷新令牌后会话记录保存撤销状态。
 func TestRevokeRefreshTokenRevokesActiveToken(t *testing.T) {
 	db := newRefreshTokenTestDB(t)
 	service := NewLoginServiceWithDeps(LoginServiceDeps{LoginLogDB: db})
@@ -331,6 +340,7 @@ func TestRevokeRefreshTokenRevokesActiveToken(t *testing.T) {
 	}
 }
 
+// TestRevokeUserTokensRevokesRefreshOnlySession 验证撤销用户令牌时覆盖仅刷新令牌仍有效的会话。
 func TestRevokeUserTokensRevokesRefreshOnlySession(t *testing.T) {
 	db := newRefreshTokenTestDB(t)
 	service := NewLoginServiceWithDeps(LoginServiceDeps{
@@ -368,6 +378,7 @@ func TestRevokeUserTokensRevokesRefreshOnlySession(t *testing.T) {
 	}
 }
 
+// TestRevokeUserTokensRevokesSessionWithoutJwtID 验证缺少 JWT ID 的历史会话仍可按记录 ID 撤销。
 func TestRevokeUserTokensRevokesSessionWithoutJwtID(t *testing.T) {
 	db := newRefreshTokenTestDB(t)
 	service := NewLoginServiceWithDeps(LoginServiceDeps{

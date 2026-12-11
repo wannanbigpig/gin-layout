@@ -20,37 +20,51 @@ import (
 )
 
 const (
-	policyVersionRowID         = 1
-	policyVersionCacheTTL      = 30 * time.Second
-	policyVersionDirtyTTL      = 5 * time.Minute
-	policyVersionRedisTimeout  = 100 * time.Millisecond
+	// policyVersionRowID 固定指向存放全局权限版本号的单例记录。
+	policyVersionRowID = 1
+	// policyVersionCacheTTL 限制 Redis 中权限版本缓存的有效时长。
+	policyVersionCacheTTL = 30 * time.Second
+	// policyVersionDirtyTTL 限制策略正在变更的 Redis 标记的存活时间。
+	policyVersionDirtyTTL = 5 * time.Minute
+	// policyVersionRedisTimeout 限制权限版本单次 Redis 操作的耗时。
+	policyVersionRedisTimeout = 100 * time.Millisecond
+	// policyVersionRedisCooldown 是 Redis 操作失败后再次尝试前的冷却时长。
 	policyVersionRedisCooldown = time.Second
 )
 
+// permissionPolicyVersion 保存数据库中的全局权限版本，供各进程判断本地策略是否过期。
 type permissionPolicyVersion struct {
-	ID        uint8     `gorm:"column:id;primaryKey"`
-	Version   uint64    `gorm:"column:version"`
-	UpdatedAt time.Time `gorm:"column:updated_at"`
+	ID        uint8     `gorm:"column:id;primaryKey"` // 版本记录的固定主键 1，所有实例共享同一行
+	Version   uint64    `gorm:"column:version"`       // 已提交的权限策略版本
+	UpdatedAt time.Time `gorm:"column:updated_at"`    // 数据库最近一次更新全局策略版本的时间。
 }
 
+// TableName 指定权限策略版本记录使用的数据库表名。
 func (permissionPolicyVersion) TableName() string { return "permission_policy_versions" }
 
+// policyVersionAccess 抽象权限判定和事务同步所需的策略版本读写操作。
 type policyVersionAccess interface {
+	// Current 读取当前已提交的策略版本，供执行器判断是否需要重载。
 	Current(context.Context) (uint64, error)
+	// LoadSnapshot 加载同一版本的权限规则，返回可用于判定的执行器及其版本号。
 	LoadSnapshot(context.Context, casbinmodel.Model) (*casbin.Enforcer, uint64, error)
+	// RecordLoaded 将已加载的快照版本写入共享版本缓存。
 	RecordLoaded(context.Context, uint64) error
+	// CacheVersion 在请求回源后回填版本，Redis 冷却期间跳过。
 	CacheVersion(context.Context, uint64) error
 }
 
+// policyVersionStore 通过数据库维护权限版本，并借助 Redis 传播和缓存版本状态。
 type policyVersionStore struct {
-	dbProvider    func() *gorm.DB
-	redisProvider func() *redis.Client
-	cacheTTL      time.Duration
-	dirtyTTL      time.Duration
-	dbReads       singleflight.Group
-	redisRetryAt  atomic.Int64
+	dbProvider    func() *gorm.DB      // 取得读取已提交版本和策略快照的数据库连接。
+	redisProvider func() *redis.Client // 取得用于缓存版本和待提交标记的 Redis 连接。
+	cacheTTL      time.Duration        // Redis 中已提交版本的缓存时间
+	dirtyTTL      time.Duration        // 写事务进行中时 Redis 变更标记的有效期
+	dbReads       singleflight.Group   // 合并同一变更标记下的数据库版本查询
+	redisRetryAt  atomic.Int64         // Redis 失败后允许再次尝试的时间
 }
 
+// defaultPolicyVersionStore 通过 MySQL 维护已提交的权限版本，并用 Redis 缓存版本和标记未确认的变更。
 var defaultPolicyVersionStore = &policyVersionStore{
 	dbProvider:    data.MysqlDB,
 	redisProvider: data.RedisClient,
@@ -64,6 +78,12 @@ func CurrentPermissionVersion(ctx context.Context) (uint64, error) {
 	return defaultPolicyVersionStore.Current(ctx)
 }
 
+// LockPermissionMutation 在关系读取前持有已有权限版本行锁，避免授权和删除使用不同的关系快照。
+func LockPermissionMutation(tx *gorm.DB) error {
+	var row permissionPolicyVersion
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, policyVersionRowID).Error
+}
+
 // AdvancePermissionVersion 在调用方事务内推进权限版本，用于不重建 Casbin 策略的部门树变更。
 func AdvancePermissionVersion(tx *gorm.DB) error {
 	target, err := defaultPolicyVersionStore.beginMutation(tx)
@@ -73,6 +93,7 @@ func AdvancePermissionVersion(tx *gorm.DB) error {
 	return defaultPolicyVersionStore.finishMutation(tx, target)
 }
 
+// readPolicyVersionScript 原子读取权限版本状态，存在待确认变更时优先返回其标记。
 var readPolicyVersionScript = redis.NewScript(`
 local dirty = redis.call('GET', KEYS[1])
 if dirty then
@@ -85,6 +106,7 @@ end
 return {'', ''}
 `)
 
+// recordPolicyVersionScript 缓存已提交的版本，避免旧版本覆盖新值，并清除该版本已涵盖的变更标记。
 var recordPolicyVersionScript = redis.NewScript(`
 local incoming = tonumber(ARGV[1])
 local current = tonumber(redis.call('GET', KEYS[2]) or '0')
@@ -98,6 +120,7 @@ end
 return 1
 `)
 
+// reconcileDirtyPolicyVersionScript 仅在变更标记与回源前一致时写入数据库版本，避免误清并发变更。
 var reconcileDirtyPolicyVersionScript = redis.NewScript(`
 local dirty = redis.call('GET', KEYS[1])
 if dirty == ARGV[1] then
@@ -108,10 +131,13 @@ end
 return 0
 `)
 
+// policyVersionKeys 返回限定在当前 MySQL 数据源的策略写入标记键和已提交版本键。
 func policyVersionKeys() (dirty, version string) {
-	return redisutil.Channel("casbin:policy:version:dirty"), redisutil.Channel("casbin:policy:version")
+	version = redisutil.MySQLPermissionKey("casbin:policy:version")
+	return version + ":dirty", version
 }
 
+// Current 读取已提交的策略版本，缓存不可用或存在待确认写入时回源数据库。
 func (s *policyVersionStore) Current(ctx context.Context) (uint64, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -138,6 +164,7 @@ func (s *policyVersionStore) Current(ctx context.Context) (uint64, error) {
 	return s.currentFromDB(ctx, 0)
 }
 
+// currentFromDB 合并同一待确认版本的并发回源请求，从数据库读取已提交的版本。
 func (s *policyVersionStore) currentFromDB(ctx context.Context, observedDirty uint64) (uint64, error) {
 	groupKey := "permission-policy-version"
 	if observedDirty > 0 {
@@ -164,6 +191,7 @@ func (s *policyVersionStore) currentFromDB(ctx context.Context, observedDirty ui
 	return value.(uint64), nil
 }
 
+// readDBVersion 读取数据库版本；发现待提交标记时，用共享锁等写事务完成后核对缓存。
 func (s *policyVersionStore) readDBVersion(ctx context.Context, db *gorm.DB, observedDirty uint64) (permissionPolicyVersion, error) {
 	var row permissionPolicyVersion
 	if observedDirty == 0 {
@@ -192,6 +220,7 @@ func (s *policyVersionStore) readDBVersion(ctx context.Context, db *gorm.DB, obs
 	return row, err
 }
 
+// LoadSnapshot 在同一事务内读取版本和策略规则，构建与该版本一致的执行器快照。
 func (s *policyVersionStore) LoadSnapshot(ctx context.Context, m casbinmodel.Model) (*casbin.Enforcer, uint64, error) {
 	db := s.dbProvider()
 	if db == nil {
@@ -222,6 +251,7 @@ func (s *policyVersionStore) LoadSnapshot(ctx context.Context, m casbinmodel.Mod
 	return snapshot, version, nil
 }
 
+// RecordLoaded 将执行器已加载的快照版本发布到共享版本缓存。
 func (s *policyVersionStore) RecordLoaded(ctx context.Context, version uint64) error {
 	return s.recordVersion(ctx, version)
 }
@@ -234,6 +264,7 @@ func (s *policyVersionStore) CacheVersion(ctx context.Context, version uint64) e
 	return s.recordVersion(ctx, version)
 }
 
+// recordVersion 通过 Redis 脚本更新共享策略版本，并根据写入结果更新重试状态。
 func (s *policyVersionStore) recordVersion(ctx context.Context, version uint64) error {
 	client := s.redisProvider()
 	if client == nil {
@@ -252,6 +283,7 @@ func (s *policyVersionStore) recordVersion(ctx context.Context, version uint64) 
 	return err
 }
 
+// beginMutation 锁定策略版本行，计算下一版本，并尽力在 Redis 标记待提交的变更。
 func (s *policyVersionStore) beginMutation(tx *gorm.DB) (uint64, error) {
 	var row permissionPolicyVersion
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, policyVersionRowID).Error; err != nil {
@@ -273,18 +305,22 @@ func (s *policyVersionStore) beginMutation(tx *gorm.DB) (uint64, error) {
 	return target, nil
 }
 
+// shouldTryRedis 判断策略版本缓存的 Redis 重试期限是否已到。
 func (s *policyVersionStore) shouldTryRedis() bool {
 	return time.Now().UnixNano() >= s.redisRetryAt.Load()
 }
 
+// markRedisFailure 设置版本缓存的 Redis 重试时间，使后续读取在冷却期内回源。
 func (s *policyVersionStore) markRedisFailure() {
 	s.redisRetryAt.Store(time.Now().Add(policyVersionRedisCooldown).UnixNano())
 }
 
+// markRedisHealthy 清除 Redis 失败后的重试期限，恢复版本缓存访问。
 func (s *policyVersionStore) markRedisHealthy() {
 	s.redisRetryAt.Store(0)
 }
 
+// finishMutation 在策略写事务中推进版本号，并检查是否更新了唯一的版本记录。
 func (s *policyVersionStore) finishMutation(tx *gorm.DB, target uint64) error {
 	result := tx.Model(&permissionPolicyVersion{}).
 		Where("id = ? AND version < ?", policyVersionRowID, target).
@@ -298,6 +334,7 @@ func (s *policyVersionStore) finishMutation(tx *gorm.DB, target uint64) error {
 	return nil
 }
 
+// parsePolicyVersion 将 Redis 返回的文本或字节解析为无符号版本号，空值视为零。
 func parsePolicyVersion(value any) (uint64, error) {
 	if value == nil || value == "" {
 		return 0, nil

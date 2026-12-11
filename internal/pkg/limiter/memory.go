@@ -8,17 +8,18 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// ipLimiter 保存单个 IP 的限流器和最近访问时间，供回收空闲条目。
 type ipLimiter struct {
-	limiter  *rate.Limiter
-	lastSeen time.Time
+	limiter  *rate.Limiter // 单个限流键对应的令牌桶
+	lastSeen time.Time     // 该键最近一次请求的时间，供闲置回收使用
 }
 
 // MemoryDriver 基于内存令牌桶实现的单实例限流驱动。
 type MemoryDriver struct {
-	mu       sync.Mutex
-	visitors map[string]*ipLimiter
-	ctx      context.Context
-	cancel   context.CancelFunc
+	mu       sync.Mutex            // 保护限流桶的查找和回收
+	visitors map[string]*ipLimiter // 按限流键保存本实例的令牌桶
+	ctx      context.Context       // 控制空闲桶清理协程的生命周期
+	cancel   context.CancelFunc    // 关闭驱动时通知清理协程退出
 }
 
 // NewMemoryDriver 创建并启动内存限流驱动。
@@ -38,6 +39,7 @@ func NewMemoryDriverWithContext(ctx context.Context, cancel context.CancelFunc) 
 	return d
 }
 
+// cleanupLoop 定期清理内存限流器中闲置的限流记录。
 func (d *MemoryDriver) cleanupLoop() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()

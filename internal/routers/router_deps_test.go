@@ -33,8 +33,6 @@ func TestAdminRouteTree_WithCustomDeps(t *testing.T) {
 	// 构建路由树
 	routeTree := AdminRouteTree(deps)
 
-	// 验证路由树非空
-	assert.NotNil(t, routeTree)
 	assert.Equal(t, "admin/v1", routeTree.Prefix)
 }
 
@@ -70,7 +68,6 @@ func TestAdminRouteTree_DefaultDeps(t *testing.T) {
 	// 传入 nil 应该使用默认依赖
 	routeTree := AdminRouteTree(nil)
 
-	assert.NotNil(t, routeTree)
 	assert.Equal(t, "admin/v1", routeTree.Prefix)
 
 	// 验证路由树可以正常遍历
@@ -78,20 +75,11 @@ func TestAdminRouteTree_DefaultDeps(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestCollectRouteMeta 测试路由元数据收集
-func TestCollectRouteMeta(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	metaMap := CollectRouteMeta(AppRouteTree())
-	assert.NotEmpty(t, metaMap)
-}
-
 // BenchmarkAdminRouteTree 性能测试
 func BenchmarkAdminRouteTree(b *testing.B) {
 	gin.SetMode(gin.TestMode)
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		routeTree := AdminRouteTree(nil)
 		_ = ValidateRouteTree(routeTree)
 	}

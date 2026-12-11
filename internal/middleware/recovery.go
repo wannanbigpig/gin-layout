@@ -1,10 +1,8 @@
 package middleware
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,18 +16,14 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/response"
 )
 
-const (
-	// panicErrorPrefix 服务器内部错误前缀
-	panicErrorPrefix = "An error occurred in the server's internal code: "
-	// panicRecoveredMsg panic恢复日志消息
-	panicRecoveredMsg = "panic recovered"
-)
+// panicRecoveredMsg 写入异常恢复日志时使用的固定消息。
+const panicRecoveredMsg = "panic recovered"
 
 // CustomRecovery 自定义错误 (panic) 拦截中间件
 // 对可能发生的 panic 进行拦截、统一记录并返回友好的错误响应
 func CustomRecovery() gin.HandlerFunc {
-	errorWriter := &PanicExceptionRecord{}
-	return gin.RecoveryWithWriter(errorWriter, handlePanic)
+	// Gin 的 debug dump 包含原始查询串和请求头，由应用记录结构化上下文和堆栈。
+	return gin.CustomRecoveryWithWriter(nil, handlePanic)
 }
 
 // handlePanic 处理 panic 恢复逻辑
@@ -48,16 +42,11 @@ func handlePanic(c *gin.Context, err interface{}) {
 		zap.Int("status", c.Writer.Status()),
 		zap.String("method", c.Request.Method),
 		zap.String("path", c.Request.URL.Path),
-		zap.String("query", c.Request.URL.RawQuery),
+		zap.Stack("stack"),
 		zap.String("ip", c.ClientIP()),
 		zap.String("user-agent", c.Request.UserAgent()),
 		zap.String("errors", errStr),
 		zap.Duration("cost", cost),
-	}
-	if gin.Mode() != gin.ReleaseMode {
-		if requestBody := readRequestBody(c); requestBody != nil {
-			logFields = append(logFields, zap.ByteString("body", requestBody))
-		}
 	}
 	logger.Error(panicRecoveredMsg, logFields...)
 
@@ -73,19 +62,4 @@ func handlePanic(c *gin.Context, err interface{}) {
 	response.Resp().
 		SetHttpCode(http.StatusInternalServerError).
 		FailCode(c, e.ServerErr, errStr)
-}
-
-// PanicExceptionRecord panic 异常记录器
-// 实现 io.Writer 接口，用于记录 panic 的完整堆栈信息
-type PanicExceptionRecord struct{}
-
-// Write 写入 panic 异常信息
-func (p *PanicExceptionRecord) Write(b []byte) (n int, err error) {
-	var builder strings.Builder
-	builder.Grow(len(panicErrorPrefix) + len(b))
-	builder.WriteString(panicErrorPrefix)
-	builder.Write(b)
-	errStr := builder.String()
-	logger.Error(errStr)
-	return len(errStr), errors.New(errStr)
 }

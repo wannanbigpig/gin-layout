@@ -7,8 +7,11 @@ import (
 )
 
 const (
-	LocaleZhCN    = "zh-CN"
-	LocaleEnUS    = "en-US"
+	// LocaleZhCN 简体中文的语言标识。
+	LocaleZhCN = "zh-CN"
+	// LocaleEnUS 美式英语的语言标识。
+	LocaleEnUS = "en-US"
+	// DefaultLocale 未指定有效语言时使用的默认语言。
 	DefaultLocale = LocaleZhCN
 )
 

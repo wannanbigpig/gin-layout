@@ -1,6 +1,7 @@
 package data
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,27 @@ func TestGenerateDSNPreservesCredentials(t *testing.T) {
 			}
 			if parsed.DBName != cfg.Mysql.Database || !parsed.ParseTime || parsed.Loc != time.Local || parsed.Timeout != 5*time.Second {
 				t.Fatal("DSN lost database or connection options")
+			}
+		})
+	}
+}
+
+func TestOpenMysqlRejectsMissingHostOrDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, database, missing string
+	}{
+		{"no host", "", "example", "mysql.host"},
+		{"no database", "localhost", "", "mysql.database"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Conf{}
+			cfg.Mysql.Enable = true
+			cfg.Mysql.Host = tc.host
+			cfg.Mysql.Database = tc.database
+
+			db, err := openMysql(cfg)
+			if db != nil || err == nil || !strings.Contains(err.Error(), tc.missing) {
+				t.Fatalf("expected configuration error for %s, got db=%v err=%v", tc.missing, db, err)
 			}
 		})
 	}

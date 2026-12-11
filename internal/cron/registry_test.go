@@ -1,6 +1,7 @@
 package taskcron
 
 import (
+	"context"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -11,21 +12,20 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestSyncBuiltinDefinitionsUpsert 验证内置任务初次同步写入预期的调度配置和队列，后续同步正确更新已有定义。
 func TestSyncBuiltinDefinitionsUpsert(t *testing.T) {
 	db := newTaskDefinitionSyncTestDB(t)
 
 	cfg := &config.Conf{}
-	cfg.EnableResetSystemCron = false
 	report, err := syncBuiltinDefinitionsWithReport(db, cfg)
 	if err != nil {
 		t.Fatalf("sync builtin definitions failed: %v", err)
 	}
-	if report.Total != 9 || report.Inserted != 9 || report.Updated != 0 || report.Unchanged != 0 {
+	if report.Total != 8 || report.Inserted != 8 || report.Updated != 0 || report.Unchanged != 0 {
 		t.Fatalf("unexpected first sync report: %+v", report)
 	}
 
-	assertTaskDefinitionCount(t, db, 9)
-	assertTaskStatus(t, db, TaskCodeCronResetSystemData, 0)
+	assertTaskDefinitionCount(t, db, 8)
 	assertTaskStatus(t, db, TaskCodeCronDemo, 0)
 	assertTaskStatus(t, db, TaskCodeCronFileAccessFlush, 1)
 	assertTaskStatus(t, db, TaskCodeCronCleanExpiredFiles, 1)
@@ -38,10 +38,9 @@ func TestSyncBuiltinDefinitionsUpsert(t *testing.T) {
 	assertTaskStatus(t, db, jobs.AuditLogTaskType, 1)
 	assertTaskStatus(t, db, jobs.TypeExportRequestLog, 1)
 	assertTaskStatus(t, db, jobs.TypeExportFileList, 1)
-	assertTaskQueue(t, db, jobs.TypeExportRequestLog, jobs.ExportRequestLogQueue)
-	assertTaskQueue(t, db, jobs.TypeExportFileList, jobs.ExportFileListQueue)
+	assertTaskQueue(t, db, jobs.TypeExportRequestLog, jobs.ExportQueueName)
+	assertTaskQueue(t, db, jobs.TypeExportFileList, jobs.ExportQueueName)
 	assertTaskAllowManual(t, db, TaskCodeCronDemo, 1)
-	assertTaskAllowManual(t, db, TaskCodeCronResetSystemData, 1)
 	assertTaskAllowManual(t, db, TaskCodeCronFileAccessFlush, 1)
 	assertTaskAllowManual(t, db, TaskCodeCronCleanExpiredFiles, 1)
 	assertTaskAllowManual(t, db, TaskCodeCronCleanAuditLogs, 1)
@@ -52,17 +51,15 @@ func TestSyncBuiltinDefinitionsUpsert(t *testing.T) {
 	assertTaskRecordSuccessMode(t, db, jobs.AuditLogTaskType, model.TaskRecordSuccessNone)
 	assertTaskRecordSuccessMode(t, db, jobs.TypeExportRequestLog, model.TaskRecordSuccessAll)
 
-	cfg.EnableResetSystemCron = true
 	report, err = syncBuiltinDefinitionsWithReport(db, cfg)
 	if err != nil {
 		t.Fatalf("sync builtin definitions on second run failed: %v", err)
 	}
-	if report.Total != 9 || report.Inserted != 0 || report.Updated != 0 || report.Unchanged != 9 {
+	if report.Total != 8 || report.Inserted != 0 || report.Updated != 0 || report.Unchanged != 8 {
 		t.Fatalf("unexpected second sync report: %+v", report)
 	}
 
-	assertTaskDefinitionCount(t, db, 9)
-	assertTaskStatus(t, db, TaskCodeCronResetSystemData, 0)
+	assertTaskDefinitionCount(t, db, 8)
 }
 
 func TestSyncBuiltinDefinitionsPreservesOperationalConfigAndUpdatesDefinitionFields(t *testing.T) {
@@ -84,7 +81,7 @@ func TestSyncBuiltinDefinitionsPreservesOperationalConfigAndUpdatesDefinitionFie
 	if err != nil {
 		t.Fatalf("sync builtin definitions failed: %v", err)
 	}
-	if report.Total != 9 || report.Inserted != 8 || report.Updated != 1 || report.Unchanged != 0 {
+	if report.Total != 8 || report.Inserted != 7 || report.Updated != 1 || report.Unchanged != 0 {
 		t.Fatalf("unexpected sync report: %+v", report)
 	}
 
@@ -158,7 +155,7 @@ func assertTaskQueue(t *testing.T, db *gorm.DB, code string, expected string) {
 	}
 }
 
-func assertTaskRecordSuccessMode(t *testing.T, db *gorm.DB, code string, expected string) {
+func assertTaskRecordSuccessMode(t *testing.T, db *gorm.DB, code string, expected uint8) {
 	t.Helper()
 
 	var definition model.TaskDefinition
@@ -166,7 +163,7 @@ func assertTaskRecordSuccessMode(t *testing.T, db *gorm.DB, code string, expecte
 		t.Fatalf("query task definition(%s) failed: %v", code, err)
 	}
 	if definition.RecordSuccessMode != expected {
-		t.Fatalf("unexpected record_success_mode for %s: got=%s want=%s", code, definition.RecordSuccessMode, expected)
+		t.Fatalf("unexpected record_success_mode for %s: got=%d want=%d", code, definition.RecordSuccessMode, expected)
 	}
 }
 
@@ -183,7 +180,7 @@ CREATE TABLE task_definitions (
     id integer primary key autoincrement,
     code text NOT NULL DEFAULT '',
     name text NOT NULL DEFAULT '',
-    kind text NOT NULL DEFAULT '',
+    kind integer NOT NULL DEFAULT 0,
     queue text NOT NULL DEFAULT '',
     cron_spec text NOT NULL DEFAULT '',
     handler text NOT NULL DEFAULT '',
@@ -191,7 +188,7 @@ CREATE TABLE task_definitions (
     allow_manual integer NOT NULL DEFAULT 0,
     allow_retry integer NOT NULL DEFAULT 1,
     is_high_risk integer NOT NULL DEFAULT 0,
-    record_success_mode text NOT NULL DEFAULT 'all',
+    record_success_mode integer NOT NULL DEFAULT 1,
     record_success_rate integer NOT NULL DEFAULT 100,
     record_success_interval_seconds integer NOT NULL DEFAULT 0,
     record_detail_on_manual integer NOT NULL DEFAULT 1,
@@ -206,4 +203,33 @@ CREATE TABLE task_definitions (
 		t.Fatalf("create task_definitions table failed: %v", err)
 	}
 	return db
+}
+
+func TestRetiredResetIsNotExecutableAndSyncRetiresOldDefinition(t *testing.T) {
+	db := newTaskDefinitionSyncTestDB(t)
+	if err := db.Exec("CREATE TABLE cron_task_states (id integer primary key, task_code text, active_status integer, active_cron_spec text, next_run_at datetime, updated_at datetime)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.TaskDefinition{Code: retiredResetTaskCode, Handler: retiredResetHandler, Kind: model.TaskKindCron, Status: model.TaskStatusEnabled, AllowManual: model.TaskManualAllowed}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO cron_task_states (task_code,active_status,active_cron_spec) VALUES (?,1,?)", retiredResetTaskCode, "0 0 2 * * *").Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := syncBuiltinDefinitionsWithReport(db, &config.Conf{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var remaining int64
+	if err := db.Model(&model.TaskDefinition{}).Where("code = ?", retiredResetTaskCode).Count(&remaining).Error; err != nil || remaining != 0 {
+		t.Fatalf("active definitions=%d, err=%v", remaining, err)
+	}
+	var state model.CronTaskState
+	if err := db.Where("task_code = ?", retiredResetTaskCode).First(&state).Error; err != nil || state.ActiveStatus != 0 || state.ActiveCronSpec != "" {
+		t.Fatalf("state=%+v, err=%v", state, err)
+	}
+	if err := ExecuteHandler(context.Background(), retiredResetHandler, nil); err == nil {
+		t.Fatal("obsolete reset handler is executable")
+	}
 }

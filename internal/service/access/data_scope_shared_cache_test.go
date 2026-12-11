@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/internal/cache"
 	"github.com/wannanbigpig/gin-layout/internal/testutil/redistest"
 )
@@ -60,6 +61,7 @@ func stubDataScopeCompute(t *testing.T, fn func(*DataScopeFilter, context.Contex
 	t.Cleanup(func() { computeScopeForSingleflight = previous })
 }
 
+// TestDataScopeFiltersReuseSharedVersionAndRejectRemoteRevocation 验证多个实例复用同一版本的权限缓存，并在远端撤权后重新计算。
 func TestDataScopeFiltersReuseSharedVersionAndRejectRemoteRevocation(t *testing.T) {
 	version := useDataScopeTestVersion(t, 1)
 	client, _ := useDataScopeSharedRedis(t)
@@ -92,6 +94,36 @@ func TestDataScopeFiltersReuseSharedVersionAndRejectRemoteRevocation(t *testing.
 	}
 }
 
+func TestSharedDataScopeIsIsolatedByMySQLDatabase(t *testing.T) {
+	useDataScopeTestVersion(t, 7)
+	useDataScopeSharedRedis(t)
+	filter := NewDataScopeFilter()
+	ctx := context.Background()
+	const uid = 705
+	selectDatabase := func(name string) func() {
+		return config.UpdateConfigForTesting(func(cfg *config.Conf) { cfg.Mysql.Database = name })
+	}
+
+	restore := selectDatabase("old_db")
+	store := filter.cacheStore()
+	setScopeToCache(ctx, store, dataScopeCacheKey(store, uid), &scopeResult{DeptIDs: []uint{11}}, 7)
+	restore()
+	func() {
+		restore := selectDatabase("new_db")
+		defer restore()
+		if _, err := getScopeFromCache(ctx, store, dataScopeCacheKey(store, uid), 7); err == nil {
+			t.Fatal("scope shared by different MySQL databases with the same policy version")
+		}
+		filter.InvalidateAllCache(ctx)
+	}()
+	restore = selectDatabase("old_db")
+	defer restore()
+	got, err := getScopeFromCache(ctx, store, dataScopeCacheKey(store, uid), 7)
+	if err != nil || len(got.DeptIDs) != 1 || got.DeptIDs[0] != 11 {
+		t.Fatalf("other database invalidated its neighbor's scope: scope=%+v err=%v", got, err)
+	}
+}
+
 func testDataScopeMutationDuringCompute(t *testing.T, invalidateAll bool) {
 	version := useDataScopeTestVersion(t, 1)
 	calls := 0
@@ -114,6 +146,7 @@ func testDataScopeMutationDuringCompute(t *testing.T, invalidateAll bool) {
 	}
 }
 
+// TestDataScopeRechecksVersionAfterLateCacheWrite 验证写入缓存期间权限版本变化时，查询重新计算后返回收紧的范围。
 func TestDataScopeRechecksVersionAfterLateCacheWrite(t *testing.T) {
 	version := useDataScopeTestVersion(t, 1)
 	_, hook := useDataScopeSharedRedis(t)
@@ -132,6 +165,7 @@ func TestDataScopeRechecksVersionAfterLateCacheWrite(t *testing.T) {
 	}
 }
 
+// TestDataScopeFailsClosedWhenVersionRecheckFails 验证权限版本复查失败时，过滤条件排除全部记录。
 func TestDataScopeFailsClosedWhenVersionRecheckFails(t *testing.T) {
 	useDataScopeTestVersion(t, 1)
 	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, _ uint) (*scopeResult, error) {
@@ -144,6 +178,7 @@ func TestDataScopeFailsClosedWhenVersionRecheckFails(t *testing.T) {
 	}
 }
 
+// TestDataScopeRepeatedConcurrentRevocationFailsClosed 验证计算期间权限版本反复变化时，查询拒绝返回数据。
 func TestDataScopeRepeatedConcurrentRevocationFailsClosed(t *testing.T) {
 	version := useDataScopeTestVersion(t, 1)
 	stubDataScopeCompute(t, func(_ *DataScopeFilter, _ context.Context, _ uint) (*scopeResult, error) {

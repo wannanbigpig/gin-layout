@@ -1,0 +1,21 @@
+# CRUD 生成器演示。预览时使用 --dry-run，生成的是独立的示例模块。
+table_name: example_product
+module: example_product
+comment: 示例商品档案
+menu_title: 示例商品
+menu_title_i18n: '{"zh-CN":"示例商品","en-US":"Example Products"}'
+fields:
+  - name: Name
+    column_name: name
+    column_type: varchar(60)
+    go_type: string
+    go_tag: column:name;type:varchar(60);not null
+    comment: 示例商品名称
+    max_length: 60
+  - name: Attributes
+    column_name: attributes
+    column_type: json
+    go_type: utils.JSONValue
+    go_tag: column:attributes;type:json
+    comment: 示例商品扩展属性
+    is_nullable: true

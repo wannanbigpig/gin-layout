@@ -14,6 +14,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 )
 
+// TestLoadRevocableSessionPreservesDatabaseFailure 验证读取待撤销会话时将数据库故障作为技术错误返回。
 func TestLoadRevocableSessionPreservesDatabaseFailure(t *testing.T) {
 	db := newSessionTestDB(t)
 	sqlDB, err := db.DB()
@@ -24,7 +25,7 @@ func TestLoadRevocableSessionPreservesDatabaseFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = NewLoginServiceWithDeps(LoginServiceDeps{LoginLogDB: db}).loadRevocableSession(1)
+	_, err = loadRevocableSession(db, 1)
 	if err == nil {
 		t.Fatal("expected database error")
 	}
@@ -34,6 +35,7 @@ func TestLoadRevocableSessionPreservesDatabaseFailure(t *testing.T) {
 	}
 }
 
+// TestRevokeSessionUpdatesDatabaseWhenRedisUnavailable 验证 Redis 不可用时仍持久化强制下线状态、原因和时间。
 func TestRevokeSessionUpdatesDatabaseWhenRedisUnavailable(t *testing.T) {
 	db := newSessionTestDB(t)
 	expires := utils.FormatDate{Time: time.Now().Add(time.Hour)}
@@ -55,6 +57,10 @@ func TestRevokeSessionUpdatesDatabaseWhenRedisUnavailable(t *testing.T) {
 			return errRedisUnavailable
 		},
 	})
+	var controls []SessionControl
+	previousPublisher := SessionControlPublisher
+	SessionControlPublisher = func(_ context.Context, control SessionControl) { controls = append(controls, control) }
+	t.Cleanup(func() { SessionControlPublisher = previousPublisher })
 	if err := service.RevokeSession(context.Background(), loginLog.ID, "force offline"); err != nil {
 		t.Fatalf("RevokeSession returned error: %v", err)
 	}
@@ -69,8 +75,12 @@ func TestRevokeSessionUpdatesDatabaseWhenRedisUnavailable(t *testing.T) {
 	if stored.RevokedReason != "force offline" || stored.RevokedAt == nil {
 		t.Fatalf("unexpected revoke fields: %#v", stored)
 	}
+	if len(controls) != 1 || controls[0].UserID != loginLog.UID || controls[0].SessionID != loginLog.JwtID || controls[0].Code != SessionControlCodeKicked {
+		t.Fatalf("expected a kick scoped to the revoked account and JWT, got %+v", controls)
+	}
 }
 
+// TestRevokeSessionRejectsExpiredSession 验证强制下线时拒绝已过期的会话。
 func TestRevokeSessionRejectsExpiredSession(t *testing.T) {
 	db := newSessionTestDB(t)
 	expires := utils.FormatDate{Time: time.Now().Add(-time.Minute)}
@@ -107,6 +117,7 @@ func newSessionTestDB(t *testing.T) *gorm.DB {
 		uid integer,
 		username text,
 		jwt_id text,
+		session_id text not null default '',
 		access_token text,
 		refresh_token text,
 		token_hash text,
@@ -129,9 +140,16 @@ func newSessionTestDB(t *testing.T) *gorm.DB {
 	if err := db.Exec(statement).Error; err != nil {
 		t.Fatalf("create login logs table failed: %v", err)
 	}
+	if err := db.Exec(`CREATE TABLE admin_user (id INTEGER PRIMARY KEY, username TEXT, deleted_at INTEGER DEFAULT 0, status INTEGER, is_super_admin INTEGER)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO admin_user (id, username, status, is_super_admin) VALUES (1, 'admin', 1, 1), (20, 'other', 1, 0)`).Error; err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 
+// TestRevokeRefreshAliveSessionWithExpiredOrMissingAccessExpiry 验证访问令牌已过期或缺少期限时仍能撤销有效的刷新会话。
 func TestRevokeRefreshAliveSessionWithExpiredOrMissingAccessExpiry(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		db := newSessionTestDB(t)
@@ -158,6 +176,7 @@ func TestRevokeRefreshAliveSessionWithExpiredOrMissingAccessExpiry(t *testing.T)
 	}
 }
 
+// TestPrepareUserTokenRevocationParticipatesInCallerTransaction 验证调用方回滚事务时，预处理的会话撤销也随之回滚。
 func TestPrepareUserTokenRevocationParticipatesInCallerTransaction(t *testing.T) {
 	db := newSessionTestDB(t)
 	expires := utils.FormatDate{Time: time.Now().Add(time.Hour)}

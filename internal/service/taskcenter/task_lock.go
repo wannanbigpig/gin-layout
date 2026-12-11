@@ -11,20 +11,24 @@ import (
 )
 
 var (
-	ErrTaskLockHeld      = errors.New("task lock already held by another instance")
+	// ErrTaskLockHeld 表示该任务编码对应的分布式锁已被占用。
+	ErrTaskLockHeld = errors.New("task lock already held by another instance")
+	// ErrTaskLockRedisDown 表示 Redis 加锁失败，高风险任务无法取得执行锁。
 	ErrTaskLockRedisDown = errors.New("redis unavailable, cannot acquire task lock for high-risk task")
 )
 
 const (
+	// taskLockPrefix 是任务中心分布式互斥锁的 Redis 键前缀。
 	taskLockPrefix = "go-layout:task-lock:"
-	taskLockTTL    = 30 * time.Minute
+	// taskLockTTL 限定单次任务操作持有 Redis 锁的有效期。
+	taskLockTTL = 30 * time.Minute
 )
 
 // TaskLock 分布式锁，用于保护高风险任务的跨实例互斥执行。
 type TaskLock struct {
-	client *redis.Client
-	key    string
-	token  string
+	client *redis.Client // 创建和释放任务锁使用的 Redis 客户端
+	key    string        // 本次操作所持有的 Redis 锁键
+	token  string        // 此次加锁的持有者标识，解锁时须与 Redis 中保存的值一致
 }
 
 // NewTaskLock 创建任务分布式锁。

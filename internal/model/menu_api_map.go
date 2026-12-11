@@ -2,13 +2,14 @@ package model
 
 import "github.com/wannanbigpig/gin-layout/internal/global"
 
-// MenuApiMap 权限路由表
+// MenuApiMap 记录一个菜单节点与一个可授权接口之间的关联。
 type MenuApiMap struct {
-	BaseModel
-	MenuId uint `json:"menu_id"` // 菜单ID
-	ApiId  uint `json:"api_id"`  // API ID
+	BaseModel      // 记录主键、创建及更新时间
+	MenuId    uint `json:"menu_id"` // 菜单ID
+	ApiId     uint `json:"api_id"`  // 此菜单节点关联的接口 ID
 }
 
+// NewMenuApiMap 创建菜单与接口关联模型，并将通用模型方法绑定到该实例。
 func NewMenuApiMap() *MenuApiMap {
 	return BindModel(&MenuApiMap{})
 }
@@ -18,6 +19,7 @@ func (m *MenuApiMap) TableName() string {
 	return "menu_api_map"
 }
 
+// CreateBatch 批量保存菜单与接口的授权关联。
 func (m *MenuApiMap) CreateBatch(mappings []*MenuApiMap) error {
 	db, err := m.GetDB()
 	if err != nil {
@@ -57,8 +59,8 @@ func (m *MenuApiMap) MenuIdsByApiIds(apiIds []uint) ([]uint, error) {
 
 // ApiPermission 接口权限信息（路由+方法）。
 type ApiPermission struct {
-	Route  string
-	Method string
+	Route  string // 接口路由
+	Method string // 接口请求方法
 }
 
 // ApiPermissionsByMenuIds 根据菜单 ID 列表查询去重后的接口权限（JOIN api 表）。
@@ -70,6 +72,7 @@ func (m *MenuApiMap) ApiPermissionsByMenuIds(menuIds []uint) ([]ApiPermission, e
 	if err != nil {
 		return nil, err
 	}
+	// 只把仍有效且要求接口授权的路由写入权限集合，同一路由和方法按组合去重。
 	var permissions []ApiPermission
 	err = db.Table(m.TableName()+" m").
 		Select("DISTINCT a.route, a.method").
@@ -84,9 +87,9 @@ func (m *MenuApiMap) ApiPermissionsByMenuIds(menuIds []uint) ([]ApiPermission, e
 
 // MenuApiPermission 按菜单分组的接口权限信息。
 type MenuApiPermission struct {
-	MenuId uint
-	Route  string
-	Method string
+	MenuId uint   // 授予该接口权限的菜单 ID
+	Route  string // 接口路由
+	Method string // 接口请求方法
 }
 
 // MenuApiPermissionsByMenuIds 根据菜单 ID 列表查询按菜单分组的接口权限（JOIN api 表）。

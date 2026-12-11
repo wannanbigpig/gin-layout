@@ -14,11 +14,15 @@ import (
 )
 
 const (
-	auditLogBatchSize        = 1000
+	// 每批清理的审计日志最大条数。
+	auditLogBatchSize = 1000
+	// 审计日志允许保留的最短天数。
 	auditLogMinRetentionDays = 7
+	// 未配置时审计日志默认保留的天数。
 	auditLogDefaultRetention = 30
 )
 
+// cleanAuditLogsGetDB 为审计日志清理任务取得数据库连接，测试可替换连接来源。
 var cleanAuditLogsGetDB = model.GetDB
 
 // CleanAuditLogsHandler 清理超过保留天数的 request_logs 和 admin_login_logs 记录。

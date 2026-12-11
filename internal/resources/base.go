@@ -10,18 +10,21 @@ import (
 
 // Resources 定义模型到响应资源的转换接口。
 type Resources[T any, R any] interface {
+	// ToStruct 将一条数据记录转换为对外返回的资源。
 	ToStruct(data T) R
+	// ToCollection 将一页数据记录转换为带分页信息的资源集合。
 	ToCollection(page, perPage int, total int64, data []T) *Collection
 }
 
 // CustomFieldSetter 允许资源在复制基础字段后补充扩展信息。
 type CustomFieldSetter[T any] interface {
+	// SetCustomFields 根据原始记录补充资源上的自定义字段。
 	SetCustomFields(T)
 }
 
 // BaseResources 提供通用的资源转换实现。
 type BaseResources[T any, R any] struct {
-	NewResource func() R
+	NewResource func() R // 为每条记录创建独立响应实例的构造函数
 }
 
 // ToStruct 将单个模型复制为资源结构。
@@ -50,24 +53,29 @@ func ToAnySlice[T any](data []T) []any {
 
 // TreeNode 表示可挂载子节点的树形资源。
 type TreeNode[R any] interface {
+	// SetChildren 将转换后的子节点挂到当前资源节点。
 	SetChildren(children []R)
 }
 
 // Identifiable 表示可参与树构建的节点标识接口。
 type Identifiable interface {
+	// GetID 返回当前树节点的标识。
 	GetID() uint
+	// GetPID 返回当前树节点的父节点标识。
 	GetPID() uint
 }
 
 // TreeResources 定义树形资源的转换接口。
 type TreeResources[T any, R TreeNode[R]] interface {
+	// ToStruct 将一条原始记录转换为树形响应中的节点。
 	ToStruct(data T) R
+	// BuildTree 按记录的 ID 和父 ID 将平面数据组装成资源树。
 	BuildTree(data []T, pidFn func(T) uint, idFn func(T) uint) []R
 }
 
 // TreeResource 提供通用的树形资源转换实现。
 type TreeResource[T any, R TreeNode[R]] struct {
-	NewResource func() R
+	NewResource func() R // 为每条记录创建独立响应实例的构造函数
 }
 
 // ToStruct 将单个模型复制为树形资源节点。
@@ -162,10 +170,10 @@ func toGenericStruct[T any, R any](data T, newFunc func() R) (R, error) {
 
 // Paginate 表示统一分页元数据。
 type Paginate struct {
-	Total       int64 `json:"total"`
-	PerPage     int   `json:"per_page"`
-	CurrentPage int   `json:"current_page"`
-	LastPage    int   `json:"last_page"`
+	Total       int64 `json:"total"`        // 本次筛选条件下的记录总数
+	PerPage     int   `json:"per_page"`     // 每页最多返回的记录数
+	CurrentPage int   `json:"current_page"` // 当前页码，从 1 开始
+	LastPage    int   `json:"last_page"`    // 末页页码，无匹配记录时返回 1
 }
 
 // calculateLastPage 归一化分页参数并计算最后一页。
@@ -191,15 +199,18 @@ func (p *Paginate) calculateLastPage() {
 
 // ResponseCollectionInterface 定义分页集合的基础能力。
 type ResponseCollectionInterface interface {
+	// GetPaginate 返回资源集合的分页信息。
 	GetPaginate() *Paginate
+	// SetPaginate 根据当前页、每页条数和总条数设置集合的分页信息。
 	SetPaginate(page, perPage int, total int64) *Collection
+	// ToCollection 将转换后的数据写入集合并返回该集合。
 	ToCollection(data []any) *Collection
 }
 
 // Collection 表示带分页信息的列表响应。
 type Collection struct {
-	Paginate
-	Data []any `json:"data"`
+	Paginate       // 本页页码、每页条数及记录和页数总计
+	Data     []any `json:"data"` // 本页转换后的记录
 }
 
 // GetPaginate 返回当前集合的分页信息。

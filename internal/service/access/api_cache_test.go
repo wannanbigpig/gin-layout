@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// TestApiRouteCacheServiceDefaultsWithoutDatabase 验证缺少路由元数据且无法回源时，接口名为空并默认要求权限。
 func TestApiRouteCacheServiceDefaultsWithoutDatabase(t *testing.T) {
 	service := newMemoryRouteTestService()
 	service.ResetMetrics()
@@ -29,6 +30,7 @@ func TestApiRouteCacheServiceDefaultsWithoutDatabase(t *testing.T) {
 	}
 }
 
+// TestApiRouteCacheServiceCacheKey 验证路由缓存键由 HTTP 方法和路径组成。
 func TestApiRouteCacheServiceCacheKey(t *testing.T) {
 	service := newMemoryRouteTestService()
 	service.ResetMetrics()
@@ -37,6 +39,7 @@ func TestApiRouteCacheServiceCacheKey(t *testing.T) {
 	}
 }
 
+// TestApiRouteCacheServiceGetRouteInfoSingleflightDeduplicates 验证并发查询同一路由只回源一次，同时按实际请求次数记录缓存未命中。
 func TestApiRouteCacheServiceGetRouteInfoSingleflightDeduplicates(t *testing.T) {
 	service := newMemoryRouteTestService()
 	service.ResetMetrics()
@@ -105,6 +108,7 @@ func TestApiRouteCacheServiceGetRouteInfoSingleflightDeduplicates(t *testing.T) 
 	}
 }
 
+// TestApiRouteCacheServiceResetMetrics 验证重置路由缓存指标后，各项计数和命中率归零。
 func TestApiRouteCacheServiceResetMetrics(t *testing.T) {
 	service := newMemoryRouteTestService()
 	service.ResetMetrics()
@@ -132,6 +136,7 @@ func TestApiRouteCacheServiceResetMetrics(t *testing.T) {
 	}
 }
 
+// TestApiRouteCacheServiceCheckoutRouteIsAuthUsesThreeStateMode 验证三种认证模式中仅权限路由需要检查 API 授权。
 func TestApiRouteCacheServiceCheckoutRouteIsAuthUsesThreeStateMode(t *testing.T) {
 	service := newMemoryRouteTestService()
 	service.configProvider = func() *config.Conf {
@@ -164,6 +169,7 @@ func TestApiRouteCacheServiceCheckoutRouteIsAuthUsesThreeStateMode(t *testing.T)
 	}
 }
 
+// TestRedisContextWithTimeoutHonorsParentDeadline 验证 Redis 查询的截止时间受上层请求的截止时间约束。
 func TestRedisContextWithTimeoutHonorsParentDeadline(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancelParent()

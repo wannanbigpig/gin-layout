@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
@@ -18,10 +21,9 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/sms"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 	utils2 "github.com/wannanbigpig/gin-layout/pkg/utils"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
+// TestAdminUserBuildListCondition 验证管理员列表组合账号、状态和联系方式筛选，并通过用户部门关联表筛选部门。
 func TestAdminUserBuildListCondition(t *testing.T) {
 	status := uint8(1)
 	params := &form.AdminUserList{
@@ -63,6 +65,7 @@ func (f fakeAdminDataScopeFilter) ResolveDepartmentScope(_ context.Context, _ ac
 	return f.scopeAll, f.deptIDs, f.resolveErr
 }
 
+// TestAdminUserDataScopeConditionExecutesWithDepartmentMap 验证按部门范围查询能返回匹配部门的用户，并包含没有部门关联的本人。
 func TestAdminUserDataScopeConditionExecutesWithDepartmentMap(t *testing.T) {
 	previous := newAdminDataScopeFilter
 	newAdminDataScopeFilter = func() adminDataScopeFilter {
@@ -103,6 +106,7 @@ func TestAdminUserDataScopeConditionExecutesWithDepartmentMap(t *testing.T) {
 	}
 }
 
+// TestAdminUserInDataScopeChecksTheTargetRow 验证权限判断针对指定管理员，区分范围内、范围外及本人记录。
 func TestAdminUserInDataScopeChecksTheTargetRow(t *testing.T) {
 	db := setupAdminUserDataScopeSQLiteDB(t)
 	condition := wrapAdminUserDeptScopeCondition("(admin_user_department_map.dept_id IN (?) OR admin_user.id = ?)")
@@ -131,6 +135,7 @@ func TestAdminUserInDataScopeChecksTheTargetRow(t *testing.T) {
 	}
 }
 
+// TestWrapAdminUserDeptScopeConditionKeepsOwnerOutsideExists 验证本人可见条件独立于部门关联查询，保留没有部门关联的本人记录。
 func TestWrapAdminUserDeptScopeConditionKeepsOwnerOutsideExists(t *testing.T) {
 	condition := wrapAdminUserDeptScopeCondition("(admin_user_department_map.dept_id IN (?) OR admin_user.id = ?)")
 	expected := "(EXISTS (SELECT 1 FROM admin_user_department_map WHERE admin_user_department_map.uid = admin_user.id AND admin_user_department_map.dept_id IN (?)) OR admin_user.id = ?)"
@@ -139,6 +144,7 @@ func TestWrapAdminUserDeptScopeConditionKeepsOwnerOutsideExists(t *testing.T) {
 	}
 }
 
+// TestAdminUserRequireDepartmentsInDataScope 验证分配的部门均须在授权范围内，解析权限失败时向上返回错误。
 func TestAdminUserRequireDepartmentsInDataScope(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -201,6 +207,7 @@ func TestAdminUserRequireDepartmentsInDataScope(t *testing.T) {
 	}
 }
 
+// TestAdminUserRequireDepartmentsInDataScopeAllowsEmptyAssignmentWithoutResolving 验证分配空部门列表可以直接通过，无需读取操作者的部门权限。
 func TestAdminUserRequireDepartmentsInDataScopeAllowsEmptyAssignmentWithoutResolving(t *testing.T) {
 	previous := newAdminDataScopeFilter
 	newAdminDataScopeFilter = func() adminDataScopeFilter {
@@ -213,6 +220,7 @@ func TestAdminUserRequireDepartmentsInDataScopeAllowsEmptyAssignmentWithoutResol
 	}
 }
 
+// TestAdminUserMutationRejectsDepartmentOutsideScopeBeforeWrite 验证管理员变更涉及越权部门时在写入前返回授权错误。
 func TestAdminUserMutationRejectsDepartmentOutsideScopeBeforeWrite(t *testing.T) {
 	previous := newAdminDataScopeFilter
 	newAdminDataScopeFilter = func() adminDataScopeFilter {
@@ -262,6 +270,7 @@ func setupAdminUserDataScopeSQLiteDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// TestUniqueUintSlice 验证菜单 ID 去重后保留首次出现的顺序以及零值。
 func TestUniqueUintSlice(t *testing.T) {
 	menuIDs := access.UniqueUintSlice([]uint{2, 5, 2, 0, 5})
 	if len(menuIDs) != 3 {
@@ -272,6 +281,7 @@ func TestUniqueUintSlice(t *testing.T) {
 	}
 }
 
+// TestUserPermissionSyncUserKey 验证用户权限策略以 adminUser 前缀和用户 ID 标识主体。
 func TestUserPermissionSyncUserKey(t *testing.T) {
 	key := access.NewUserPermissionSyncService().UserKey(12)
 	if key != "adminUser:12" {
@@ -279,6 +289,7 @@ func TestUserPermissionSyncUserKey(t *testing.T) {
 	}
 }
 
+// TestAdminUserMenuQuery 验证超级管理员、未分配菜单和已授权菜单用户各自的可见菜单查询条件。
 func TestAdminUserMenuQuery(t *testing.T) {
 	service := NewAdminUserService()
 
@@ -298,6 +309,7 @@ func TestAdminUserMenuQuery(t *testing.T) {
 	}
 }
 
+// TestGetUserMenuInfoTreatsIsSuperAdminAsFullAccess 验证具有超级管理员标记的非默认账号也能看到任务取消菜单。
 func TestGetUserMenuInfoTreatsIsSuperAdminAsFullAccess(t *testing.T) {
 	db := setupAdminUserMenuInfoTestDB(t)
 	adminUserModel := model.NewAdminUsers()
@@ -317,6 +329,7 @@ func TestGetUserMenuInfoTreatsIsSuperAdminAsFullAccess(t *testing.T) {
 	}
 }
 
+// TestAdminUserHandleMutationErrorKeepsBusinessError 验证管理员变更返回的业务错误原样传递。
 func TestAdminUserHandleMutationErrorKeepsBusinessError(t *testing.T) {
 	service := NewAdminUserService()
 	businessErr := e.NewBusinessError(e.FAILURE, "business")
@@ -417,6 +430,7 @@ func menuNodeContainsCode(item *resources.MenuCollectionResources, code string) 
 	return false
 }
 
+// TestAdminUserHandleMutationErrorWrapsPlainError 验证创建管理员遇到普通错误时返回指定的业务错误码和提示。
 func TestAdminUserHandleMutationErrorWrapsPlainError(t *testing.T) {
 	service := NewAdminUserService()
 
@@ -424,27 +438,29 @@ func TestAdminUserHandleMutationErrorWrapsPlainError(t *testing.T) {
 	assertBusinessErrorMessage(t, err, e.CreateUserFailed, "创建用户失败，请重试")
 }
 
-func TestRevokeUserTokensAfterCommitReturnsError(t *testing.T) {
+// TestRevokeUserTokensAfterCommitContinuesOnCacheError 验证一个账号同步缓存失败后仍处理其他账号。
+func TestRevokeUserTokensAfterCommitContinuesOnCacheError(t *testing.T) {
 	service := NewAdminUserService()
-	wantErr := errors.New("revoke failed")
+	calls := 0
 	previous := completeUserTokenRevocationFunc
 	completeUserTokenRevocationFunc = func(*auth.PreparedUserTokenRevocation) error {
-		return wantErr
+		calls++
+		if calls == 1 {
+			return errors.New("revoke failed")
+		}
+		return nil
 	}
 	defer func() {
 		completeUserTokenRevocationFunc = previous
 	}()
 
-	err := service.revokeUserTokensAfterCommit([]userTokenRevocation{{
-		userID:        12,
-		revokedCode:   model.RevokedCodePasswordChangeAdmin,
-		revokedReason: "管理员修改密码",
-	}})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected revoke error %v, got %v", wantErr, err)
+	service.revokeUserTokensAfterCommit([]userTokenRevocation{{userID: 12}, {userID: 13}})
+	if calls != 2 {
+		t.Fatalf("expected both accounts to be synchronized, got %d", calls)
 	}
 }
 
+// TestPrepareUserTokenRevocationUsesSecurityChangeReason 验证预备撤销令牌时传递目标用户和安全变更原因，并保留结果供提交后使用。
 func TestPrepareUserTokenRevocationUsesSecurityChangeReason(t *testing.T) {
 	service := NewAdminUserService()
 	previous := prepareUserTokenRevocationFunc
@@ -465,6 +481,7 @@ func TestPrepareUserTokenRevocationUsesSecurityChangeReason(t *testing.T) {
 	}
 }
 
+// TestAdminUserUpdateValuesOnlyIncludesRequestedColumns 验证只修改昵称时，数据库中的凭证和会话字段不会被覆盖。
 func TestAdminUserUpdateValuesOnlyIncludesRequestedColumns(t *testing.T) {
 	nickname := "new nickname"
 	user := &model.AdminUser{
@@ -530,6 +547,7 @@ func TestAdminUserUpdateValuesOnlyIncludesRequestedColumns(t *testing.T) {
 	}
 }
 
+// TestAdminUserListOptionsDepartmentSelectFields 验证预加载的部门信息保留 ID、名称和父部门 ID。
 func TestAdminUserListOptionsDepartmentSelectFields(t *testing.T) {
 	service := NewAdminUserService()
 	options := service.adminUserListOptions()
@@ -552,6 +570,7 @@ func TestAdminUserListOptionsDepartmentSelectFields(t *testing.T) {
 	}
 }
 
+// TestApplyUpdateFieldsDefaultsCountryCodeWhenPhoneChanges 验证更新手机号且未配置区号时，以中国区号拼接完整号码。
 func TestApplyUpdateFieldsDefaultsCountryCodeWhenPhoneChanges(t *testing.T) {
 	service := NewAdminUserService()
 	phoneNumber := "13800138000"
@@ -573,6 +592,7 @@ func TestApplyUpdateFieldsDefaultsCountryCodeWhenPhoneChanges(t *testing.T) {
 	}
 }
 
+// TestApplyUpdateFieldsPreservesExistingCountryCodeWhenPhoneChanges 验证更换手机号时沿用用户已有区号并重建完整号码。
 func TestApplyUpdateFieldsPreservesExistingCountryCodeWhenPhoneChanges(t *testing.T) {
 	service := NewAdminUserService()
 	phoneNumber := "13800138000"
@@ -596,6 +616,7 @@ func TestApplyUpdateFieldsPreservesExistingCountryCodeWhenPhoneChanges(t *testin
 	}
 }
 
+// TestApplyUpdateFieldsClearsFullPhoneWhenPhoneCleared 验证清除手机号时同步清空带区号的完整号码。
 func TestApplyUpdateFieldsClearsFullPhoneWhenPhoneCleared(t *testing.T) {
 	service := NewAdminUserService()
 	phoneNumber := ""
@@ -620,6 +641,7 @@ func TestApplyUpdateFieldsClearsFullPhoneWhenPhoneCleared(t *testing.T) {
 	}
 }
 
+// TestApplyUpdateFieldsRejectsSuperAdminPasswordChange 验证管理员代改默认超级管理员密码时返回专用业务错误。
 func TestApplyUpdateFieldsRejectsSuperAdminPasswordChange(t *testing.T) {
 	service := NewAdminUserService()
 	password := "new-password"
@@ -638,6 +660,7 @@ func TestApplyUpdateFieldsRejectsSuperAdminPasswordChange(t *testing.T) {
 	assertBusinessErrorMessage(t, err, e.SuperAdminCannotModify, "系统默认超级管理员不允许修改密码")
 }
 
+// TestApplyUpdateFieldsAllowsDefaultSuperAdminSelfPasswordChange 验证默认超级管理员可修改本人密码并保存新密码哈希。
 func TestApplyUpdateFieldsAllowsDefaultSuperAdminSelfPasswordChange(t *testing.T) {
 	service := NewAdminUserService()
 	password := "new-password"
@@ -662,20 +685,22 @@ func TestApplyUpdateFieldsAllowsDefaultSuperAdminSelfPasswordChange(t *testing.T
 	}
 }
 
+// TestProfilePasswordRevocationUsesSelfChangeReason 验证个人修改密码以自助改密原因撤销会话，未改密时跳过撤销。
 func TestProfilePasswordRevocationUsesSelfChangeReason(t *testing.T) {
-	revocation := profilePasswordRevocation(global.SuperAdminId, true)
+	revocation := profileCredentialRevocation(global.SuperAdminId, true, false)
 	if revocation == nil {
 		t.Fatal("expected password change to revoke existing tokens")
 	}
 	if revocation.userID != global.SuperAdminId || revocation.revokedCode != model.RevokedCodePasswordChangeSelf || revocation.revokedReason != "用户自己修改密码" {
 		t.Fatalf("unexpected profile password revocation: %#v", revocation)
 	}
-	if got := profilePasswordRevocation(global.SuperAdminId, false); got != nil {
+	if got := profileCredentialRevocation(global.SuperAdminId, false, false); got != nil {
 		t.Fatalf("expected no revocation without password change, got %#v", got)
 	}
 }
 
-func TestUpdateProfilePasswordVerifiesCurrentPasswordBeforeUpdate(t *testing.T) {
+// TestUpdateProfilePasswordKeepsCommittedResultOnCacheFailure 验证旧密码校验，以及已提交的改密不受黑名单缓存故障影响。
+func TestUpdateProfilePasswordKeepsCommittedResultOnCacheFailure(t *testing.T) {
 	previousSettings := profileSMSSettings
 	profileSMSSettings = func() (sms.Config, error) { return sms.Config{}, nil }
 	defer func() { profileSMSSettings = previousSettings }()
@@ -714,7 +739,7 @@ func TestUpdateProfilePasswordVerifiesCurrentPasswordBeforeUpdate(t *testing.T) 
 	}
 	completeUserTokenRevocationFunc = func(_ *auth.PreparedUserTokenRevocation) error {
 		completeCalls++
-		return nil
+		return errors.New("blacklist Redis unavailable")
 	}
 	defer func() {
 		prepareUserTokenRevocationFunc = previousPrepare
@@ -759,6 +784,7 @@ func TestUpdateProfilePasswordVerifiesCurrentPasswordBeforeUpdate(t *testing.T) 
 	}
 }
 
+// TestUpdateProfileWithoutPasswordDoesNotRequireCurrentPassword 验证普通个人资料编辑无需提供当前密码。
 func TestUpdateProfileWithoutPasswordDoesNotRequireCurrentPassword(t *testing.T) {
 	user := &model.AdminUser{Password: "unused"}
 	params := &form.UpdateProfile{}
@@ -767,6 +793,7 @@ func TestUpdateProfileWithoutPasswordDoesNotRequireCurrentPassword(t *testing.T)
 	}
 }
 
+// TestUpdateProfileRejectsPhoneChange 验证普通资料编辑拒绝修改手机号，并且改密时仍要求当前密码。
 func TestUpdateProfileRejectsPhoneChange(t *testing.T) {
 	changedPhone := "13900139000"
 	params := &form.UpdateProfile{PhoneNumber: &changedPhone}
@@ -786,6 +813,7 @@ func TestUpdateProfileRejectsPhoneChange(t *testing.T) {
 	}
 }
 
+// TestManagedUserUpdateCannotBypassOwnCredentialVerification 验证管理员不能通过用户管理入口绕过本人换号和改密校验。
 func TestManagedUserUpdateCannotBypassOwnCredentialVerification(t *testing.T) {
 	svc := NewAdminUserService()
 	svc.SetAdminUserId(7)
@@ -803,6 +831,7 @@ func TestManagedUserUpdateCannotBypassOwnCredentialVerification(t *testing.T) {
 	}
 }
 
+// TestDefaultSuperAdminProtectionRemainsForDisableAndDelete 验证系统默认超级管理员不能被禁用或删除。
 func TestDefaultSuperAdminProtectionRemainsForDisableAndDelete(t *testing.T) {
 	service := NewAdminUserService()
 	disabled := model.AdminUserStatusDisabled
@@ -824,6 +853,7 @@ func TestDefaultSuperAdminProtectionRemainsForDisableAndDelete(t *testing.T) {
 	assertBusinessErrorMessage(t, err, e.SuperAdminCannotDelete, "系统默认超级管理员不允许删除")
 }
 
+// TestApplyCreateFieldsSetsIsSuperAdmin 验证创建管理员时写入指定的超级管理员标记。
 func TestApplyCreateFieldsSetsIsSuperAdmin(t *testing.T) {
 	service := NewAdminUserService()
 	username := "ops_admin"
@@ -846,6 +876,7 @@ func TestApplyCreateFieldsSetsIsSuperAdmin(t *testing.T) {
 	}
 }
 
+// TestApplyUpdateFieldsSetsIsSuperAdmin 验证编辑管理员时可将超级管理员标记设为启用。
 func TestApplyUpdateFieldsSetsIsSuperAdmin(t *testing.T) {
 	service := NewAdminUserService()
 	isSuperAdmin := global.Yes
@@ -863,6 +894,7 @@ func TestApplyUpdateFieldsSetsIsSuperAdmin(t *testing.T) {
 	}
 }
 
+// TestApplyUpdateFieldsRejectsDefaultSuperAdminFlagRemoval 验证系统默认账号的超级管理员标记不可撤销。
 func TestApplyUpdateFieldsRejectsDefaultSuperAdminFlagRemoval(t *testing.T) {
 	service := NewAdminUserService()
 	isSuperAdmin := global.No
@@ -878,9 +910,10 @@ func TestApplyUpdateFieldsRejectsDefaultSuperAdminFlagRemoval(t *testing.T) {
 		IsSuperAdmin: &isSuperAdmin,
 	})
 
-	assertBusinessErrorMessage(t, err, e.SuperAdminCannotModify, "系统默认超级管理员不允许修改密码")
+	assertBusinessErrorMessage(t, err, e.SuperAdminCannotModify, "默认管理员账号的超级管理员身份不可修改")
 }
 
+// TestAdminUserMutationRejectsSuperAdminFlagChangeByNonSuperAdmin 验证普通管理员没有变更超级管理员标记的权限。
 func TestAdminUserMutationRejectsSuperAdminFlagChangeByNonSuperAdmin(t *testing.T) {
 	service := NewAdminUserService()
 	service.SetAdminUserId(2)
@@ -899,6 +932,7 @@ func TestAdminUserMutationRejectsSuperAdminFlagChangeByNonSuperAdmin(t *testing.
 	assertBusinessErrorMessage(t, err, e.AuthorizationErr, "暂无权限")
 }
 
+// TestAdminUserMutationAllowsSuperAdminFlagChangeBySuperAdmin 验证超级管理员设置该标记时通过权限校验并继续执行后续步骤。
 func TestAdminUserMutationAllowsSuperAdminFlagChangeBySuperAdmin(t *testing.T) {
 	service := NewAdminUserService()
 	service.SetAdminUserId(2)
@@ -938,6 +972,7 @@ func stringPtr(value string) *string {
 	return &value
 }
 
+// TestValidateAvatarFileAllowsRealJPGPNGAndWebP 验证头像校验接受内容有效的 JPEG、PNG 和 WebP 文件。
 func TestValidateAvatarFileAllowsRealJPGPNGAndWebP(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -960,6 +995,7 @@ func TestValidateAvatarFileAllowsRealJPGPNGAndWebP(t *testing.T) {
 	}
 }
 
+// TestValidateAvatarFileRejectsOversizeAvatar 验证超过 2 MB 的头像被拒绝并返回大小限制提示。
 func TestValidateAvatarFileRejectsOversizeAvatar(t *testing.T) {
 	content := append(testJPEGContent(), bytes.Repeat([]byte{0}, int(maxAvatarSize)+1)...)
 	header := newAdminMultipartFileHeader(t, "avatar.jpg", content)
@@ -969,6 +1005,7 @@ func TestValidateAvatarFileRejectsOversizeAvatar(t *testing.T) {
 	assertBusinessErrorMessage(t, err, e.InvalidParameter, "头像大小不能大于2MB")
 }
 
+// TestValidateAvatarFileRejectsGIFAndNonImage 验证 GIF 和文本即使使用图片扩展名也无法通过头像校验。
 func TestValidateAvatarFileRejectsGIFAndNonImage(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1029,6 +1066,7 @@ func testWebPContent() []byte {
 	return []byte{'R', 'I', 'F', 'F', 0x10, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 0x00, 0x00, 0x00, 0x00}
 }
 
+// TestUpdateProfilePersistsExplicitEmptyEmail 验证省略邮箱时保留原值，显式传空时清除数据库中的邮箱。
 func TestUpdateProfilePersistsExplicitEmptyEmail(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {

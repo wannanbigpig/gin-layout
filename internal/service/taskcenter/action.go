@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
 	"uuid"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -23,9 +23,9 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	baseservice "github.com/wannanbigpig/gin-layout/internal/service"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
-	"go.uber.org/zap"
 )
 
+// loadTaskRunByID 按执行记录 ID 读取任务运行信息，供重试和取消操作使用。
 var loadTaskRunByID = func(runID uint) (*model.TaskRun, error) {
 	runModel := model.NewTaskRun()
 	if err := runModel.GetById(runID); err != nil {
@@ -34,6 +34,7 @@ var loadTaskRunByID = func(runID uint) (*model.TaskRun, error) {
 	return runModel, nil
 }
 
+// loadTaskDefinitionByCode 按任务编码读取未删除的任务定义。
 var loadTaskDefinitionByCode = func(taskCode string) (*model.TaskDefinition, error) {
 	definition := model.NewTaskDefinition()
 	if err := definition.GetDetail("code = ? AND deleted_at = 0", taskCode); err != nil {
@@ -42,15 +43,20 @@ var loadTaskDefinitionByCode = func(taskCode string) (*model.TaskDefinition, err
 	return definition, nil
 }
 
+// executeCronHandler 将手动触发或重试的定时任务交给已注册的处理器执行。
 var executeCronHandler = func(ctx context.Context, handler string, payload map[string]any) error {
 	return taskcron.ExecuteHandler(ctx, handler, payload)
 }
 
+// notifyTaskDefinitionChanged 在运行配置更新后发布任务定义变更通知，供调度进程刷新。
 var notifyTaskDefinitionChanged = NotifyTaskDefinitionChanged
 
+// taskLockReleaseTimeout 限制任务操作完成后释放互斥锁的等待时间。
 const taskLockReleaseTimeout = 3 * time.Second
 
+// taskLock 表示任务中心持有的互斥锁，操作结束后由持有方释放。
 type taskLock interface {
+	// Release 释放本次任务操作持有的锁。
 	Release(context.Context) error
 }
 
@@ -70,6 +76,7 @@ var acquireTaskLock = func(ctx context.Context, taskCode string) (taskLock, erro
 	return lock, nil
 }
 
+// releaseTaskLock 为释放任务锁单独设置超时，即使原请求已取消也执行释放。
 func releaseTaskLock(ctx context.Context, lock taskLock, taskCode string) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -83,14 +90,19 @@ func releaseTaskLock(ctx context.Context, lock taskLock, taskCode string) {
 	}
 }
 
+// exportTaskService 提供任务触发、重试和取消所需的导出记录操作。
 type exportTaskService interface {
+	// CreateRecordForTask 为导出任务建立导出记录，布尔值表示任务编码是否属于支持的导出场景。
 	CreateRecordForTask(ctx context.Context, input baseservice.ExportTaskBootstrapInput) (*model.SysExportRecord, bool, error)
+	// HasRecordForTaskRun 检查指定任务执行是否已关联导出记录。
 	HasRecordForTaskRun(ctx context.Context, taskRunID uint) (bool, error)
+	// ReassignTaskRun 将导出记录重新关联到新执行并重置为待处理，返回是否更新了记录。
 	ReassignTaskRun(ctx context.Context, oldTaskRunID, newTaskRunID uint, queueName string) (bool, error)
-	MarkFailed(ctx context.Context, taskRunID uint, taskErr error, executionTokens ...string) error
-	MarkCanceledIfExists(ctx context.Context, taskRunID uint, cancelReason string) error
+	// MarkFailed 记录导出失败原因，可传执行令牌限定允许更新的执行。
+	MarkFailed(ctx context.Context, taskRunID uint, status uint8, taskErr error, executionTokens ...string) error
 }
 
+// newExportTaskService 创建导出服务，供任务重试和取消时同步关联的导出记录。
 var newExportTaskService = func() exportTaskService {
 	return baseservice.NewExportCenterService()
 }
@@ -112,7 +124,7 @@ func (s *TaskCenterService) TriggerTask(ctx context.Context, params *form.TaskTr
 	if definition.Status != 1 {
 		return nil, e.NewBusinessError(e.InvalidParameter, "任务已停用，无法触发")
 	}
-	if definition.AllowManual != 1 {
+	if definition.AllowManual != 1 || IsExportTaskCode(taskCode) {
 		return nil, e.NewBusinessError(e.InvalidParameter, "任务不允许手动触发")
 	}
 	if definition.IsHighRisk == model.TaskHighRisk && strings.TrimSpace(params.Confirm) == "" {
@@ -152,7 +164,7 @@ func (s *TaskCenterService) UpdateTaskRecordPolicy(ctx context.Context, params *
 		return nil, err
 	}
 	updates := map[string]any{
-		"record_success_mode":             strings.TrimSpace(params.RecordSuccessMode),
+		"record_success_mode":             params.RecordSuccessMode,
 		"record_success_rate":             params.RecordSuccessRate,
 		"record_success_interval_seconds": params.RecordSuccessIntervalSeconds,
 		"record_detail_on_manual":         params.RecordDetailOnManual,
@@ -163,7 +175,7 @@ func (s *TaskCenterService) UpdateTaskRecordPolicy(ctx context.Context, params *
 		Updates(updates).Error; err != nil {
 		return nil, err
 	}
-	definition.RecordSuccessMode = strings.TrimSpace(params.RecordSuccessMode)
+	definition.RecordSuccessMode = params.RecordSuccessMode
 	definition.RecordSuccessRate = params.RecordSuccessRate
 	definition.RecordSuccessIntervalSeconds = params.RecordSuccessIntervalSeconds
 	definition.RecordDetailOnManual = params.RecordDetailOnManual
@@ -189,6 +201,9 @@ func (s *TaskCenterService) UpdateTaskOperationConfig(ctx context.Context, param
 	db, err := s.dbOrDefault()
 	if err != nil {
 		return nil, err
+	}
+	if IsExportTaskCode(taskCode) && params.AllowManual == model.TaskManualAllowed {
+		return nil, e.NewBusinessError(e.InvalidParameter, "请从对应业务页面发起导出")
 	}
 	updates := map[string]any{
 		"status":       params.Status,
@@ -230,6 +245,7 @@ func (s *TaskCenterService) UpdateTaskOperationConfig(ctx context.Context, param
 	return resources.NewTaskDefinitionTransformer().ToStruct(definition), nil
 }
 
+// triggerAsyncTask 手动触发异步任务，确定目标队列并记录本次执行。
 func (s *TaskCenterService) triggerAsyncTask(ctx context.Context, definition *model.TaskDefinition, params *form.TaskTriggerForm, triggerUserID uint, triggerAccount string) (map[string]any, error) {
 	queueName := strings.TrimSpace(params.Queue)
 	if queueName == "" {
@@ -269,17 +285,7 @@ func (s *TaskCenterService) triggerAsyncTask(ctx context.Context, definition *mo
 		return nil, err
 	}
 
-	// 导出类任务使用保守的重试和超时限制，避免卡住的任务永久占用并发槽；
-	// 其他任务由 Asynq 默认策略处理（25 次重试、无超时）。
-	options := []queue.JobOption{queue.WithTaskID(taskID)}
-	if isExportTaskCode(definition.Code) {
-		options = append(options,
-			queue.WithMaxRetry(2),
-			queue.WithTimeout(5*time.Minute),
-			queue.WithRetention(24*time.Hour),
-		)
-	}
-	jobInfo, publishErr := queue.PublishJSON(ctx, definition.Code, queueName, payload, options...)
+	jobInfo, publishErr := queue.PublishJSON(ctx, definition.Code, queueName, payload, queue.WithTaskID(taskID))
 	if publishErr != nil {
 		finishErr := recorder.Finish(ctx, run, RunFinish{
 			Status: model.TaskRunStatusFailed,
@@ -304,6 +310,7 @@ func (s *TaskCenterService) triggerAsyncTask(ctx context.Context, definition *mo
 	}, nil
 }
 
+// triggerCronTask 按任务定义调用定时任务处理器，并记录手动触发的执行结果。
 func (s *TaskCenterService) triggerCronTask(ctx context.Context, definition *model.TaskDefinition, params *form.TaskTriggerForm, triggerUserID uint, triggerAccount string) (map[string]any, error) {
 	if strings.TrimSpace(definition.Handler) == "" {
 		return nil, e.NewBusinessError(e.InvalidParameter, "cron 任务处理器未配置")
@@ -381,7 +388,7 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 	if runModel == nil || runModel.ID == 0 {
 		return nil, e.NewBusinessError(e.NotFound)
 	}
-	if !isTaskRunRetryableStatus(runModel.Status) {
+	if !model.IsFailedTaskStatus(runModel.Status) {
 		return nil, e.NewBusinessError(e.InvalidParameter, "仅失败、超时或中断任务允许重试")
 	}
 	if strings.TrimSpace(runModel.TaskCode) == "" {
@@ -417,7 +424,11 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 
 	payloadAny := map[string]any{}
 	if strings.TrimSpace(runModel.Payload) != "" {
-		if err := json.Unmarshal([]byte(runModel.Payload), &payloadAny); err != nil {
+		decoder := json.NewDecoder(strings.NewReader(runModel.Payload))
+		if runModel.Kind == model.TaskKindAsync {
+			decoder.UseNumber()
+		}
+		if !json.Valid([]byte(runModel.Payload)) || decoder.Decode(&payloadAny) != nil || payloadAny == nil {
 			return nil, e.NewBusinessError(e.InvalidParameter, "任务 payload 非法，无法重试")
 		}
 	}
@@ -431,7 +442,7 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 	rawPayload, _ := json.Marshal(payloadAny)
 
 	exportService := newExportTaskService()
-	shouldUpdateExportRecord := isExportTaskCode(runModel.TaskCode)
+	shouldUpdateExportRecord := IsExportTaskCode(runModel.TaskCode)
 	if shouldUpdateExportRecord {
 		exists, err := exportService.HasRecordForTaskRun(ctx, runModel.ID)
 		if err != nil {
@@ -477,7 +488,9 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 	}
 
 	options := []queue.JobOption{queue.WithTaskID(taskID)}
-	if runModel.MaxRetry > 0 {
+	if shouldUpdateExportRecord {
+		options = queue.ExportJobOptions(taskID)
+	} else if runModel.MaxRetry > 0 {
 		options = append(options, queue.WithMaxRetry(runModel.MaxRetry))
 	}
 	jobInfo, publishErr := queue.PublishJSON(ctx, runModel.TaskCode, queueName, payloadAny, options...)
@@ -492,7 +505,7 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 				zap.Error(finishErr))
 		}
 		if shouldUpdateExportRecord {
-			_ = exportService.MarkFailed(ctx, retryRun.ID, publishErr)
+			_ = exportService.MarkFailed(ctx, retryRun.ID, model.TaskRunStatusFailed, publishErr)
 		}
 		if errors.Is(publishErr, queue.ErrPublisherUnavailable) {
 			return nil, e.NewBusinessError(e.ServiceDependencyNotReady, "队列未启用或未就绪")
@@ -511,6 +524,7 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 	}, nil
 }
 
+// retryCronTask 重新执行指定定时任务，将本次运行与原有重试链关联。
 func (s *TaskCenterService) retryCronTask(ctx context.Context, definition *model.TaskDefinition, original, queued *model.TaskRun, retrySeq int, taskID string, payload map[string]any, userID uint, account string) (map[string]any, error) {
 	recorder := NewRunRecorder()
 	run, err := recorder.Start(ctx, RunStart{
@@ -552,6 +566,7 @@ func (s *TaskCenterService) retryCronTask(ctx context.Context, definition *model
 	}, nil
 }
 
+// enqueueRetryRunWithChainGuard 协调同一重试链上的并发操作，校验后创建排队中的重试记录。
 func (s *TaskCenterService) enqueueRetryRunWithChainGuard(ctx context.Context, runModel *model.TaskRun, definition *model.TaskDefinition, rootRunID uint, queueName string, rawPayload []byte, triggerUserID uint, triggerAccount string) (*model.TaskRun, int, string, error) {
 	db, dbErr := s.dbOrDefault()
 	if dbErr != nil {
@@ -587,6 +602,7 @@ func (s *TaskCenterService) enqueueRetryRunWithChainGuard(ctx context.Context, r
 	return retryRun, retrySeq, taskID, nil
 }
 
+// enqueueRetryRunAfterChainCheck 读取并检查重试链的当前状态，分配重试序号并记录新运行。
 func enqueueRetryRunAfterChainCheck(ctx context.Context, db *gorm.DB, recorder Recorder, runModel *model.TaskRun, definition *model.TaskDefinition, rootRunID uint, queueName string, rawPayload []byte, triggerUserID uint, triggerAccount string) (*model.TaskRun, int, string, error) {
 	summary, err := loadTaskRetryChainSummary(ctx, db, rootRunID)
 	if err != nil {
@@ -620,84 +636,4 @@ func enqueueRetryRunAfterChainCheck(ctx context.Context, db *gorm.DB, recorder R
 		return nil, 0, "", err
 	}
 	return retryRun, retrySeq, taskID, nil
-}
-
-// CancelTask 取消待执行或执行中的异步任务。
-func (s *TaskCenterService) CancelTask(ctx context.Context, runID uint, triggerUserID uint, triggerAccount string, cancelReason string) (map[string]any, error) {
-	runModel, err := loadTaskRunByID(runID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, e.NewBusinessError(e.NotFound)
-		}
-		return nil, err
-	}
-	if runModel == nil || runModel.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
-	}
-
-	if runModel.Kind != model.TaskKindAsync {
-		return nil, e.NewBusinessError(e.InvalidParameter, "仅异步任务支持取消")
-	}
-	if strings.TrimSpace(runModel.SourceID) == "" {
-		return nil, e.NewBusinessError(e.InvalidParameter, "任务缺少 source_id，无法取消")
-	}
-	switch runModel.Status {
-	case model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusCanceled:
-		return nil, e.NewBusinessError(e.InvalidParameter, "已结束任务不支持取消")
-	case model.TaskRunStatusPending, model.TaskRunStatusRetrying, model.TaskRunStatusRunning:
-		// 允许取消
-	default:
-		return nil, e.NewBusinessError(e.InvalidParameter, "当前任务状态不支持取消")
-	}
-
-	queueName := strings.TrimSpace(runModel.Queue)
-	if queueName == "" {
-		queueName = queue.DefaultQueue
-	}
-
-	var cancelErr error
-	if runModel.Status == model.TaskRunStatusRunning {
-		cancelErr = queue.CancelProcessing(ctx, runModel.SourceID)
-	} else {
-		cancelErr = queue.DeleteTask(ctx, queueName, runModel.SourceID)
-	}
-	if cancelErr != nil {
-		if errors.Is(cancelErr, queue.ErrInspectorUnavailable) {
-			return nil, e.NewBusinessError(e.ServiceDependencyNotReady, "队列未启用或未就绪")
-		}
-		if errors.Is(cancelErr, queue.ErrTaskNotFound) || errors.Is(cancelErr, queue.ErrQueueNotFound) {
-			return nil, e.NewBusinessError(e.NotFound, "队列任务不存在或已结束")
-		}
-		return nil, e.NewBusinessError(e.ServerErr, "任务取消失败")
-	}
-
-	runModel.Status = model.TaskRunStatusCanceled
-	if err := NewRunRecorder().Finish(ctx, runModel, RunFinish{
-		Status:            model.TaskRunStatusCanceled,
-		CanceledBy:        triggerUserID,
-		CanceledByAccount: triggerAccount,
-		CancelReason:      strings.TrimSpace(cancelReason),
-	}); err != nil {
-		if errors.Is(err, ErrTaskRunStatusChanged) {
-			return nil, e.NewBusinessError(e.InvalidParameter, "任务已完成或状态已变化，无法取消")
-		}
-		return nil, err
-	}
-	if err := newExportTaskService().MarkCanceledIfExists(ctx, runModel.ID, cancelReason); err != nil {
-		log.Logger.Warn("取消任务后同步导出记录失败",
-			zap.Uint("run_id", runModel.ID),
-			zap.Error(err))
-	}
-
-	result := map[string]any{
-		"run_id":              runModel.ID,
-		"task_id":             runModel.SourceID,
-		"status":              model.TaskRunStatusCanceled,
-		"canceled_by":         triggerUserID,
-		"canceled_by_account": triggerAccount,
-	}
-	if strings.TrimSpace(cancelReason) != "" {
-		result["cancel_reason"] = strings.TrimSpace(cancelReason)
-	}
-	return result, nil
 }

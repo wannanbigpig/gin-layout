@@ -62,12 +62,9 @@ func (s *MenuService) Delete(id uint) error {
 	if err != nil {
 		return err
 	}
-	affectedUserIDs, err := access.NewAffectedUsersResolver().Resolve(access.PermissionChangeScope{MenuIDs: []uint{id}})
-	if err != nil {
-		return err
-	}
+	var affectedUserIDs []uint
 	coordinator := access.NewPermissionSyncCoordinator()
-	err = access.RunInTransaction(db, func(tx *gorm.DB) error {
+	err = access.RunPermissionTransaction(db, func(tx *gorm.DB) error {
 		menu.SetDB(tx)
 		// 事务内加 FOR UPDATE 排他行锁并重检，防止并发添加子节点导致的 TOCTOU 孤儿数据风险
 		var current model.Menu
@@ -85,7 +82,12 @@ func (s *MenuService) Delete(id uint) error {
 			return e.NewBusinessError(e.MenuHasChildren)
 		}
 
-		parentID := menu.Pid
+		var err error
+		affectedUserIDs, err = access.NewAffectedUsersResolver().Resolve(access.PermissionChangeScope{MenuIDs: []uint{id}}, tx)
+		if err != nil {
+			return err
+		}
+		parentID := current.Pid
 		menuApiMap := model.NewMenuApiMap()
 		menuApiMap.SetDB(tx)
 		if err := menuApiMap.DeleteWhere("menu_id = ?", id); err != nil {
@@ -134,6 +136,7 @@ func (s *MenuService) Detail(id uint, _ string) (any, error) {
 	return resources.NewMenuTransformer().ToStructWithTitles(menu, "", titleI18n), nil
 }
 
+// buildListCondition 根据菜单列表请求构造查询条件，并按调用方要求纳入状态筛选。
 func (s *MenuService) buildListCondition(params *form.ListMenu, includeStatus bool) (string, []any) {
 	qb := query_builder.New()
 	if params.Keyword != "" {
@@ -146,6 +149,7 @@ func (s *MenuService) buildListCondition(params *form.ListMenu, includeStatus bo
 	return qb.Build()
 }
 
+// loadLocalizedTitles 批量读取菜单的本地化标题，供列表按请求语言展示。
 func (s *MenuService) loadLocalizedTitles(menus []*model.Menu, locale string) (map[uint]string, error) {
 	menuIDs := make([]uint, 0, len(menus))
 	for _, menu := range menus {
@@ -160,6 +164,7 @@ func (s *MenuService) loadLocalizedTitles(menus []*model.Menu, locale string) (m
 	return model.NewMenuI18n().LocalizedTitleMapByMenuIDs(menuIDs, menuLocalePriority(locale))
 }
 
+// menuLocalePriority 返回菜单标题的语言选择顺序，优先请求语言，再回退到中文和英文。
 func menuLocalePriority(locale string) []string {
 	return []string{
 		i18n.NormalizeLocale(locale),

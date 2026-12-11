@@ -2,11 +2,12 @@ package model
 
 // AdminUserRoleMap 管理员用户角色关系表
 type AdminUserRoleMap struct {
-	BaseModel
-	Uid    uint `json:"uid"`     // admin_user用户ID
-	RoleId uint `json:"role_id"` // RoleID
+	BaseModel      // 记录主键、创建及更新时间
+	Uid       uint `json:"uid"`     // 关联管理员 ID，对应 admin_user.id
+	RoleId    uint `json:"role_id"` // 关联角色 ID，对应 role.id
 }
 
+// NewAdminUserRoleMap 创建管理员直接角色关联模型，并将通用模型方法绑定到该实例。
 func NewAdminUserRoleMap() *AdminUserRoleMap {
 	return BindModel(&AdminUserRoleMap{})
 }
@@ -16,6 +17,7 @@ func (m *AdminUserRoleMap) TableName() string {
 	return "admin_user_role_map"
 }
 
+// CreateBatch 批量保存管理员与角色的直接关联。
 func (m *AdminUserRoleMap) CreateBatch(mappings []*AdminUserRoleMap) error {
 	db, err := m.GetDB()
 	if err != nil {
@@ -63,9 +65,10 @@ func (m *AdminUserRoleMap) UserRoleMapByUids(uids []uint) (map[uint][]uint, erro
 	if err != nil {
 		return nil, err
 	}
+	// row 只读取管理员与其直接绑定角色的关联 ID，供批量查询分组。
 	type row struct {
-		Uid    uint
-		RoleId uint
+		Uid    uint // 直接绑定关系所属的管理员 ID
+		RoleId uint // 直接绑定关系所涉及的角色 ID
 	}
 	var rows []row
 	if err := db.Table(m.TableName()).Select("uid,role_id").Where("uid IN ?", uids).Scan(&rows).Error; err != nil {

@@ -12,7 +12,7 @@ import (
 
 // ApiController API权限控制器
 type ApiController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewApiController 创建API控制器实例
@@ -49,7 +49,7 @@ func (api ApiController) Options(c *gin.Context) {
 		return
 	}
 
-	result, err := api_permission.NewApiService().Options(params.Keyword, params.IsAuth, middleware.LocaleFromContext(c))
+	result, err := api_permission.NewApiService().Options(params, middleware.LocaleFromContext(c))
 	if err != nil {
 		api.Err(c, err)
 		return

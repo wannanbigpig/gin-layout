@@ -1,6 +1,7 @@
 package asynqx
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -99,5 +100,67 @@ func TestInspectorGetAllQueueStatsReturnsUnavailableWhenNil(t *testing.T) {
 	_, err := i.GetAllQueueStats(nil)
 	if !errors.Is(err, queue.ErrInspectorUnavailable) {
 		t.Fatalf("expected ErrInspectorUnavailable, got %v", err)
+	}
+}
+
+type activeTaskInspector struct {
+	inspectorBackend
+	task *asynq.TaskInfo
+}
+
+func (i activeTaskInspector) GetTaskInfo(queueName, taskID string) (*asynq.TaskInfo, error) {
+	if queueName != "app:default" || taskID != "existing" {
+		return nil, asynq.ErrTaskNotFound
+	}
+	return i.task, nil
+}
+
+// TestInspectorGetActiveTaskAttemptRequiresMatchingDelivery 验证活跃确认限定命名空间、任务类型和 Worker 租约。
+func TestInspectorGetActiveTaskAttemptRequiresMatchingDelivery(t *testing.T) {
+	for _, tt := range []struct {
+		name, taskType string
+		state          asynq.TaskState
+		orphaned       bool
+		want           int
+	}{
+		{name: "active", taskType: "test:work", state: asynq.TaskStateActive, want: 3},
+		{name: "wrong type", taskType: "test:other", state: asynq.TaskStateActive},
+		{name: "queued", taskType: "test:work", state: asynq.TaskStatePending},
+		{name: "orphaned", taskType: "test:work", state: asynq.TaskStateActive, orphaned: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			i := &inspector{namespace: "app", raw: activeTaskInspector{task: &asynq.TaskInfo{
+				Type: tt.taskType, State: tt.state, IsOrphaned: tt.orphaned, Retried: 2,
+			}}}
+			got, err := i.GetActiveTaskAttempt(context.Background(), "default", "existing", "test:work")
+			if err != nil || got != tt.want {
+				t.Fatalf("attempt=%d err=%v, want %d", got, err, tt.want)
+			}
+		})
+	}
+}
+
+type partialInspector struct {
+	namespaceInspector
+	failure error
+}
+
+func (i partialInspector) GetQueueInfo(name string) (*asynq.QueueInfo, error) {
+	if name == "default" {
+		return nil, i.failure
+	}
+	return i.namespaceInspector.GetQueueInfo(name)
+}
+
+func TestQueueStatsDistinguishDisappearedQueueFromReadError(t *testing.T) {
+	readErr := errors.New("read failed")
+	for _, err := range []error{asynq.ErrQueueNotFound, readErr} {
+		stats, got := (&inspector{raw: partialInspector{failure: err}}).GetAllQueueStats(context.Background())
+		if err == readErr && (!errors.Is(got, readErr) || stats != nil) {
+			t.Fatalf("expected failed snapshot: %v, %v", stats, got)
+		}
+		if err == asynq.ErrQueueNotFound && (got != nil || len(stats) != 3) {
+			t.Fatalf("expected remaining queues: %v, %v", stats, got)
+		}
 	}
 }

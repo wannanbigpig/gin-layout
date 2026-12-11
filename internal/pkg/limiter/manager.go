@@ -10,15 +10,17 @@ import (
 
 // Manager 管理运行时的 Limiter Driver，支持配置热更时原子切换。
 type Manager struct {
-	mu           sync.RWMutex
-	driverType   string
-	activeDriver Driver
-	memoryDriver *MemoryDriver
-	redisClient  func() redis.Cmdable
+	mu           sync.RWMutex         // 保护限流驱动及 Redis 客户端来源的切换
+	driverType   string               // memory=进程内限流，redis=跨实例共享限流
+	activeDriver Driver               // 当前处理限流判断的驱动
+	memoryDriver *MemoryDriver        // 切换回内存模式时复用的驱动
+	redisClient  func() redis.Cmdable // 重建 Redis 限流驱动时取得客户端
 }
 
 var (
-	defaultManager     *Manager
+	// defaultManager 全进程共享的限流管理器，初始使用内存驱动。
+	defaultManager *Manager
+	// defaultManagerOnce 保证并发首次调用 DefaultManager 时只创建一个管理器。
 	defaultManagerOnce sync.Once
 )
 

@@ -8,6 +8,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestAdminUserCreateRequiresUsername 验证创建管理员时缺少用户名会返回必填错误。
 func TestAdminUserCreateRequiresUsername(t *testing.T) {
 	service := NewAdminUserService()
 	nickname := "nick"
@@ -19,6 +20,7 @@ func TestAdminUserCreateRequiresUsername(t *testing.T) {
 	assertBusinessErrorMessage(t, err, e.UsernameRequired, "用户名必填")
 }
 
+// TestAdminUserCreateRequiresNickname 验证创建管理员时缺少昵称会返回必填错误。
 func TestAdminUserCreateRequiresNickname(t *testing.T) {
 	service := NewAdminUserService()
 	username := "admin"
@@ -32,6 +34,7 @@ func TestAdminUserCreateRequiresNickname(t *testing.T) {
 	assertBusinessErrorMessage(t, err, e.NicknameRequired, "昵称必填")
 }
 
+// TestAdminUserCreateRequiresPassword 验证创建管理员时缺少密码会返回必填错误。
 func TestAdminUserCreateRequiresPassword(t *testing.T) {
 	service := NewAdminUserService()
 	username := "admin"

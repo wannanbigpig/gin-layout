@@ -1,12 +1,13 @@
 package model
 
-// RoleDataScopeDept 角色数据权限部门关联表
+// RoleDataScopeDept 保存自定义数据权限（data_scope=5）下角色可访问的部门。
 type RoleDataScopeDept struct {
-	BaseModel
-	RoleId uint `json:"role_id" gorm:"column:role_id;type:int unsigned;not null;default:0;comment:角色ID"`
-	DeptId uint `json:"dept_id" gorm:"column:dept_id;type:int unsigned;not null;default:0;comment:部门ID"`
+	BaseModel      // 记录主键、创建及更新时间
+	RoleId    uint `json:"role_id" gorm:"column:role_id;type:int unsigned;not null;default:0;comment:角色ID"` // 角色ID
+	DeptId    uint `json:"dept_id" gorm:"column:dept_id;type:int unsigned;not null;default:0;comment:部门ID"` // 部门ID
 }
 
+// NewRoleDataScopeDept 创建角色自定义数据范围的部门关联模型，并将通用模型方法绑定到该实例。
 func NewRoleDataScopeDept() *RoleDataScopeDept {
 	return BindModel(&RoleDataScopeDept{})
 }
@@ -16,6 +17,7 @@ func (m *RoleDataScopeDept) TableName() string {
 	return "role_data_scope_dept"
 }
 
+// CreateBatch 批量保存角色自定义数据范围所包含的部门。
 func (m *RoleDataScopeDept) CreateBatch(mappings []*RoleDataScopeDept) error {
 	db, err := m.GetDB()
 	if err != nil {

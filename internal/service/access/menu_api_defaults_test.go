@@ -10,6 +10,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestNewMenuAPIDefaultsServiceUsesIsolatedDefaultBindings 验证各服务实例独立持有默认绑定，修改其中一个不会影响其他实例。
 func TestNewMenuAPIDefaultsServiceUsesIsolatedDefaultBindings(t *testing.T) {
 	first := NewMenuAPIDefaultsService()
 	second := NewMenuAPIDefaultsService()
@@ -25,6 +26,7 @@ func TestNewMenuAPIDefaultsServiceUsesIsolatedDefaultBindings(t *testing.T) {
 	}
 }
 
+// TestNewMenuAPIDefaultsServiceWithDepsClonesBindings 验证服务复制传入的绑定列表，防止外部修改影响权限配置。
 func TestNewMenuAPIDefaultsServiceWithDepsClonesBindings(t *testing.T) {
 	customBindings := []defaultMenuAPIBinding{
 		{MenuCode: "menu:test", Route: "/custom", Method: "GET"},
@@ -40,6 +42,7 @@ func TestNewMenuAPIDefaultsServiceWithDepsClonesBindings(t *testing.T) {
 	}
 }
 
+// TestNewMenuAPIDefaultsServiceWithDepsAllowsEmptyBindings 验证显式传入空绑定列表时服务保持空配置。
 func TestNewMenuAPIDefaultsServiceWithDepsAllowsEmptyBindings(t *testing.T) {
 	service := NewMenuAPIDefaultsServiceWithDeps(MenuAPIDefaultsServiceDeps{
 		Bindings: []defaultMenuAPIBinding{},
@@ -50,6 +53,7 @@ func TestNewMenuAPIDefaultsServiceWithDepsAllowsEmptyBindings(t *testing.T) {
 	}
 }
 
+// TestDefaultMenuAPIBindingsCoverManagementRoutes 验证管理端指定的接口具备默认菜单权限绑定。
 func TestDefaultMenuAPIBindingsCoverManagementRoutes(t *testing.T) {
 	service := NewMenuAPIDefaultsService()
 	bindingSet := make(map[string]struct{}, len(service.bindings))
@@ -90,6 +94,7 @@ func TestDefaultMenuAPIBindingsCoverManagementRoutes(t *testing.T) {
 	}
 }
 
+// TestPersonalExportRoutesAreNotBoundToOperationsPermissions 验证个人导出记录列表和详情均不绑定运维菜单权限。
 func TestPersonalExportRoutesAreNotBoundToOperationsPermissions(t *testing.T) {
 	for _, binding := range NewMenuAPIDefaultsService().bindings {
 		if binding.Route == "/admin/v1/system/export/list" || binding.Route == "/admin/v1/system/export/detail" {
@@ -98,6 +103,7 @@ func TestPersonalExportRoutesAreNotBoundToOperationsPermissions(t *testing.T) {
 	}
 }
 
+// TestDefaultMenuAPIBindingsPutFolderDeleteUnderDeletePermission 验证文件夹删除接口仅绑定文件删除权限。
 func TestDefaultMenuAPIBindingsPutFolderDeleteUnderDeletePermission(t *testing.T) {
 	service := NewMenuAPIDefaultsService()
 	var menuCodes []string
@@ -112,6 +118,24 @@ func TestDefaultMenuAPIBindingsPutFolderDeleteUnderDeletePermission(t *testing.T
 	}
 }
 
+func TestDefaultMenuAPIBindingsKeepArticleSubmitAndImmediatePublicationSeparate(t *testing.T) {
+	for path, code := range map[string]string{
+		"/admin/v1/article/submit":              "article:submit",
+		"/admin/v1/article/publish-immediately": "article:publishImmediately",
+	} {
+		var menuCodes []string
+		for _, binding := range defaultMenuAPIBindings() {
+			if binding.Route == path && binding.Method == http.MethodPost {
+				menuCodes = append(menuCodes, binding.MenuCode)
+			}
+		}
+		if len(menuCodes) != 1 || menuCodes[0] != code {
+			t.Errorf("expected %s to bind only %s, got %v", path, code, menuCodes)
+		}
+	}
+}
+
+// TestDefaultMenuAPIBindingsPutTaskStatsUnderStatsPermission 验证任务统计和趋势接口均仅绑定任务统计权限。
 func TestDefaultMenuAPIBindingsPutTaskStatsUnderStatsPermission(t *testing.T) {
 	service := NewMenuAPIDefaultsService()
 	want := map[string]string{
@@ -132,6 +156,7 @@ func TestDefaultMenuAPIBindingsPutTaskStatsUnderStatsPermission(t *testing.T) {
 	}
 }
 
+// TestDefaultMenuAPIBindingsPutRefreshMenuPermissionsUnderDedicatedPermission 验证全量刷新菜单权限的接口仅绑定专用刷新权限。
 func TestDefaultMenuAPIBindingsPutRefreshMenuPermissionsUnderDedicatedPermission(t *testing.T) {
 	service := NewMenuAPIDefaultsService()
 	var menuCodes []string
@@ -146,6 +171,7 @@ func TestDefaultMenuAPIBindingsPutRefreshMenuPermissionsUnderDedicatedPermission
 	}
 }
 
+// TestCollectMenuAPIBindingKeysKeepsUniqueValues 验证从绑定中提取的菜单编码、路由和 HTTP 方法分别去重。
 func TestCollectMenuAPIBindingKeysKeepsUniqueValues(t *testing.T) {
 	bindings := []defaultMenuAPIBinding{
 		{MenuCode: "menu:list", Route: "/admin/v1/menu/list", Method: http.MethodGet},
@@ -166,6 +192,7 @@ func TestCollectMenuAPIBindingKeysKeepsUniqueValues(t *testing.T) {
 	}
 }
 
+// TestBuildDefaultMenuAPIMappingsSkipsMissingTargets 验证仅为能匹配到菜单和 API 的默认绑定生成关联记录。
 func TestBuildDefaultMenuAPIMappingsSkipsMissingTargets(t *testing.T) {
 	bindings := []defaultMenuAPIBinding{
 		{MenuCode: "menu:list", Route: "/admin/v1/menu/list", Method: http.MethodGet},
@@ -192,6 +219,7 @@ func TestBuildDefaultMenuAPIMappingsSkipsMissingTargets(t *testing.T) {
 	}
 }
 
+// TestMenuAPIDefaultsSyncReconcilesDefaultRows 验证同步时补上新的默认绑定、移除过期默认绑定并保留手动绑定。
 func TestMenuAPIDefaultsSyncReconcilesDefaultRows(t *testing.T) {
 	db := newMenuAPIDefaultsTestDB(t)
 	execMenuAPITestSQL(t, db, "INSERT INTO menu (id, code, deleted_at) VALUES (1, 'old:button', 0), (2, 'new:button', 0), (3, 'manual:button', 0)")

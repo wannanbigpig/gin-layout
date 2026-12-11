@@ -38,6 +38,7 @@ func CalculateChanges[T comparable](existingIds, ids []T) (toDelete, toAdd, rema
 // RandString 生成长度为 n 的随机字符串。使用 crypto/rand 保证并发安全且不可预测，
 // 通过拒绝采样消除取模偏置，适用于 token、文件名等需要避免碰撞的场景。
 func RandString(n int) string {
+	// 随机串只包含 ASCII 大小写字母和数字，可直接用作文件名或令牌片段。
 	const letterBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	if n <= 0 {
 		return ""
@@ -78,6 +79,7 @@ func TrimPrefixAndSuffixAND(s string) string {
 	return s
 }
 
+// trimLeadingAND 移除条件片段开头独立的 AND 连接词。
 func trimLeadingAND(s string) string {
 	if len(s) < 3 || !strings.EqualFold(s[:3], "and") {
 		return s
@@ -91,6 +93,7 @@ func trimLeadingAND(s string) string {
 	return strings.TrimSpace(s[3:])
 }
 
+// trimTrailingAND 移除条件片段结尾独立的 AND 连接词。
 func trimTrailingAND(s string) string {
 	if len(s) < 3 || !strings.EqualFold(s[len(s)-3:], "and") {
 		return s
@@ -104,6 +107,7 @@ func trimTrailingAND(s string) string {
 	return strings.TrimSpace(s[:len(s)-3])
 }
 
+// isSQLConditionBoundary 判断字符是否构成 SQL 条件连接词的边界。
 func isSQLConditionBoundary(ch rune) bool {
 	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
 }

@@ -8,7 +8,7 @@ import (
 
 // DemoController Demo控制器
 type DemoController struct {
-	Api
+	Api // 复用控制器的统一响应方法。
 }
 
 // NewDemoController 创建Demo控制器实例

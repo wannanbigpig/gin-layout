@@ -15,6 +15,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/queue/asynqx"
 )
 
+// Cmd 启动消费异步队列任务的 worker 进程。
 var Cmd = bootstrapx.WrapCommand(&cobra.Command{
 	Use:     "worker",
 	Short:   "Start async worker",
@@ -24,6 +25,7 @@ var Cmd = bootstrapx.WrapCommand(&cobra.Command{
 	},
 }, bootstrapx.Requirements{Data: true, Cache: true})
 
+// run 根据队列配置启动任务消费者，并在停机时等待消费者退出。
 func run() error {
 	cfg := config.GetConfig()
 	if cfg == nil {

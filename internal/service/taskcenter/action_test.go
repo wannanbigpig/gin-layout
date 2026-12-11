@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -51,10 +52,6 @@ type stubExportTaskService struct {
 		taskRunID uint
 		taskErr   error
 	}
-	markCanceledInputs []struct {
-		taskRunID    uint
-		cancelReason string
-	}
 }
 
 func (s *stubExportTaskService) CreateRecordForTask(ctx context.Context, input baseservice.ExportTaskBootstrapInput) (*model.SysExportRecord, bool, error) {
@@ -88,21 +85,12 @@ func (s *stubExportTaskService) ReassignTaskRun(ctx context.Context, oldTaskRunI
 	return s.reassignReturn, nil
 }
 
-func (s *stubExportTaskService) MarkFailed(ctx context.Context, taskRunID uint, taskErr error, _ ...string) error {
+func (s *stubExportTaskService) MarkFailed(ctx context.Context, taskRunID uint, status uint8, taskErr error, _ ...string) error {
 	_ = ctx
 	s.markFailedInputs = append(s.markFailedInputs, struct {
 		taskRunID uint
 		taskErr   error
 	}{taskRunID: taskRunID, taskErr: taskErr})
-	return nil
-}
-
-func (s *stubExportTaskService) MarkCanceledIfExists(ctx context.Context, taskRunID uint, cancelReason string) error {
-	_ = ctx
-	s.markCanceledInputs = append(s.markCanceledInputs, struct {
-		taskRunID    uint
-		cancelReason string
-	}{taskRunID: taskRunID, cancelReason: cancelReason})
 	return nil
 }
 
@@ -123,7 +111,10 @@ type fakeActionRecorder struct {
 
 type stubInspector struct {
 	deleteTaskErr error
+	deleteFunc    func() error
 	cancelErr     error
+	cancelFunc    func() error
+	activeAttempt int
 	deleted       []struct {
 		queue  string
 		taskID string
@@ -168,13 +159,23 @@ func (s *stubInspector) DeleteTask(ctx context.Context, queueName, taskID string
 		queue  string
 		taskID string
 	}{queue: queueName, taskID: taskID})
+	if s.deleteFunc != nil {
+		return s.deleteFunc()
+	}
 	return s.deleteTaskErr
 }
 
 func (s *stubInspector) CancelProcessing(ctx context.Context, taskID string) error {
 	_ = ctx
 	s.canceled = append(s.canceled, taskID)
+	if s.cancelFunc != nil {
+		return s.cancelFunc()
+	}
 	return s.cancelErr
+}
+
+func (s *stubInspector) GetActiveTaskAttempt(context.Context, string, string, string) (int, error) {
+	return s.activeAttempt, nil
 }
 
 func (s *stubInspector) GetQueueStats(ctx context.Context, queueName string) (*queue.QueueStats, error) {
@@ -188,6 +189,7 @@ func (s *stubInspector) GetAllQueueStats(ctx context.Context) ([]*queue.QueueSta
 	return []*queue.QueueStats{}, nil
 }
 
+// TestUpdateTaskOperationConfigUpdatesDefinition 验证任务运行配置保存状态、手动触发与重试开关、调度表达式，并发出变更通知。
 func TestUpdateTaskOperationConfigUpdatesDefinition(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	insertTaskDefinition(t, db, "task:config", model.TaskRecordSuccessAll)
@@ -240,6 +242,7 @@ func TestUpdateTaskOperationConfigUpdatesDefinition(t *testing.T) {
 	}
 }
 
+// TestUpdateTaskOperationConfigDoesNotFailWhenNotificationFails 验证变更通知发送失败时已保存的任务配置仍返回成功。
 func TestUpdateTaskOperationConfigDoesNotFailWhenNotificationFails(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	insertTaskDefinition(t, db, "task:config", model.TaskRecordSuccessAll)
@@ -274,6 +277,7 @@ func TestUpdateTaskOperationConfigDoesNotFailWhenNotificationFails(t *testing.T)
 	}
 }
 
+// TestUpdateTaskOperationConfigRejectsInvalidCronSpec 验证无效的调度表达式返回 InvalidParameter。
 func TestUpdateTaskOperationConfigRejectsInvalidCronSpec(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	insertTaskDefinition(t, db, "task:config", model.TaskRecordSuccessAll)
@@ -304,6 +308,7 @@ func TestUpdateTaskOperationConfigRejectsInvalidCronSpec(t *testing.T) {
 	}
 }
 
+// TestTriggerTaskSuccess 验证手动触发异步任务会记录一次入队并返回任务 ID。
 func TestTriggerTaskSuccess(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -345,6 +350,7 @@ func TestTriggerTaskSuccess(t *testing.T) {
 	}
 }
 
+// TestTriggerTaskReturnsDependencyNotReadyWhenPublisherUnavailable 验证发布器不可用时记录执行结束并返回 ServiceDependencyNotReady。
 func TestTriggerTaskReturnsDependencyNotReadyWhenPublisherUnavailable(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -384,6 +390,7 @@ func TestTriggerTaskReturnsDependencyNotReadyWhenPublisherUnavailable(t *testing
 	}
 }
 
+// TestTriggerTaskCronSuccess 验证手动触发定时任务时执行指定处理器并记录开始和成功结束。
 func TestTriggerTaskCronSuccess(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -435,6 +442,7 @@ func TestTriggerTaskCronSuccess(t *testing.T) {
 	}
 }
 
+// TestTriggerTaskReturnsErrorWhenManualNotAllowed 验证任务禁止手动触发时返回 InvalidParameter。
 func TestTriggerTaskReturnsErrorWhenManualNotAllowed(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -463,6 +471,7 @@ func TestTriggerTaskReturnsErrorWhenManualNotAllowed(t *testing.T) {
 	}
 }
 
+// TestTriggerTaskHighRiskRequiresConfirm 验证高风险任务缺少确认参数时拒绝触发。
 func TestTriggerTaskHighRiskRequiresConfirm(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -492,6 +501,7 @@ func TestTriggerTaskHighRiskRequiresConfirm(t *testing.T) {
 	}
 }
 
+// TestTriggerTaskRecordsConfirmAndReason 验证手动触发时的确认标记和原因写进入队审计信息。
 func TestTriggerTaskRecordsConfirmAndReason(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -531,6 +541,7 @@ func TestTriggerTaskRecordsConfirmAndReason(t *testing.T) {
 	}
 }
 
+// TestTriggerTaskHighRiskCronFailsClosedWhenTaskLockUnavailable 验证高风险定时任务无法获取锁时返回错误并跳过处理器。
 func TestTriggerTaskHighRiskCronFailsClosedWhenTaskLockUnavailable(t *testing.T) {
 	restoreTaskDefinition := setTaskDefinitionLoaderForTest(func(taskCode string) (*model.TaskDefinition, error) {
 		return &model.TaskDefinition{
@@ -573,6 +584,7 @@ func TestTriggerTaskHighRiskCronFailsClosedWhenTaskLockUnavailable(t *testing.T)
 	}
 }
 
+// TestRetryTaskRespectsCurrentDefinition 验证当前任务定义禁止重试时拒绝重试历史记录。
 func TestRetryTaskRespectsCurrentDefinition(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -618,6 +630,7 @@ func TestRetryTaskRespectsCurrentDefinition(t *testing.T) {
 	}
 }
 
+// TestRetryAndCancelPreserveTaskRunLoadFailure 验证重试和取消均向调用方返回加载执行记录时的原始错误。
 func TestRetryAndCancelPreserveTaskRunLoadFailure(t *testing.T) {
 	loadErr := stderrors.New("database unavailable")
 	restoreRun := setTaskRunLoaderForTest(func(uint) (*model.TaskRun, error) {
@@ -635,6 +648,7 @@ func TestRetryAndCancelPreserveTaskRunLoadFailure(t *testing.T) {
 	}
 }
 
+// TestRetryTaskRejectsSuccessfulRun 验证已执行成功的记录不能重试。
 func TestRetryTaskRejectsSuccessfulRun(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -660,6 +674,7 @@ func TestRetryTaskRejectsSuccessfulRun(t *testing.T) {
 	}
 }
 
+// TestRetryTaskRejectsResolvedOrExceededChain 验证已达到手动重试上限的任务链拒绝再次重试。
 func TestRetryTaskRejectsResolvedOrExceededChain(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -704,6 +719,7 @@ func TestRetryTaskRejectsResolvedOrExceededChain(t *testing.T) {
 	}
 }
 
+// TestRetryTaskRejectsSuccessfulRetryChain 验证链上已有成功的重试时拒绝再度重试。
 func TestRetryTaskRejectsSuccessfulRetryChain(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -747,6 +763,7 @@ func TestRetryTaskRejectsSuccessfulRetryChain(t *testing.T) {
 	}
 }
 
+// TestRetryTaskCarriesRetryChain 验证重试入队记录继承原任务的根记录、前次记录和重试序号。
 func TestRetryTaskCarriesRetryChain(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -810,6 +827,7 @@ func TestRetryTaskCarriesRetryChain(t *testing.T) {
 	}
 }
 
+// TestRetryTaskDBPathRejectsSecondPendingRetry 验证已有待执行重试时再次重试会被拒绝，库中只保留一条待执行记录。
 func TestRetryTaskDBPathRejectsSecondPendingRetry(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	insertTaskDefinition(t, db, "demo:send", model.TaskRecordSuccessAll)
@@ -883,6 +901,7 @@ func TestRetryTaskDBPathRejectsSecondPendingRetry(t *testing.T) {
 	}
 }
 
+// TestRetryTaskReassignsExistingExportRecordAndInjectsNewTaskRunID 验证导出重试将现有导出记录关联到新执行，并在队列消息中传递新执行 ID。
 func TestRetryTaskReassignsExistingExportRecordAndInjectsNewTaskRunID(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -891,7 +910,7 @@ func TestRetryTaskReassignsExistingExportRecordAndInjectsNewTaskRunID(t *testing
 			Kind:      model.TaskKindAsync,
 			Queue:     "export",
 			Status:    model.TaskRunStatusFailed,
-			Payload:   `{"limit":50}`,
+			Payload:   `{"limit":50,"cursor":9007199254740993}`,
 		}, nil
 	})
 	defer restoreRun()
@@ -955,6 +974,16 @@ func TestRetryTaskReassignsExistingExportRecordAndInjectsNewTaskRunID(t *testing
 	if err != nil {
 		t.Fatalf("read published payload failed: %v", err)
 	}
+	if !strings.Contains(string(rawPayload), "9007199254740993") {
+		t.Fatal("retry rounded the original cursor")
+	}
+	opts := map[queue.JobOptionType]queue.JobOption{}
+	for _, opt := range publisher.job.Options() {
+		opts[opt.Type] = opt
+	}
+	if opts[queue.JobOptionMaxRetry].IntValue != 2 || opts[queue.JobOptionTimeout].DurationValue != 5*time.Minute || opts[queue.JobOptionRetention].DurationValue != 24*time.Hour {
+		t.Fatalf("unexpected export retry options: %+v", opts)
+	}
 	var payload map[string]any
 	if err := json.Unmarshal(rawPayload, &payload); err != nil {
 		t.Fatalf("decode published payload failed: %v", err)
@@ -967,6 +996,7 @@ func TestRetryTaskReassignsExistingExportRecordAndInjectsNewTaskRunID(t *testing
 	}
 }
 
+// TestRetryTaskRejectsExportAfterThreeManualRetries 验证导出任务已手动重试三次后拒绝继续重试。
 func TestRetryTaskRejectsExportAfterThreeManualRetries(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	if err := db.Create(&model.TaskRun{
@@ -1028,6 +1058,7 @@ func TestRetryTaskRejectsExportAfterThreeManualRetries(t *testing.T) {
 	}
 }
 
+// TestRetryTaskRejectsExportWhenRecordIsNotCurrent 验证执行记录未关联当前导出记录时，重试返回 NotFound。
 func TestRetryTaskRejectsExportWhenRecordIsNotCurrent(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -1076,6 +1107,7 @@ func TestRetryTaskRejectsExportWhenRecordIsNotCurrent(t *testing.T) {
 	}
 }
 
+// TestRetryTaskDoesNotInjectTaskRunIDForNonExportTasks 验证普通异步任务重试时不会向消息载荷追加导出专用的 task_run_id。
 func TestRetryTaskDoesNotInjectTaskRunIDForNonExportTasks(t *testing.T) {
 	restoreRun := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -1150,6 +1182,7 @@ func TestRetryTaskDoesNotInjectTaskRunIDForNonExportTasks(t *testing.T) {
 	}
 }
 
+// TestCancelTaskDeletesPendingTaskAndMarksRunCanceled 验证取消待执行任务时从队列移除任务，并记录取消状态和操作信息。
 func TestCancelTaskDeletesPendingTaskAndMarksRunCanceled(t *testing.T) {
 	restoreLoader := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -1190,6 +1223,7 @@ func TestCancelTaskDeletesPendingTaskAndMarksRunCanceled(t *testing.T) {
 	}
 }
 
+// TestCancelTaskReturnsDependencyNotReadyWhenInspectorUnavailable 验证取消任务需要的队列检查器不可用时返回 ServiceDependencyNotReady。
 func TestCancelTaskReturnsDependencyNotReadyWhenInspectorUnavailable(t *testing.T) {
 	restoreLoader := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -1221,6 +1255,7 @@ func TestCancelTaskReturnsDependencyNotReadyWhenInspectorUnavailable(t *testing.
 	}
 }
 
+// TestCancelTaskConvertsStatusChangedError 验证取消过程中状态已变化时返回带取消说明的 InvalidParameter。
 func TestCancelTaskConvertsStatusChangedError(t *testing.T) {
 	restoreLoader := setTaskRunLoaderForTest(func(runID uint) (*model.TaskRun, error) {
 		return &model.TaskRun{
@@ -1293,5 +1328,32 @@ func setTaskDefinitionChangeNotifierForTest(notifier func(taskCode string) error
 	notifyTaskDefinitionChanged = notifier
 	return func() {
 		notifyTaskDefinitionChanged = previous
+	}
+}
+
+// TestLegacyExportDefinitionCannotBeTriggeredOrEnabled 验证旧导出任务定义既不能手动触发，也不能重新启用手动触发。
+func TestLegacyExportDefinitionCannotBeTriggeredOrEnabled(t *testing.T) {
+	for _, code := range []string{"export:request-log", "export:file-list"} {
+		t.Run(code, func(t *testing.T) {
+			db := newTaskCenterTestDB(t)
+			defer setTaskDefinitionLoaderForTest(func(string) (*model.TaskDefinition, error) {
+				return &model.TaskDefinition{
+					Code:        code,
+					Kind:        model.TaskKindAsync,
+					Status:      model.TaskStatusEnabled,
+					AllowManual: 1,
+				}, nil
+			})()
+			s := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
+			if _, err := s.TriggerTask(context.Background(), &form.TaskTriggerForm{TaskCode: code}, 1, "test"); err == nil {
+				t.Fatal("legacy export trigger accepted")
+			}
+			if _, err := s.UpdateTaskOperationConfig(context.Background(), &form.TaskOperationConfigForm{
+				TaskCode:    code,
+				AllowManual: 1,
+			}); err == nil {
+				t.Fatal("manual export switch accepted")
+			}
+		})
 	}
 }

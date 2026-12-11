@@ -8,6 +8,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// TestTaskLockReleaseReturnsRedisError 验证释放任务锁时向调用方返回 Redis 故障。
 func TestTaskLockReleaseReturnsRedisError(t *testing.T) {
 	client := redis.NewClient(&redis.Options{
 		Addr:         "127.0.0.1:0",

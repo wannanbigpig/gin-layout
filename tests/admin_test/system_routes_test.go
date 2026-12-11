@@ -35,7 +35,7 @@ func TestSystemConfigWriteFlow(t *testing.T) {
 			"en-US": configNameEn,
 		},
 		"config_value": "init-value",
-		"value_type":   "string",
+		"value_type":   1,
 		"group_code":   "test",
 		"status":       1,
 		"sort":         10,
@@ -88,7 +88,7 @@ func TestSystemConfigWriteFlow(t *testing.T) {
 			"en-US": configNameEn + "-u",
 		},
 		"config_value": updatedConfigValue,
-		"value_type":   "string",
+		"value_type":   1,
 		"group_code":   "test",
 		"status":       1,
 		"sort":         20,
@@ -151,7 +151,7 @@ func TestSystemConfigUpdateOmittedLocaleKeepsExistingTranslation(t *testing.T) {
 			"en-US": configNameEn,
 		},
 		"config_value": "init-value",
-		"value_type":   "string",
+		"value_type":   1,
 		"group_code":   "test",
 		"status":       1,
 		"sort":         10,
@@ -171,7 +171,7 @@ func TestSystemConfigUpdateOmittedLocaleKeepsExistingTranslation(t *testing.T) {
 			"en-US": configNameEn + "-patched",
 		},
 		"config_value": "patched-value",
-		"value_type":   "string",
+		"value_type":   1,
 		"group_code":   "test",
 		"status":       1,
 		"sort":         20,
@@ -218,7 +218,7 @@ func TestSystemConfigSensitiveDetailAndMaskedUpdate(t *testing.T) {
 			"zh-CN": configKeyPrefix,
 		},
 		"config_value": secretValue,
-		"value_type":   "string",
+		"value_type":   1,
 		"group_code":   "test",
 		"is_sensitive": 1,
 		"status":       1,
@@ -243,7 +243,7 @@ func TestSystemConfigSensitiveDetailAndMaskedUpdate(t *testing.T) {
 			"zh-CN": configKeyPrefix,
 		},
 		"config_value": "******",
-		"value_type":   "string",
+		"value_type":   1,
 		"group_code":   "test",
 		"is_sensitive": 1,
 		"status":       1,
@@ -391,6 +391,76 @@ func TestSystemConfigVisibilityTabsAndHiddenSaveFlags(t *testing.T) {
 	assert.Equal(t, "audit_mask", auditConfig.ManageTab)
 }
 
+func TestTaskRunStatusOptionsUseSeededNumericCodes(t *testing.T) {
+	resp := getRequest("/admin/v1/system/dict/options", &url.Values{"type_code": {"task_run_status"}})
+	var result struct {
+		Code int
+		Data struct {
+			Result []struct {
+				Value uint8
+				Tag   string `json:"tag_type"`
+			}
+		}
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != http.StatusOK || result.Code != e.SUCCESS {
+		t.Fatalf("dictionary options: HTTP %d, code %d", resp.Code, result.Code)
+	}
+	if len(result.Data.Result) != int(model.TaskRunStatusCanceling) {
+		t.Fatalf("dictionary status options = %+v, want 1 through %d", result.Data.Result, model.TaskRunStatusCanceling)
+	}
+	tags := make(map[uint8]string, len(result.Data.Result))
+	for _, item := range result.Data.Result {
+		tags[item.Value] = item.Tag
+	}
+	for status := model.TaskRunStatusPending; status <= model.TaskRunStatusCanceling; status++ {
+		if _, ok := tags[status]; !ok {
+			t.Fatalf("missing task run status %d", status)
+		}
+	}
+	if tags[model.TaskRunStatusSuccess] != "success" || tags[model.TaskRunStatusCanceling] != "warning" {
+		t.Fatalf("unexpected status tags: %+v", tags)
+	}
+}
+
+func TestSystemDictBuiltinValueFlow(t *testing.T) {
+	requireWritableDB(t)
+	query := url.Values{"type_code": {"yes_no"}, "value": {"0"}, "sort_by": {"value"}, "sort_order": {"1"}}
+	reply := decodeResult(t, getRequest("/admin/v1/system/dict/item/list", &query))
+	if reply.Code != e.SUCCESS || !collectionContainsFieldValue(reply.Data, "value", float64(0)) ||
+		collectionContainsFieldValue(reply.Data, "value", float64(1)) {
+		t.Fatalf("zero-valued item filter: %+v", reply)
+	}
+	options := decodeResult(t, getRequest("/admin/v1/system/dict/options", &url.Values{"type_code": {"yes_no"}}))
+	if options.Code != e.SUCCESS || !plainListContainsFieldValue(options.Data, "value", float64(0)) {
+		t.Fatalf("zero-valued option: %+v", options)
+	}
+	row := reply.Data.(map[string]any)["data"].([]any)[0].(map[string]any)
+	for _, tc := range []struct {
+		value any
+		code  int
+	}{
+		{0, e.SUCCESS}, // 编辑回填同一个数字零是合法的，也保留该内置项的其他属性。
+		{"0", e.InvalidParameter},
+		{1, e.InvalidParameter}, // 内置项的实际编号受保护。
+		{99, e.InvalidParameter},
+		{nil, e.InvalidParameter},
+	} {
+		row["value"] = tc.value
+		body, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := string(body)
+		got := decodeResult(t, postRequest("/admin/v1/system/dict/item/update", &payload))
+		if got.Code != tc.code {
+			t.Fatalf("update value %#v: got %d (%s), want %d", tc.value, got.Code, got.Msg, tc.code)
+		}
+	}
+}
+
 func TestSystemDictWriteFlow(t *testing.T) {
 	requireWritableDB(t)
 	requireSystemModuleTables(t)
@@ -399,7 +469,7 @@ func TestSystemDictWriteFlow(t *testing.T) {
 	typeCode := typeCodePrefix + "_type"
 	typeNameZh := typeCodePrefix + "-zh"
 	typeNameEn := typeCodePrefix + "-en"
-	itemValue := "v1"
+	itemValue := "001"
 	itemLabelZh := typeCodePrefix + "-label-zh"
 	itemLabelEn := typeCodePrefix + "-label-en"
 
@@ -491,6 +561,12 @@ func TestSystemDictWriteFlow(t *testing.T) {
 		"status":     1,
 		"sort":       10,
 	}
+	createItemBody["value"] = 1
+	wrongBytes, _ := json.Marshal(createItemBody)
+	wrongPayload := string(wrongBytes)
+	wrongResult := decodeResult(t, postRequest("/admin/v1/system/dict/item/create", &wrongPayload))
+	assert.Equal(t, e.InvalidParameter, wrongResult.Code, wrongResult.Msg)
+	createItemBody["value"] = itemValue
 	createItemBytes, _ := json.Marshal(createItemBody)
 	createItemPayload := string(createItemBytes)
 	createItemResp := postRequest("/admin/v1/system/dict/item/create", &createItemPayload)
@@ -498,6 +574,10 @@ func TestSystemDictWriteFlow(t *testing.T) {
 	assert.Equal(t, e.SUCCESS, createItemResult.Code, createItemResult.Msg)
 
 	item := findSysDictItemByTypeAndValue(t, typeCode, itemValue)
+
+	if item.TextValue == nil || *item.TextValue != itemValue || item.NumberValue != nil {
+		t.Fatalf("custom dictionary stored value %#v, number_value %#v", item.TextValue, item.NumberValue)
+	}
 
 	itemListResp := getRequest("/admin/v1/system/dict/item/list", &url.Values{
 		"page":      {"1"},

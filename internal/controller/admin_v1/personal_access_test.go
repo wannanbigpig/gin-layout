@@ -14,6 +14,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestPersonalDashboardControllerUsesCurrentUserID 验证个人仪表盘将请求上下文的用户 ID 传给统计服务。
 func TestPersonalDashboardControllerUsesCurrentUserID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fake := &fakePersonalDashboardService{}
@@ -33,6 +34,7 @@ func TestPersonalDashboardControllerUsesCurrentUserID(t *testing.T) {
 	}
 }
 
+// TestSelfRequestLogControllersUseCurrentUserID 验证个人日志列表和详情都以当前用户 ID 调用服务，即使请求指定了其他操作人。
 func TestSelfRequestLogControllersUseCurrentUserID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fake := &fakeSelfRequestLogService{}

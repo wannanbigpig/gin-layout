@@ -18,32 +18,42 @@ import (
 )
 
 const (
-	sysConfigCacheSyncChannel    = "sys_config:cache:refresh"
-	sysConfigCacheSyncTimeout    = 3 * time.Second
+	// sysConfigCacheSyncChannel 是系统配置刷新通知的 Redis 频道。
+	sysConfigCacheSyncChannel = "sys_config:cache:refresh"
+	// sysConfigCacheSyncTimeout 限制发布系统配置缓存刷新通知的耗时。
+	sysConfigCacheSyncTimeout = 3 * time.Second
+	// sysConfigSubscriptionRefresh 是检查配置订阅连接是否需要更新的间隔。
 	sysConfigSubscriptionRefresh = time.Second
 )
 
+// sysConfigCacheSyncPayload 标记系统配置缓存刷新通知的发布实例及时间。
 type sysConfigCacheSyncPayload struct {
-	Source    string `json:"source"`
-	Timestamp int64  `json:"timestamp"`
+	Source    string `json:"source"`    // 发布变更的实例标识，同一实例可据此跳过回送事件
+	Timestamp int64  `json:"timestamp"` // 发布变更的 Unix 秒时间戳
 }
 
 var (
+	// sysConfigCacheSyncSourceID 标识本进程发出的配置刷新通知，订阅端用它跳过自己发布的消息。
 	sysConfigCacheSyncSourceID = uuid.New().String()
+	// sysConfigReconcileInterval 指定配置订阅者定期重新从数据库加载的间隔，以补偿错过的刷新通知。
 	sysConfigReconcileInterval = 30 * time.Second
-	reloadSysConfigCache       func() error
-	sysConfigSubscriberState   = struct {
-		mu      sync.Mutex
-		started bool
-		cancel  context.CancelFunc
-		done    chan struct{}
+	// reloadSysConfigCache 从数据库刷新本机配置缓存，供订阅通知及定时校准调用。
+	reloadSysConfigCache func() error
+	// sysConfigSubscriberState 保存配置缓存订阅协程的启动状态、取消函数和退出信号。
+	sysConfigSubscriberState = struct {
+		mu      sync.Mutex         // 保护配置同步协程的启停状态
+		started bool               // 配置同步协程是否已启动
+		cancel  context.CancelFunc // 通知配置同步协程退出
+		done    chan struct{}      // 配置同步协程退出时关闭的信号
 	}{}
 )
 
+// init 注册订阅器使用的本地配置刷新函数，刷新时避免再次广播。
 func init() {
 	reloadSysConfigCache = func() error { return NewSysConfigService().refreshCache(false) }
 }
 
+// notifySysConfigCacheRefreshed 在本地配置刷新后通过 Redis 通知其他实例更新缓存。
 func notifySysConfigCacheRefreshed() {
 	ensureSysConfigCacheSyncSubscriber()
 
@@ -71,6 +81,7 @@ func notifySysConfigCacheRefreshed() {
 	}
 }
 
+// ensureSysConfigCacheSyncSubscriber 确保当前进程只启动一个系统配置缓存同步协程。
 func ensureSysConfigCacheSyncSubscriber() {
 	sysConfigSubscriberState.mu.Lock()
 	if sysConfigSubscriberState.started {
@@ -86,6 +97,7 @@ func ensureSysConfigCacheSyncSubscriber() {
 	go runSysConfigCacheSyncSubscriber(ctx)
 }
 
+// StopSysConfigCacheSyncSubscriber 取消系统配置缓存订阅，并在给定超时内等待协程结束。
 func StopSysConfigCacheSyncSubscriber(timeout time.Duration) {
 	sysConfigSubscriberState.mu.Lock()
 	cancel := sysConfigSubscriberState.cancel
@@ -111,10 +123,12 @@ func StopSysConfigCacheSyncSubscriber(timeout time.Duration) {
 	}
 }
 
+// runSysConfigCacheSyncSubscriber 使用应用的 Redis 连接及默认间隔运行配置缓存同步。
 func runSysConfigCacheSyncSubscriber(ctx context.Context) {
 	runSysConfigCacheSyncSubscriberWithSource(ctx, data.RedisClient, sysConfigSubscriptionRefresh, sysConfigReconcileInterval)
 }
 
+// runSysConfigCacheSyncSubscriberWithSource 管理配置同步协程的生命周期，并用指定连接来源和间隔执行同步。
 func runSysConfigCacheSyncSubscriberWithSource(ctx context.Context, clientProvider func() *redis.Client, subscriptionRefreshInterval, reconcileInterval time.Duration) {
 	defer func() {
 		sysConfigSubscriberState.mu.Lock()
@@ -131,6 +145,7 @@ func runSysConfigCacheSyncSubscriberWithSource(ctx context.Context, clientProvid
 	reconcileSysConfigCache(ctx, clientProvider, subscriptionRefreshInterval, reconcileInterval)
 }
 
+// reconcileSysConfigCache 监听其他实例的刷新通知，并通过初次及周期性回源弥补漏收的通知。
 func reconcileSysConfigCache(ctx context.Context, clientProvider func() *redis.Client, subscriptionRefreshInterval, reconcileInterval time.Duration) {
 	// Pub/Sub 是至多一次投递；首次订阅和定时回源弥补断线或刷新失败期间丢失的通知。
 	refresh := func() {
@@ -168,6 +183,7 @@ func reconcileSysConfigCache(ctx context.Context, clientProvider func() *redis.C
 	}
 }
 
+// decodeSysConfigCacheSyncPayload 从 Redis 消息载荷解析系统配置刷新通知。
 func decodeSysConfigCacheSyncPayload(raw string) (sysConfigCacheSyncPayload, bool) {
 	payload := sysConfigCacheSyncPayload{}
 	raw = strings.TrimSpace(raw)

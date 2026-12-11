@@ -14,8 +14,10 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// productActivationTodoSource 将启用产品产生的业务待办与其他来源区分。
 const productActivationTodoSource = "product_activation"
 
+// productDiffRules 指定产品审计比较的价格、状态和归属等字段，价格以分记录。
 var productDiffRules = []auditdiff.FieldRule{
 	{Field: "id", Label: "产品ID"},
 	{Field: "name", Label: "产品名称"},
@@ -49,7 +51,7 @@ func (s *ProductService) CreateWithAuditDiff(params *form.CreateProduct) (string
 
 	var changeDiff string
 	err = access.RunInTransaction(db, func(tx *gorm.DB) error {
-		deptID, err := s.resolveWritableDeptID(tx, params.DeptId)
+		deptID, err := s.resolveWritableDeptID(tx, params.DeptId, s.GetAdminUserId())
 		if err != nil {
 			return err
 		}
@@ -107,7 +109,7 @@ func (s *ProductService) UpdateWithAuditDiff(params *form.UpdateProduct) (string
 		product.Price = params.Price
 		product.Status = params.Status
 		if params.DeptId > 0 {
-			deptID, err := s.resolveWritableDeptID(tx, params.DeptId)
+			deptID, err := s.resolveWritableDeptID(tx, params.DeptId, product.CreatedBy)
 			if err != nil {
 				return err
 			}
@@ -177,6 +179,7 @@ func (s *ProductService) DeleteWithAuditDiff(id uint) (string, error) {
 	return changeDiff, err
 }
 
+// upsertActivationTodo 在产品事务内为创建人创建或更新启用产品的待办。
 func (s *ProductService) upsertActivationTodo(tx *gorm.DB, product *model.Product, startNewCycle bool) error {
 	_, err := todo.NewServiceWithDB(tx).UpsertBusinessTodo(s.context(), todo.BusinessTodoInput{
 		AssigneeID:    product.CreatedBy,
@@ -192,7 +195,8 @@ func (s *ProductService) upsertActivationTodo(tx *gorm.DB, product *model.Produc
 	return err
 }
 
-func (s *ProductService) closeActivationTodo(tx *gorm.DB, product *model.Product, status string) error {
+// closeActivationTodo 在产品事务内关闭与该产品绑定的启用待办。
+func (s *ProductService) closeActivationTodo(tx *gorm.DB, product *model.Product, status uint8) error {
 	_, err := todo.NewServiceWithDB(tx).CloseBusinessTodo(s.context(), todo.BusinessTodoCloseInput{
 		AssigneeID: product.CreatedBy,
 		SourceType: productActivationTodoSource,
@@ -202,10 +206,12 @@ func (s *ProductService) closeActivationTodo(tx *gorm.DB, product *model.Product
 	return err
 }
 
+// productActivationTodoKey 用产品 ID 构造关联启用待办的稳定业务键。
 func productActivationTodoKey(productID uint) string {
 	return fmt.Sprintf("product:%d", productID)
 }
 
+// snapshotProduct 提取产品字段组成审计快照，供更新前后对比。
 func snapshotProduct(product *model.Product) map[string]any {
 	if product == nil || product.ID == 0 {
 		return nil
@@ -221,6 +227,7 @@ func snapshotProduct(product *model.Product) map[string]any {
 	}
 }
 
+// buildProductDiff 将产品前后快照的字段变化编码为审计差异 JSON。
 func buildProductDiff(before, after map[string]any) string {
 	return auditdiff.Marshal(auditdiff.BuildFieldDiff(before, after, productDiffRules))
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestGenerateRoleCodeUsesUniqueDefaultPrefix 验证新角色编码以 role_ 开头、长度固定，连续生成的值不同。
 func TestGenerateRoleCodeUsesUniqueDefaultPrefix(t *testing.T) {
 	service := NewRoleService()
 
@@ -34,26 +35,29 @@ func TestGenerateRoleCodeUsesUniqueDefaultPrefix(t *testing.T) {
 	}
 }
 
+// TestIsRoleCodeDuplicateErrRecognizesMySQLDuplicate 验证角色编码唯一索引冲突能识别为角色重码。
 func TestIsRoleCodeDuplicateErrRecognizesMySQLDuplicate(t *testing.T) {
 	err := &mysqlDriver.MySQLError{
 		Number:  1062,
-		Message: "Duplicate entry '12-0' for key 'role.uniq_code_deleted_at'",
+		Message: "Duplicate entry '12-0' for key 'role.uniq_code_active'",
 	}
 	if !isRoleCodeDuplicateErr(err) {
 		t.Fatal("expected role duplicate error to be recognized")
 	}
 }
 
+// TestIsRoleCodeDuplicateErrIgnoresOtherErrors 验证其他表的唯一索引冲突不会被认作角色重码。
 func TestIsRoleCodeDuplicateErrIgnoresOtherErrors(t *testing.T) {
 	err := &mysqlDriver.MySQLError{
 		Number:  1062,
-		Message: "Duplicate entry '12-0' for key 'menu.uniq_code_deleted_at'",
+		Message: "Duplicate entry '12-0' for key 'menu.uniq_code_active'",
 	}
 	if isRoleCodeDuplicateErr(err) {
 		t.Fatal("expected non-role duplicate error to be ignored")
 	}
 }
 
+// TestUpdateRejectsImmutableCodeBeforeDBLookup 验证修改角色编码会在查询数据库前返回业务错误。
 func TestUpdateRejectsImmutableCodeBeforeDBLookup(t *testing.T) {
 	code := "auditor_new"
 	err := NewRoleService().Update(&form.UpdateRole{Id: 1, Code: &code})
@@ -67,6 +71,7 @@ func TestUpdateRejectsImmutableCodeBeforeDBLookup(t *testing.T) {
 	}
 }
 
+// TestRoleMutationUpdateFieldsOnlyContainsEditableColumns 验证角色更新只写可编辑字段，排除编码和系统标记。
 func TestRoleMutationUpdateFieldsOnlyContainsEditableColumns(t *testing.T) {
 	fields := roleMutationUpdateFields(&roleMutation{
 		Code:        "must-not-change",
@@ -100,6 +105,7 @@ func TestRoleMutationUpdateFieldsOnlyContainsEditableColumns(t *testing.T) {
 	}
 }
 
+// TestRoleMutationUpdateFieldsKeepsExistingScopeWhenOmitted 验证更新请求省略数据范围时保留角色当前范围。
 func TestRoleMutationUpdateFieldsKeepsExistingScopeWhenOmitted(t *testing.T) {
 	fields := roleMutationUpdateFields(&roleMutation{}, access.DataScopeCustom)
 	if fields["data_scope"] != uint8(access.DataScopeCustom) {
@@ -107,6 +113,7 @@ func TestRoleMutationUpdateFieldsKeepsExistingScopeWhenOmitted(t *testing.T) {
 	}
 }
 
+// TestRoleMutationKeepsCustomDepartmentMappingsWhenScopeOmitted 验证省略数据范围时保留已授权的自定义部门关系。
 func TestRoleMutationKeepsCustomDepartmentMappingsWhenScopeOmitted(t *testing.T) {
 	db := newRoleSQLiteDB(t)
 	if err := db.Create(&[]model.RoleDataScopeDept{
@@ -130,6 +137,7 @@ func TestRoleMutationKeepsCustomDepartmentMappingsWhenScopeOmitted(t *testing.T)
 	}
 }
 
+// TestUpdateRoleDataScopeDeptRejectsMissingOrDeletedDepartments 验证部门不存在或已删除时拒绝授权更新，并保留原有关系。
 func TestUpdateRoleDataScopeDeptRejectsMissingOrDeletedDepartments(t *testing.T) {
 	db := newRoleSQLiteDB(t)
 	activeDept := model.Department{Name: "active"}
@@ -167,6 +175,7 @@ func TestUpdateRoleDataScopeDeptRejectsMissingOrDeletedDepartments(t *testing.T)
 	}
 }
 
+// TestUpdateRoleDataScopeDeptRejectsEmptyCustomScope 验证自定义数据范围必须包含部门。
 func TestUpdateRoleDataScopeDeptRejectsEmptyCustomScope(t *testing.T) {
 	db := newRoleSQLiteDB(t)
 	err := NewRoleService().updateRoleDataScopeDept(7, access.DataScopeCustom, nil, db)
@@ -176,6 +185,7 @@ func TestUpdateRoleDataScopeDeptRejectsEmptyCustomScope(t *testing.T) {
 	}
 }
 
+// TestUpdateRoleDataScopeDeptClearsWhenScopeIsNotCustom 验证切换为非自定义数据范围时清空旧部门关系。
 func TestUpdateRoleDataScopeDeptClearsWhenScopeIsNotCustom(t *testing.T) {
 	db := newRoleSQLiteDB(t)
 	if err := db.Create(&model.RoleDataScopeDept{RoleId: 8, DeptId: 1}).Error; err != nil {

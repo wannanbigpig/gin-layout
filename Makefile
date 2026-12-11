@@ -1,4 +1,4 @@
-.PHONY: dev-up dev-down dev-logs dev-init-bucket dev-service dev-worker test-coverage
+.PHONY: dev-up dev-down dev-logs dev-init-bucket dev-service dev-worker dev-cron test-coverage
 
 COVERAGE_FILE ?= /tmp/go-layout-coverage.out
 COVERAGE_MIN ?= 60.0
@@ -25,11 +25,20 @@ dev-init-bucket:
 	docker exec go-layout-minio mc anonymous set download local/gin-layout/public
 	@echo "Bucket 创建完成"
 
+# 先创建共享目录，避免多个 Air 进程同时尝试首次创建。
+dev-service dev-worker dev-cron: | tmp
+
+tmp:
+	mkdir -p $@
+
 dev-service:
 	air -c .air.toml
 
 dev-worker:
 	air -c .air.worker.toml
+
+dev-cron:
+	air -c .air.cron.toml
 
 test-coverage:
 	go test ./... -coverpkg=./... -coverprofile="$(COVERAGE_FILE)" -count=1

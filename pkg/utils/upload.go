@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,11 @@ import (
 	"uuid"
 
 	"github.com/h2non/filetype"
+)
+
+const (
+	UploadResultSuccess uint8 = 3 // 上传成功
+	UploadResultFailed  uint8 = 4 // 上传失败
 )
 
 // FileInfo 描述上传文件的存储结果和对外展示字段。
@@ -27,12 +33,16 @@ type FileInfo struct {
 	Path          string `json:"path"`           // 文件路径
 	Ext           string `json:"ext"`            // 文件扩展名
 	MimeType      string `json:"mime_type"`      // MIME类型
+	DetectedMIME  string `json:"-"`              // 根据实际内容识别的 MIME，供上传限制校验使用
 	URL           string `json:"url"`            // 文件访问完整URL
 	FailureReason string `json:"failure_reason"` // 失败原因
-	Status        string `json:"status"`         // 上传状态：SUCCESS、ERROR
+	Status        uint8  `json:"status"`         // 3=上传成功，4=上传失败，失败原因见 FailureReason。
 }
 
-const fileHeaderSampleSize = 261
+// fileHeaderSampleSize 识别上传内容类型时最多保留的文件头字节数。
+const fileHeaderSampleSize = 512
+
+// uploadBufferSize 流式复制上传内容时每次读取的缓冲区大小。
 const uploadBufferSize = 32 * 1024
 
 // ErrInvalidImageType 表示上传文件不是允许的图片类型。
@@ -154,6 +164,7 @@ func getMimeTypeByExt(ext string) string {
 	return "application/octet-stream"
 }
 
+// resolveUploadDir 解析上传目录的绝对路径，并确保目标目录存在。
 func resolveUploadDir(uploadSubDir string) (string, error) {
 	if filepath.IsAbs(uploadSubDir) {
 		if err := ensureUploadDir(uploadSubDir); err != nil {
@@ -173,6 +184,7 @@ func resolveUploadDir(uploadSubDir string) (string, error) {
 	return absolutePath, nil
 }
 
+// ensureUploadDir 创建上传目录所需的各级父目录。
 func ensureUploadDir(uploadDir string) error {
 	if err := os.MkdirAll(uploadDir, os.ModePerm); err != nil {
 		return fmt.Errorf("创建上传目录失败: %w", err)
@@ -180,6 +192,7 @@ func ensureUploadDir(uploadDir string) error {
 	return nil
 }
 
+// saveUploadedFile 将上传内容暂存到本地，校验文件类型后保存并返回文件元数据。
 func saveUploadedFile(fileHeader *multipart.FileHeader, uploadDir string, imagesOnly bool) (*FileInfo, error) {
 	if err := ensureUploadDir(uploadDir); err != nil {
 		return nil, err
@@ -213,6 +226,22 @@ func saveUploadedFile(fileHeader *multipart.FileHeader, uploadDir string, images
 	if err != nil {
 		return nil, fmt.Errorf("检测文件类型失败: %w", err)
 	}
+	originalExt := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	// Office 名称和头部启发式识别都必须由包结构确认；普通 ZIP 保持原有上传行为。
+	if !imagesOnly && (mimeType == MIMEOfficeXLSX || mimeType == MIMEOfficeDOCX || originalExt == ".xlsx" || originalExt == ".docx") {
+		officeMIME, err := DetectOfficeMIME(tempFile, size)
+		if err != nil {
+			return nil, err
+		}
+		switch officeMIME {
+		case MIMEOfficeXLSX:
+			detectedExt, mimeType = "xlsx", officeMIME
+		case MIMEOfficeDOCX:
+			detectedExt, mimeType = "docx", officeMIME
+		default:
+			detectedExt, mimeType = "zip", "application/zip"
+		}
+	}
 	if imagesOnly {
 		if _, allowed, detectedMime, detectErr := detectAllowedImage(headerBytes); detectErr != nil {
 			return nil, fmt.Errorf("检测文件类型失败: %w", detectErr)
@@ -223,6 +252,10 @@ func saveUploadedFile(fileHeader *multipart.FileHeader, uploadDir string, images
 		}
 	}
 
+	detectedMIME := mimeType
+	if detectedMIME == "" {
+		detectedMIME = http.DetectContentType(headerBytes)
+	}
 	ext := filepath.Ext(fileHeader.Filename)
 	if detectedExt != "" {
 		ext = "." + detectedExt
@@ -242,24 +275,27 @@ func saveUploadedFile(fileHeader *multipart.FileHeader, uploadDir string, images
 	if err := tempFile.Close(); err != nil {
 		return nil, fmt.Errorf("关闭临时文件失败: %w", err)
 	}
+	// 临时文件与目标文件位于同一目录，校验和写入均完成后才通过重命名发布成品。
 	if err := os.Rename(tempPath, savePath); err != nil {
 		return nil, fmt.Errorf("重命名文件失败: %w", err)
 	}
 	keepTemp = true
 
 	return &FileInfo{
-		OriginName: fileHeader.Filename,
-		Name:       newFilename,
-		Path:       savePath,
-		Size:       size,
-		Sha256:     sum,
-		UUID:       fileUUIDStr,
-		Ext:        ext,
-		MimeType:   mimeType,
-		Status:     "SUCCESS",
+		OriginName:   fileHeader.Filename,
+		Name:         newFilename,
+		Path:         savePath,
+		Size:         size,
+		Sha256:       sum,
+		UUID:         fileUUIDStr,
+		Ext:          ext,
+		MimeType:     mimeType,
+		DetectedMIME: detectedMIME,
+		Status:       UploadResultSuccess,
 	}, nil
 }
 
+// copyUploadedContent 流式复制上传内容，同时收集文件头样本、总大小和 SHA-256 摘要。
 func copyUploadedContent(dst io.Writer, src io.Reader) ([]byte, int64, string, error) {
 	hash := sha256.New()
 	writer := io.MultiWriter(dst, hash)
@@ -290,6 +326,7 @@ func copyUploadedContent(dst io.Writer, src io.Reader) ([]byte, int64, string, e
 	}
 }
 
+// appendHeaderSample 从新读入的数据补充文件头样本，最多保留识别类型所需的长度。
 func appendHeaderSample(header []byte, chunk []byte) []byte {
 	if len(header) >= fileHeaderSampleSize {
 		return header
@@ -301,6 +338,7 @@ func appendHeaderSample(header []byte, chunk []byte) []byte {
 	return append(header, chunk[:remaining]...)
 }
 
+// writeUploadChunk 写入一段上传内容，并返回实际写入的字节数。
 func writeUploadChunk(dst io.Writer, chunk []byte) (int, error) {
 	written, err := dst.Write(chunk)
 	if err != nil {
@@ -309,6 +347,7 @@ func writeUploadChunk(dst io.Writer, chunk []byte) (int, error) {
 	return written, nil
 }
 
+// shouldStopUploadRead 区分读取结束和读取失败，供上传复制循环决定是否停止。
 func shouldStopUploadRead(err error) (bool, error) {
 	if err == nil {
 		return false, nil
@@ -319,6 +358,7 @@ func shouldStopUploadRead(err error) (bool, error) {
 	return true, err
 }
 
+// detectMimeType 根据文件头识别扩展名和 MIME 类型，识别不到时返回空值。
 func detectMimeType(header []byte) (string, string, error) {
 	if len(header) == 0 {
 		return "", "", nil
@@ -333,6 +373,7 @@ func detectMimeType(header []byte) (string, string, error) {
 	return kind.Extension, kind.MIME.Value, nil
 }
 
+// detectAllowedImage 检查文件头是否属于项目默认允许的图片格式。
 func detectAllowedImage(header []byte) (string, bool, string, error) {
 	return detectAllowedImageMIME(header, map[string]bool{
 		"image/jpeg": true,
@@ -342,6 +383,7 @@ func detectAllowedImage(header []byte) (string, bool, string, error) {
 	})
 }
 
+// detectAllowedImageMIME 根据文件头识别图片，并检查其 MIME 类型是否在给定的白名单中。
 func detectAllowedImageMIME(header []byte, allowedMIMETypes map[string]bool) (string, bool, string, error) {
 	if len(header) == 0 {
 		return "", false, "", nil

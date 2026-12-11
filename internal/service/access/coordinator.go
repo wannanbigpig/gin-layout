@@ -151,7 +151,7 @@ func (c *PermissionSyncCoordinator) RunAfterCommit(db *gorm.DB, _ string, fn fun
 // RunAfterCommitWithCode 执行事务逻辑并在成功提交后刷新共享策略缓存。
 // 事务函数失败仍原样返回；提交后的缓存刷新失败仅告警，不再覆盖已成功提交的业务结果。
 func (c *PermissionSyncCoordinator) RunAfterCommitWithCode(db *gorm.DB, code int, fn func(tx *gorm.DB) error) error {
-	if err := RunInTransaction(db, fn); err != nil {
+	if err := RunPermissionTransaction(db, fn); err != nil {
 		return err
 	}
 	return c.ReloadPolicyCacheWithCode(code)

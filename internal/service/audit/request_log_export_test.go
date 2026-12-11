@@ -14,6 +14,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestStreamExportCSVUsesKeysetPaginationWhenNewRowsInserted 验证分页导出期间新插入的高 ID 日志不会混入本次 CSV，已有记录也不会重复。
 func TestStreamExportCSVUsesKeysetPaginationWhenNewRowsInserted(t *testing.T) {
 	db := newRequestLogExportTestDB(t)
 
@@ -25,7 +26,7 @@ func TestStreamExportCSVUsesKeysetPaginationWhenNewRowsInserted(t *testing.T) {
 			method, base_url, operation_name, operation_status, is_high_risk, response_status,
 			execution_time_us, change_diff, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			i+1, "req-"+strconv.Itoa(i+1), "admin", "管理员", "127.0.0.1", "http", "request",
+			i+1, "req-"+strconv.Itoa(i+1), "admin", "管理员", "127.0.0.1", 1, 1,
 			"GET", "/api/demo", "demo", 0, 0, 200, 10500, "[]", createdAt, createdAt,
 		).Error; err != nil {
 			t.Fatalf("insert request log %d failed: %v", i+1, err)
@@ -52,7 +53,7 @@ func TestStreamExportCSVUsesKeysetPaginationWhenNewRowsInserted(t *testing.T) {
 				method, base_url, operation_name, operation_status, is_high_risk, response_status,
 				execution_time_us, change_diff, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				9999, "req-newest", "admin", "管理员", "127.0.0.1", "http", "request",
+				9999, "req-newest", "admin", "管理员", "127.0.0.1", 1, 1,
 				"GET", "/api/demo", "demo", 0, 0, 200, 10500, "[]", createdAt, createdAt,
 			).Error
 		}
@@ -90,6 +91,7 @@ func TestStreamExportCSVUsesKeysetPaginationWhenNewRowsInserted(t *testing.T) {
 	}
 }
 
+// TestHasRequestLogExportRowsUsesExportFilters 验证导出前的存在性检查采用与导出一致的筛选条件，包括变更差异。
 func TestHasRequestLogExportRowsUsesExportFilters(t *testing.T) {
 	db := newRequestLogExportTestDB(t)
 	restoreGetDB := requestLogGetDB
@@ -130,8 +132,8 @@ func newRequestLogExportTestDB(t *testing.T) *gorm.DB {
 		operator_account text,
 		operator_name text,
 		ip text,
-		request_kind text,
-		execution_time_scope text,
+		request_kind integer,
+		execution_time_scope integer,
 		method text,
 		base_url text,
 		operation_name text,

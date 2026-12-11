@@ -11,8 +11,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
-
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -23,16 +21,22 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/corsutil"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/redisutil"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/token"
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
 )
 
 const (
-	realtimeChannel       = "sys_messages:realtime"
+	// realtimeChannel 是实例之间传播站内消息事件的 Redis 频道。
+	realtimeChannel = "sys_messages:realtime"
+	// sessionControlChannel 是实例之间传播会话退出等控制事件的 Redis 频道。
 	sessionControlChannel = "sys:session:control"
-	realtimePublishTTL    = 3 * time.Second
-	realtimeWriteTimeout  = 5 * time.Second
-	realtimePingPeriod    = 30 * time.Second
+	// realtimePublishTTL 限定向 Redis 发布实时事件的等待时间。
+	realtimePublishTTL = 3 * time.Second
+	// realtimeWriteTimeout 限制向客户端 WebSocket 连接写入消息的耗时。
+	realtimeWriteTimeout = 5 * time.Second
+	// realtimePingPeriod 是维持 WebSocket 连接的心跳间隔。
+	realtimePingPeriod = 30 * time.Second
 	// realtimeRecheckEveryPings 心跳主动反查频率：每 N 次 ping（约 N×realtimePingPeriod）
 	// 调用一次 auth.IsPrincipalValid，作为 Redis 强踢消息丢失与 token 过期的兜底层。
 	realtimeRecheckEveryPings = 10
@@ -41,69 +45,92 @@ const (
 	wsMaxConnsPerUser = 5
 	// wsMaxConnsTotal 全局最大 WebSocket 连接数，超出时拒绝新连接。
 	wsMaxConnsTotal = 5000
+	// wsEventQueueSize 是每条连接允许暂存的普通事件数，超出时断开慢连接。
+	wsEventQueueSize = 32
+	// wsCloseTimeout 限制发送会话下线关闭帧的等待时间。
+	wsCloseTimeout = 250 * time.Millisecond
 	// wsReadLimit 客户端单条消息最大字节数（1KB），超出时服务端主动断开。
 	wsReadLimit = 1024
 	// wsPongWait 客户端 pong 响应超时时间，超过未收到 pong 则断开连接。
 	wsPongWait = 60 * time.Second
 )
 
+// redisEventPayload 包装跨实例投递的实时通知，携带来源以免发布方重复广播。
 type redisEventPayload struct {
-	Source string `json:"source"`
-	Event  Event  `json:"event"`
+	Source string `json:"source"` // 发布事件的实例标识，用于识别本机已经处理的广播
+	Event  Event  `json:"event"`  // 需要转发至其他实例收件人的通知事件
 }
 
 // controlEnvelope 是会话强踢指令的跨实例传输信封，Source 用于跳过本实例自身发布的消息。
 type controlEnvelope struct {
-	Source  string              `json:"source"`
-	Control auth.SessionControl `json:"control"`
+	Source  string              `json:"source"`  // 发布事件的实例标识，用于识别本机已经处理的广播
+	Control auth.SessionControl `json:"control"` // 指定会话或账号的下线指令
 }
 
+// wsClient 管理单条 WebSocket 连接的用户会话、订阅及串行写入状态。
 type wsClient struct {
-	userID    uint
-	sessionID string
-	claims    *token.AdminCustomClaims
-	conn      *websocket.Conn
-	mu        sync.Mutex
-	closeOnce sync.Once
-	subs      map[string]struct{} // 订阅的频道集合
-	subMu     sync.RWMutex
+	userID     uint                     // 此连接绑定的管理员 ID
+	sessionID  string                   // 本连接关联的访问令牌 jti，供按会话下线使用
+	claims     *token.AdminCustomClaims // 连接建立时验证过的访问令牌声明
+	conn       *websocket.Conn          // 当前客户端的实际 WebSocket 连接
+	closeOnce  sync.Once                // 确保连接只执行一次关闭操作
+	outbound   chan any                 // 普通事件发送队列，按进入顺序写入连接
+	done       chan struct{}            // 连接关闭信号，唤醒发送和保活循环
+	subs       map[string]struct{}      // 订阅的频道集合
+	subMu      sync.RWMutex             // 保护该连接订阅的频道集合
+	snapshotMu sync.Mutex               // 串行化多个生产者对待发送监控快照的替换操作
+	snapshot   chan channelSnapshot     // 最多保留一条待发送监控快照，由普通消息发送协程消费
 }
 
+// channelSnapshot 保存待发送的最新监控快照，以及发送前需要重新检查的频道。
+type channelSnapshot struct {
+	channel string         // 快照所属频道
+	message GenericMessage // 当前最新的完整快照
+}
+
+// hub 按用户管理本机 WebSocket 连接，协调广播、连接数限制和停服。
 type hub struct {
-	mu              sync.RWMutex
-	clients         map[uint]map[*wsClient]struct{}
-	totalConns      int
-	shuttingDown    bool
-	maxConnsPerUser int
-	maxConnsTotal   int
+	mu              sync.RWMutex                    // 保护客户端集合、连接总数及停服状态
+	clients         map[uint]map[*wsClient]struct{} // 按管理员 ID 分组的本机连接集合
+	totalConns      int                             // 本实例当前登记的连接总数
+	shuttingDown    bool                            // 是否正在停服并停止接纳新连接
+	maxConnsPerUser int                             // 本实例每位用户可同时保留的连接上限
+	maxConnsTotal   int                             // 本实例可同时保留的连接总数
 }
 
 // wsOriginChecker 可在测试中替换为始终允许的实现。
 var wsOriginChecker = checkWebSocketOrigin
 
+// loadChannelEnforcer 获取 Casbin 执行器，用于校验订阅监控频道所需的接口权限。
 var loadChannelEnforcer = casbinx.GetEnforcer
 
 var (
+	// defaultHub 管理本实例按用户分组的 WebSocket 连接，负责连接限额和消息分发。
 	defaultHub = &hub{
 		clients:         make(map[uint]map[*wsClient]struct{}),
 		maxConnsPerUser: wsMaxConnsPerUser,
 		maxConnsTotal:   wsMaxConnsTotal,
 	}
+	// upgrader 按当前来源校验规则将通知请求升级为 WebSocket 连接。
 	upgrader = websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool { return wsOriginChecker(r) },
 	}
+	// realtimeSourceID 标识本进程发布的实时通知和连接控制消息，用于跳过 Redis 回送的本机消息。
 	realtimeSourceID = uuid.New().String()
-	realtimeRunner   = func(ctx context.Context, _ *redis.Client) {
+	// realtimeRunner 运行实时订阅循环，每秒检查当前 Redis 客户端以跟进连接变更。
+	realtimeRunner = func(ctx context.Context, _ *redis.Client) {
 		runRealtimeSubscriberWithSource(ctx, data.RedisClient, time.Second)
 	}
+	// realtimeState 保存实时订阅协程的启动状态、取消函数和退出信号，避免重复订阅。
 	realtimeState = struct {
-		mu      sync.Mutex
-		started bool
-		cancel  context.CancelFunc
-		done    chan struct{}
+		mu      sync.Mutex         // 保护跨实例订阅协程的启停状态
+		started bool               // 跨实例订阅协程是否已启动
+		cancel  context.CancelFunc // 通知订阅协程退出
+		done    chan struct{}      // 订阅协程退出时关闭的信号
 	}{}
 )
 
+// EnsureRealtimeDispatcherStarted 在 Redis 可用时按需启动本实例的实时通知订阅器。
 func EnsureRealtimeDispatcherStarted() {
 	cfg := config.GetConfig()
 	if cfg == nil || !cfg.Redis.Enable {
@@ -117,6 +144,7 @@ func EnsureRealtimeDispatcherStarted() {
 	startRealtimeSubscriber(client)
 }
 
+// startRealtimeSubscriber 启动实时订阅协程，并防止同一进程重复启动。
 func startRealtimeSubscriber(client *redis.Client) bool {
 	if client == nil {
 		return false
@@ -149,6 +177,7 @@ func startRealtimeSubscriber(client *redis.Client) bool {
 	return true
 }
 
+// StopRealtimeSubscriber 停止本实例的实时订阅器并等待退出。
 func StopRealtimeSubscriber(timeout time.Duration) {
 	realtimeState.mu.Lock()
 	cancel := realtimeState.cancel
@@ -187,10 +216,13 @@ func ServeWebsocket(w http.ResponseWriter, r *http.Request, claims *token.AdminC
 		sessionID: claims.ID,
 		claims:    claims,
 		conn:      conn,
+		outbound:  make(chan any, wsEventQueueSize),
+		done:      make(chan struct{}),
+		snapshot:  make(chan channelSnapshot, 1),
 	}
 	if err := defaultHub.register(client); err != nil {
 		closeMsg := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, err.Error())
-		_ = conn.WriteMessage(websocket.CloseMessage, closeMsg)
+		_ = conn.WriteControl(websocket.CloseMessage, closeMsg, time.Now().Add(wsCloseTimeout))
 		_ = conn.Close()
 		return nil
 	}
@@ -201,7 +233,7 @@ func ServeWebsocket(w http.ResponseWriter, r *http.Request, claims *token.AdminC
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 
-	go client.keepalive()
+	go client.runOutput(defaultHub)
 
 	for {
 		_, message, err := conn.ReadMessage()
@@ -216,8 +248,8 @@ func ServeWebsocket(w http.ResponseWriter, r *http.Request, claims *token.AdminC
 
 // clientMessage 客户端发送的消息格式。
 type clientMessage struct {
-	Action  string `json:"action"`
-	Channel string `json:"channel"`
+	Action  string `json:"action"`  // 客户端操作，ping=心跳，subscribe=订阅，unsubscribe=退订
+	Channel string `json:"channel"` // 订阅目标，monitor=系统监控
 }
 
 // handleClientMessage 处理客户端的订阅/退订消息。
@@ -228,9 +260,7 @@ func handleClientMessage(client *wsClient, message []byte) {
 	}
 	switch msg.Action {
 	case "ping":
-		if err := client.writeJSON(GenericMessage{Type: "pong"}); err != nil {
-			defaultHub.unregister(client)
-		}
+		defaultHub.enqueue(client, GenericMessage{Type: "pong"})
 	case "subscribe":
 		client.SubscribeChannel(msg.Channel)
 	case "unsubscribe":
@@ -238,10 +268,12 @@ func handleClientMessage(client *wsClient, message []byte) {
 	}
 }
 
+// BroadcastEvent 将通知推送到目标用户在本实例上的实时连接。
 func BroadcastEvent(event Event) {
 	defaultHub.broadcastToUser(event.UserID, event)
 }
 
+// PublishEvent 将通知发布到 Redis 频道，供其他实例分发给用户。
 func PublishEvent(ctx context.Context, event Event) error {
 	cfg := config.GetConfig()
 	if cfg == nil || !cfg.Redis.Enable {
@@ -300,6 +332,7 @@ func PublishSessionControl(ctx context.Context, ctrl auth.SessionControl) {
 	}
 }
 
+// decodeRealtimePayload 解析从 Redis 实时通知频道收到的事件载荷。
 func decodeRealtimePayload(raw string) (redisEventPayload, bool) {
 	payload := redisEventPayload{}
 	raw = strings.TrimSpace(raw)
@@ -312,6 +345,7 @@ func decodeRealtimePayload(raw string) (redisEventPayload, bool) {
 	return payload, true
 }
 
+// decodeControlEnvelope 解析会话控制频道的消息信封。
 func decodeControlEnvelope(raw string) (controlEnvelope, bool) {
 	envelope := controlEnvelope{}
 	raw = strings.TrimSpace(raw)
@@ -324,10 +358,12 @@ func decodeControlEnvelope(raw string) (controlEnvelope, bool) {
 	return envelope, true
 }
 
+// runRealtimeSubscriber 用指定 Redis 客户端运行实时通知与会话控制订阅循环。
 func runRealtimeSubscriber(ctx context.Context, client *redis.Client) {
 	runRealtimeSubscriberWithSource(ctx, func() *redis.Client { return client }, time.Second)
 }
 
+// runRealtimeSubscriberWithSource 持续消费实时事件和会话控制消息，定期刷新订阅连接。
 func runRealtimeSubscriberWithSource(ctx context.Context, clientSource func() *redis.Client, refreshEvery time.Duration) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -379,8 +415,8 @@ func dispatchRealtimeMessage(channel, raw string) {
 
 // GenericMessage 通用 WS 消息格式，支持多种频道。
 type GenericMessage struct {
-	Type string      `json:"type"`
-	Data interface{} `json:"data"`
+	Type string      `json:"type"` // 消息类型，pong=心跳回应，monitor=系统监控快照
+	Data interface{} `json:"data"` // 当前种类的实时消息携带的业务数据
 }
 
 // canAccessChannel 使用与 HTTP 监控接口相同的服务端权限，每次推送重新检查策略。
@@ -449,6 +485,7 @@ func ChannelSubscriberCount(channel string) int {
 	return defaultHub.channelSubscriberCount(channel)
 }
 
+// broadcastToChannel 将频道快照放入本实例各订阅连接的待发送队列。
 func (h *hub) broadcastToChannel(channel string, msg GenericMessage) {
 	h.mu.RLock()
 	var list []*wsClient
@@ -462,16 +499,34 @@ func (h *hub) broadcastToChannel(channel string, msg GenericMessage) {
 	h.mu.RUnlock()
 
 	for _, client := range list {
-		if !client.canAccessChannel(channel) {
-			client.UnsubscribeChannel(channel)
-			continue
-		}
-		if err := client.writeJSON(msg); err != nil {
-			h.unregister(client)
-		}
+		client.enqueueSnapshot(channel, msg)
 	}
 }
 
+// enqueueSnapshot 用最新的监控快照覆盖待发数据，供连接的发送协程消费。
+func (c *wsClient) enqueueSnapshot(channel string, msg GenericMessage) {
+	c.snapshotMu.Lock()
+	defer c.snapshotMu.Unlock()
+	select {
+	case <-c.snapshot:
+	default:
+	}
+	c.snapshot <- channelSnapshot{channel: channel, message: msg}
+}
+
+// writeSnapshot 重新检查权限后将监控快照写入连接，失败时由发送协程注销连接。
+func (c *wsClient) writeSnapshot(snapshot channelSnapshot) error {
+	if !c.IsSubscribed(snapshot.channel) {
+		return nil
+	}
+	if !c.canAccessChannel(snapshot.channel) {
+		c.UnsubscribeChannel(snapshot.channel)
+		return nil
+	}
+	return c.writeJSON(snapshot.message)
+}
+
+// channelSubscriberCount 统计本实例订阅指定频道的实时连接数。
 func (h *hub) channelSubscriberCount(channel string) int {
 	if channel == "" {
 		return 0
@@ -495,6 +550,7 @@ func BroadcastToAll(msg GenericMessage) {
 	defaultHub.broadcastToAll(msg)
 }
 
+// broadcastToAll 为本实例所有实时连接排队消息。
 func (h *hub) broadcastToAll(msg GenericMessage) {
 	h.mu.RLock()
 	var list []*wsClient
@@ -506,12 +562,11 @@ func (h *hub) broadcastToAll(msg GenericMessage) {
 	h.mu.RUnlock()
 
 	for _, client := range list {
-		if err := client.writeJSON(msg); err != nil {
-			h.unregister(client)
-		}
+		h.enqueue(client, msg)
 	}
 }
 
+// register 在全局和单用户连接配额内登记新的实时连接。
 func (h *hub) register(client *wsClient) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -539,9 +594,9 @@ func (h *hub) register(client *wsClient) error {
 	return nil
 }
 
+// unregister 从用户连接集合移除客户端，并更新本实例的连接计数。
 func (h *hub) unregister(client *wsClient) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	clients := h.clients[client.userID]
 	if clients != nil {
 		if _, ok := clients[client]; ok {
@@ -552,10 +607,8 @@ func (h *hub) unregister(client *wsClient) {
 			}
 		}
 	}
-	// 用 sync.Once 保护连接关闭，避免多路径并发调用导致 close-of-closed
-	client.closeOnce.Do(func() {
-		_ = client.conn.Close()
-	})
+	h.mu.Unlock()
+	client.close()
 }
 
 // OnlineCount 返回当前 WebSocket 在线连接数（只读，用于监控面板）。
@@ -563,6 +616,7 @@ func OnlineCount() int {
 	return defaultHub.onlineCount()
 }
 
+// onlineCount 汇总当前实例各用户的实时连接数。
 func (h *hub) onlineCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -573,6 +627,7 @@ func (h *hub) onlineCount() int {
 	return count
 }
 
+// broadcastToUser 为指定用户在本实例的所有实时连接排队事件。
 func (h *hub) broadcastToUser(userID uint, event Event) {
 	if userID == 0 {
 		return
@@ -586,9 +641,21 @@ func (h *hub) broadcastToUser(userID uint, event Event) {
 	h.mu.RUnlock()
 
 	for _, client := range list {
-		if err := client.writeJSON(event); err != nil {
-			h.unregister(client)
-		}
+		h.enqueue(client, event)
+	}
+}
+
+// enqueue 将普通通知加入连接队列；积压满时让客户端重连并重新获取状态。
+func (h *hub) enqueue(client *wsClient, message any) {
+	select {
+	case <-client.done:
+		return
+	default:
+	}
+	select {
+	case client.outbound <- message:
+	default:
+		h.unregister(client)
 	}
 }
 
@@ -612,15 +679,14 @@ func (h *hub) kick(ctrl auth.SessionControl) {
 	if code == 0 {
 		code = auth.SessionControlCodeKicked
 	}
-	for _, client := range list {
+	closeRealtimeClientsWithin(list, 0, func(client *wsClient) {
 		client.closeWithCode(code, ctrl.Reason)
 		h.unregister(client)
-	}
+	})
 }
 
+// writeJSON 为普通消息设置截止时间，只由该连接的发送协程调用。
 func (c *wsClient) writeJSON(v any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	_ = c.conn.SetWriteDeadline(time.Now().Add(realtimeWriteTimeout))
 	return c.conn.WriteJSON(v)
 }
@@ -628,22 +694,46 @@ func (c *wsClient) writeJSON(v any) error {
 // closeWithCode 向客户端发送带业务 code 的 Close 帧（如 4001 会话失效 / 4002 强制下线）。
 func (c *wsClient) closeWithCode(code int, reason string) {
 	closeMsg := websocket.FormatCloseMessage(code, reason)
-	c.mu.Lock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(realtimeWriteTimeout))
-	_ = c.conn.WriteMessage(websocket.CloseMessage, closeMsg)
-	c.mu.Unlock()
-	c.closeOnce.Do(func() { _ = c.conn.Close() })
+	_ = c.conn.WriteControl(websocket.CloseMessage, closeMsg, time.Now().Add(wsCloseTimeout))
+	c.close()
 }
 
-func (c *wsClient) keepalive() {
+// close 通知发送循环退出并关闭底层连接，可由写入、读端或服务停机并发调用。
+func (c *wsClient) close() {
+	c.closeOnce.Do(func() {
+		if c.done != nil {
+			close(c.done)
+		}
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	})
+}
 
+// runOutput 按序发送排队的消息，定期保活并复核连接会话。
+func (c *wsClient) runOutput(h *hub) {
 	ticker := time.NewTicker(realtimePingPeriod)
 	defer ticker.Stop()
+	defer h.unregister(c)
 	pings := 0
-	for range ticker.C {
+	for {
+		select {
+		case <-c.done:
+			return
+		case msg := <-c.outbound:
+			if err := c.writeJSON(msg); err != nil {
+				return
+			}
+			continue
+		case snapshot := <-c.snapshot:
+			if err := c.writeSnapshot(snapshot); err != nil {
+				return
+			}
+			continue
+		case <-ticker.C:
+		}
 		if c.claims != nil && c.claims.ExpiresAt != nil && !c.claims.ExpiresAt.Time.After(time.Now()) {
 			c.closeWithCode(auth.SessionControlCodeExpired, "session expired")
-			defaultHub.unregister(c)
 			return
 		}
 		// 周期性主动反查会话有效性：作为 Redis 强踢消息丢失与 token 过期的兜底层。
@@ -652,17 +742,11 @@ func (c *wsClient) keepalive() {
 			pings = 0
 			if !c.sessionStillValid() {
 				c.closeWithCode(auth.SessionControlCodeExpired, "session expired")
-				defaultHub.unregister(c)
 				return
 			}
 		}
 
-		c.mu.Lock()
-		_ = c.conn.SetWriteDeadline(time.Now().Add(realtimeWriteTimeout))
-		err := c.conn.WriteMessage(websocket.PingMessage, nil)
-		c.mu.Unlock()
-		if err != nil {
-			defaultHub.unregister(c)
+		if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(realtimeWriteTimeout)); err != nil {
 			return
 		}
 	}
@@ -725,16 +809,17 @@ func ShutdownRealtimeDispatcher(timeout ...time.Duration) bool {
 	completed := closeRealtimeClientsWithin(clientsList, shutdownTimeout, func(client *wsClient) {
 		// Gorilla 允许 WriteControl 与其他读写方法并发；无需等待普通写锁。
 		_ = client.conn.WriteControl(websocket.CloseMessage, closeMsg, deadline)
-		client.closeOnce.Do(func() { _ = client.conn.Close() })
+		client.close()
 	})
 	if !completed {
 		for _, client := range clientsList {
-			client.closeOnce.Do(func() { _ = client.conn.Close() })
+			client.close()
 		}
 	}
 	return completed
 }
 
+// closeRealtimeClientsWithin 并行关闭一组实时连接，返回是否在限时内全部关闭。
 func closeRealtimeClientsWithin(clients []*wsClient, timeout time.Duration, closeClient func(*wsClient)) bool {
 	if len(clients) == 0 {
 		return true

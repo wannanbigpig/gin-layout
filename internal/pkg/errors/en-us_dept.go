@@ -1,5 +1,6 @@
 package errors
 
+// init 注册部门模块的英文错误提示。
 func init() {
 	mergeEnUSText(map[int]string{
 		DepartmentNotFound:     "Department not found",

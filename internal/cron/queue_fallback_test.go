@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/wannanbigpig/gin-layout/config"
-	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 )
 
@@ -35,14 +34,12 @@ func TestRegisterQueueFallbackHandlersRegistersDisabledNonHighRiskCron(t *testin
 	}
 }
 
-func TestRegisterQueueFallbackHandlersSkipsHighRiskCron(t *testing.T) {
+func TestRegisterQueueFallbackHandlersExcludesRetiredReset(t *testing.T) {
 	registry := queue.NewRegistry()
 
-	RegisterQueueFallbackHandlers(registry, &config.Conf{
-		AppConfig: autoload.AppConfig{EnableResetSystemCron: true},
-	})
-	if _, ok := findRegistration(registry, TaskCodeCronResetSystemData); ok {
-		t.Fatalf("did not expect %s fallback handler to be registered", TaskCodeCronResetSystemData)
+	RegisterQueueFallbackHandlers(registry, &config.Conf{})
+	if _, ok := findRegistration(registry, retiredResetTaskCode); ok {
+		t.Fatalf("did not expect %s fallback handler to be registered", retiredResetTaskCode)
 	}
 }
 

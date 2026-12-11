@@ -8,15 +8,12 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	driver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-	"gorm.io/gorm/schema"
 
 	c "github.com/wannanbigpig/gin-layout/config"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
@@ -24,24 +21,16 @@ import (
 )
 
 var (
-	mysqlDB        *gorm.DB
-	mysqlInitError error
-	mysqlValue     atomic.Value
-	mysqlMu        sync.Mutex
-	mysqlHealth    = newRuntimeHealthCache(defaultRuntimeHealthTTL)
-	openMysqlFunc  = openMysql
+	// mysqlConnection 管理进程共享的 MySQL 连接、建连失败冷却和就绪探测。
+	mysqlConnection = connectionState[gorm.DB]{health: newRuntimeHealthCache(defaultRuntimeHealthTTL)}
+	// openMysqlFunc 为初始化和配置重载创建并探测 MySQL 连接，测试可替换此函数。
+	openMysqlFunc = openMysql
 )
 
-type mysqlSlot struct {
-	db *gorm.DB
-	// revision 标识此次发布的连接，供内存数据权限缓存区分切库前后的取值。
-	revision uint64
-	// disabled 区分显式禁用与尚未初始化，阻止旧配置触发惰性重建。
-	disabled bool
-}
-
+// mysqlProbeTimeout 为 MySQL 就绪探测设置超时。
 const mysqlProbeTimeout = 2 * time.Second
 
+// mysqlRuntimeProbe 在探测超时内向 MySQL 连接池发送 Ping，返回当前连接是否可用。
 var mysqlRuntimeProbe = func(db *gorm.DB) error {
 	sqlDB := getSQLDB(db)
 	if sqlDB == nil {
@@ -54,6 +43,7 @@ var mysqlRuntimeProbe = func(db *gorm.DB) error {
 
 // Writer 定义 GORM 自定义日志写入接口。
 type Writer interface {
+	// Printf 按格式写入数据库日志消息。
 	Printf(string, ...interface{})
 }
 
@@ -67,9 +57,8 @@ func (w WriterLog) Printf(format string, args ...interface{}) {
 	}
 }
 
-// GenerateDSN 生成带固定连接参数的 MySQL DSN。
+// GenerateDSN 生成 MySQL DSN，未指定主机或数据库时返回空串。
 func GenerateDSN(cfg *c.Conf) string {
-	// 防御性编码
 	if cfg == nil || cfg.Mysql.Host == "" || cfg.Mysql.Database == "" {
 		return ""
 	}
@@ -90,39 +79,16 @@ func GenerateDSN(cfg *c.Conf) string {
 	return dsn.FormatDSN()
 }
 
+// ensureMysqlInitialized 在需要时初始化共享 MySQL 连接，并向调用方返回初始化错误。
 func ensureMysqlInitialized(cfg *c.Conf) error {
-	if currentMysql() != nil || mysqlDisabled() {
-		return nil
-	}
-
-	mysqlMu.Lock()
-	defer mysqlMu.Unlock()
-
-	if currentMysql() != nil || mysqlDisabled() {
-		return nil
-	}
-
-	next, err := openMysqlFunc(cfg)
-	if err != nil {
-		mysqlInitError = err
-		mysqlHealth.Reset()
-		return err
-	}
-
-	mysqlDB = next
-	mysqlValue.Store(mysqlSlot{db: next, revision: MysqlConnectionRevision() + 1})
-	mysqlInitError = nil
-	if next != nil {
-		mysqlHealth.SeedReady()
-	} else {
-		mysqlHealth.Reset()
-	}
-	return nil
+	_, err := mysqlConnection.getOrOpen(cfg, openMysqlFunc)
+	return err
 }
 
+// reloadMysql 按新配置重建或停用 MySQL 连接并更新运行状态。
 func reloadMysql(cfg *c.Conf) error {
-	mysqlMu.Lock()
-	defer mysqlMu.Unlock()
+	mysqlConnection.mu.Lock()
+	defer mysqlConnection.mu.Unlock()
 
 	next, err := openMysqlFunc(cfg)
 	if err != nil {
@@ -131,14 +97,7 @@ func reloadMysql(cfg *c.Conf) error {
 
 	old := currentMysql()
 	oldSQLDB := getSQLDB(old)
-	mysqlDB = next
-	mysqlValue.Store(mysqlSlot{db: next, revision: MysqlConnectionRevision() + 1, disabled: cfg == nil || !cfg.Mysql.Enable})
-	mysqlInitError = nil
-	if next != nil {
-		mysqlHealth.SeedReady()
-	} else {
-		mysqlHealth.Reset()
-	}
+	mysqlConnection.publishLocked(next, cfg == nil || !cfg.Mysql.Enable)
 	if oldSQLDB != nil {
 		if err := oldSQLDB.Close(); err != nil {
 			log.Logger.Warn("关闭旧 MySQL 连接池失败", zap.Error(err))
@@ -147,45 +106,42 @@ func reloadMysql(cfg *c.Conf) error {
 	return nil
 }
 
+// openMysql 按配置打开并检查 MySQL 连接，设置 GORM 和底层连接池。
 func openMysql(cfg *c.Conf) (*gorm.DB, error) {
 	if cfg == nil || !cfg.Mysql.Enable {
 		return nil, nil
 	}
-	// Validate configuration parameters
 	if cfg.Mysql.MaxIdleConns < 0 || cfg.Mysql.MaxOpenConns < 0 || cfg.Mysql.MaxLifetime < 0 {
 		return nil, fmt.Errorf("invalid MySQL configuration: MaxIdleConns, MaxOpenConns, and MaxLifetime must be non-negative")
 	}
+	dsn := GenerateDSN(cfg)
+	if dsn == "" {
+		return nil, errors.New("mysql.host and mysql.database must both be set when MySQL is enabled")
+	}
 
-	// Initialize logger
 	logConfig := logger.New(
 		WriterLog{},
 		logger.Config{
 			SlowThreshold:             0,
 			LogLevel:                  logger.LogLevel(cfg.Mysql.LogLevel),
 			IgnoreRecordNotFoundError: false,
+			ParameterizedQueries:      true,
 			Colorful:                  false,
 		},
 	)
 
-	// Configure GORM settings
 	configs := &gorm.Config{
-		NamingStrategy: schema.NamingStrategy{
-			TablePrefix: cfg.Mysql.TablePrefix,
-		},
 		Logger:                 logConfig,
 		SkipDefaultTransaction: true,
 		// 由下方显式 Ping 统一负责失败关闭，避免自动 Ping 丢失候选连接。
 		DisableAutomaticPing: true,
 	}
 
-	// Open database connection
-	dsn := GenerateDSN(cfg)
 	db, err := gorm.Open(mysql.Open(dsn), configs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MySQL: %s", err.Error())
 	}
 
-	// Get underlying sql.DB and configure connection pool
 	sqlDB, err := db.DB()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get sql.DB: %s", err.Error())
@@ -204,41 +160,32 @@ func openMysql(cfg *c.Conf) (*gorm.DB, error) {
 
 // MysqlDB 返回当前生效的 MySQL 连接实例。
 func MysqlDB() *gorm.DB {
-	if mysqlDisabled() {
-		return nil
-	}
-	if db := currentMysql(); db != nil {
-		return db
-	}
-	_ = ensureMysqlInitialized(c.GetConfig())
-	return currentMysql()
+	db, _ := mysqlConnection.getOrOpen(c.GetConfig(), openMysqlFunc)
+	return db
+}
+
+// MysqlConnectionRevision 返回当前进程已发布的连接版本，供与业务库绑定的本地缓存隔离切库前后的结果。
+func MysqlConnectionRevision() uint64 {
+	return mysqlConnection.current().revision
 }
 
 // MysqlInitError 返回 MySQL 初始化阶段记录的错误。
 func MysqlInitError() error {
-	mysqlMu.Lock()
-	defer mysqlMu.Unlock()
-	return mysqlInitError
+	return mysqlConnection.current().initErr
 }
 
 // MysqlRuntimeStatus 返回带缓存的 MySQL 运行时健康探测结果。
 func MysqlRuntimeStatus() RuntimeHealthStatus {
-	db := MysqlDB()
+	db, err := mysqlConnection.getOrOpen(c.GetConfig(), openMysqlFunc)
 	if db == nil {
-		mysqlHealth.Reset()
-		return RuntimeHealthStatus{
-			Ready:     false,
-			Error:     mysqlUnavailableError(),
-			CheckedAt: time.Now(),
+		if err == nil {
+			err = ErrDBUnavailable
 		}
+		return RuntimeHealthStatus{Error: err, CheckedAt: time.Now()}
 	}
-	status := mysqlHealth.Check(func() error {
+	return mysqlConnection.health.Check(func() error {
 		return mysqlRuntimeProbe(db)
 	})
-	if !status.Ready && status.Error == nil {
-		status.Error = mysqlUnavailableError()
-	}
-	return status
 }
 
 // MysqlReady 判断 MySQL 当前是否可用。
@@ -253,14 +200,11 @@ func ReloadMysql(cfg *c.Conf) error {
 
 // CloseMysql 关闭当前 MySQL 连接池。
 func CloseMysql() error {
-	mysqlMu.Lock()
-	defer mysqlMu.Unlock()
+	mysqlConnection.mu.Lock()
+	defer mysqlConnection.mu.Unlock()
 
 	current := currentMysql()
-	mysqlDB = nil
-	mysqlValue.Store(mysqlSlot{revision: MysqlConnectionRevision() + 1})
-	mysqlInitError = nil
-	mysqlHealth.Reset()
+	mysqlConnection.publishLocked(nil, false)
 	if current == nil {
 		return nil
 	}
@@ -272,19 +216,12 @@ func CloseMysql() error {
 	return sqlDB.Close()
 }
 
-// MysqlConnectionRevision 返回当前进程已发布的连接版本，供与业务库绑定的本地缓存隔离切库前后的结果。
-func MysqlConnectionRevision() uint64 {
-	slot, _ := mysqlValue.Load().(mysqlSlot)
-	return slot.revision
-}
-
+// currentMysql 读取当前发布的 GORM 连接。
 func currentMysql() *gorm.DB {
-	if slot, ok := mysqlValue.Load().(mysqlSlot); ok {
-		return slot.db
-	}
-	return mysqlDB
+	return mysqlConnection.current().conn
 }
 
+// getSQLDB 从 GORM 句柄取得底层 SQL 连接池，无法取得时返回 nil。
 func getSQLDB(db *gorm.DB) *sql.DB {
 	if db == nil {
 		return nil
@@ -296,17 +233,5 @@ func getSQLDB(db *gorm.DB) *sql.DB {
 	return sqlDB
 }
 
-func mysqlUnavailableError() error {
-	if initErr := MysqlInitError(); initErr != nil {
-		return initErr
-	}
-	return ErrDBUnavailable
-}
-
 // ErrDBUnavailable 表示 MySQL 连接当前不可用。
 var ErrDBUnavailable = errors.New("mysql connection is unavailable")
-
-func mysqlDisabled() bool {
-	slot, ok := mysqlValue.Load().(mysqlSlot)
-	return ok && slot.disabled
-}

@@ -28,9 +28,9 @@ func TestApiAuthModeRequiresAPIPermission(t *testing.T) {
 
 func TestApiAuthModeLabel(t *testing.T) {
 	cases := map[ApiAuthMode]string{
-		ApiAuthModeNone:  "无需登录",
-		ApiAuthModeLogin: "需要登录",
-		ApiAuthModeAuth:  "需要登录和API权限",
+		ApiAuthModeNone:  "不校验访问令牌",
+		ApiAuthModeLogin: "仅校验访问令牌",
+		ApiAuthModeAuth:  "校验访问令牌及接口权限",
 		ApiAuthMode(99):  "-",
 	}
 

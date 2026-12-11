@@ -8,22 +8,24 @@ import (
 	"path/filepath"
 	"time"
 
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+
 	"github.com/wannanbigpig/gin-layout/internal/filestorage"
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/pkg/utils"
-	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 // CommonService 通用服务
 type CommonService struct {
-	Base
-	db *gorm.DB
+	Base          // 当前请求上下文及操作管理员身份
+	db   *gorm.DB // 通用服务查询使用的数据库连接
 }
 
+// maxUploadFileSize 是通用上传接口的默认文件大小上限，单位为字节。
 const maxUploadFileSize int64 = 10 * 1024 * 1024
 
 // NewCommonService 创建通用服务实例。
@@ -31,6 +33,7 @@ func NewCommonService() *CommonService {
 	return &CommonService{}
 }
 
+// SetDB 指定公共服务后续文件查询使用的数据库连接。
 func (s *CommonService) SetDB(db *gorm.DB) *CommonService {
 	s.db = db
 	return s
@@ -142,78 +145,91 @@ func (s CommonService) UploadImageEx(fileHeader *multipart.FileHeader, isPublic 
 		}
 		remoteObjectPending = true
 	}
-	db, err := model.GetDB()
+	db, err := s.dbOrDefault()
 	if err != nil {
 		if activeDriver == model.StorageDriverLocal {
 			cleanupStoredUpload(savedPath)
 		}
 		return setFileFailure(fileInfo, "保存文件信息失败", err)
 	}
-	object, reused, err := ensureFileObject(db, uploadFileObjectInput{
-		StorageDriver: activeDriver,
-		StorageBase:   storageBaseForDriver(activeDriver, isPublic, bucket),
-		Bucket:        bucket,
-		StoragePath:   objectKey,
-		ObjectKey:     objectKey,
-		OwnerUID:      s.GetAdminUserId(),
-		IsPublic:      isPublicFlag,
-		Size:          uint(result.Size),
-		Hash:          result.Sha256,
-		MimeType:      result.MimeType,
-		ETag:          etag,
-		Status:        model.StorageStatusStored,
+	var object *model.UploadFileObject
+	var reused, existing bool
+	var uploadFile *model.UploadFiles
+	err = runUploadTransaction(db, func(tx *gorm.DB) error {
+		logicalPath, err := currentUploadFolderPath(tx, folderID)
+		if err != nil {
+			return err
+		}
+		object, reused, err = ensureUploadRegistrationObject(tx, uploadFileObjectInput{
+			StorageDriver: activeDriver,
+			StorageBase:   storageBaseForDriver(activeDriver, isPublic, bucket),
+			Bucket:        bucket,
+			StoragePath:   objectKey,
+			ObjectKey:     objectKey,
+			OwnerUID:      s.GetAdminUserId(),
+			IsPublic:      isPublicFlag,
+			Size:          uint(result.Size),
+			Hash:          result.Sha256,
+			MimeType:      result.MimeType,
+			ETag:          etag,
+			Status:        model.StorageStatusStored,
+		})
+		if err != nil {
+			return err
+		}
+		uploadFile, existing, err = NewFileResourceService().writeUploadFileWithConflict(tx, folderID, logicalPath, result.OriginName, result.Sha256, s.GetAdminUserId(), isPublicFlag, true, func(resolved *uploadFileConflictResult) *model.UploadFiles {
+			uploadFileModel := model.NewUploadFiles()
+			uploadFileModel.UID = s.GetAdminUserId()
+			uploadFileModel.FolderID = folderID
+			uploadFileModel.DisplayName = resolved.FinalName
+			uploadFileModel.OriginName = resolved.FinalName
+			uploadFileModel.Name = filepath.Base(object.ObjectKey)
+			uploadFileModel.Path = object.ObjectKey
+			uploadFileModel.Size = uint(result.Size)
+			uploadFileModel.Ext = result.Ext
+			uploadFileModel.Hash = result.Sha256
+			uploadFileModel.UUID = result.UUID
+			uploadFileModel.MimeType = result.MimeType
+			uploadFileModel.FileType = classifyUploadFileType(result.MimeType)
+			uploadFileModel.IsPublic = isPublicFlag
+			uploadFileModel.StorageDriver = activeDriver
+			uploadFileModel.StorageBase = object.StorageBase
+			uploadFileModel.Bucket = object.Bucket
+			uploadFileModel.StoragePath = object.StoragePath
+			uploadFileModel.ObjectKey = object.ObjectKey
+			uploadFileModel.ETag = object.ETag
+			uploadFileModel.StorageStatus = model.StorageStatusStored
+			uploadFileModel.UploadSource = model.UploadSourceBackend
+			uploadFileModel.UploadScene = uploadScene
+			uploadFileModel.UploadStatus = model.UploadStatusUploaded
+			applyObjectToUploadFile(uploadFileModel, object)
+
+			return uploadFileModel
+		})
+		if err != nil {
+			return err
+		}
+		if existing && !reused {
+			return tx.Delete(&model.UploadFileObject{}, object.ID).Error
+		}
+		return nil
 	})
 	if err != nil {
 		if activeDriver == model.StorageDriverLocal {
 			cleanupStoredUpload(savedPath)
 		}
-		return setFileFailure(fileInfo, "保存物理对象失败", err)
+		return setFileFailure(fileInfo, "保存文件信息失败", err)
 	}
-	if activeDriver == model.StorageDriverLocal && reused {
+	if activeDriver == model.StorageDriverLocal && (reused || existing) {
 		cleanupStoredUpload(savedPath)
 	}
 
-	uploadFileModel := model.NewUploadFiles()
-	uploadFileModel.UID = s.GetAdminUserId()
-	uploadFileModel.FolderID = folderID
-	uploadFileModel.LogicalPath = "/"
-	uploadFileModel.DisplayName = result.OriginName
-	uploadFileModel.OriginName = result.OriginName
-	uploadFileModel.Name = result.Name
-	uploadFileModel.Path = object.ObjectKey
-	uploadFileModel.Size = uint(result.Size)
-	uploadFileModel.Ext = result.Ext
-	uploadFileModel.Hash = result.Sha256
-	uploadFileModel.UUID = result.UUID
-	uploadFileModel.MimeType = result.MimeType
-	uploadFileModel.FileType = classifyUploadFileType(result.MimeType)
-	uploadFileModel.IsPublic = isPublicFlag
-	uploadFileModel.StorageDriver = activeDriver
-	uploadFileModel.StorageBase = object.StorageBase
-	uploadFileModel.Bucket = object.Bucket
-	uploadFileModel.StoragePath = object.StoragePath
-	uploadFileModel.ObjectKey = object.ObjectKey
-	uploadFileModel.ETag = object.ETag
-	uploadFileModel.StorageStatus = model.StorageStatusStored
-	uploadFileModel.UploadSource = model.UploadSourceBackend
-	uploadFileModel.UploadScene = uploadScene
-	uploadFileModel.UploadStatus = model.UploadStatusUploaded
-	applyObjectToUploadFile(uploadFileModel, object)
-
-	if err := uploadFileModel.Create(); err != nil {
-		if !reused {
-			_ = db.Delete(&model.UploadFileObject{}, object.ID).Error
-		}
-		if activeDriver == model.StorageDriverLocal && !reused {
-			cleanupStoredUpload(savedPath)
-		}
-		return setFileFailure(fileInfo, "保存文件信息失败", err)
-	}
-	if activeDriver != model.StorageDriverLocal && !reused {
+	if activeDriver != model.StorageDriverLocal && !reused && !existing {
 		remoteObjectPending = false
 	}
 
-	fillFileInfoFromUploadResult(fileInfo, result)
+	fillFileInfoFromModel(fileInfo, uploadFile)
+	fileInfo.OriginName = uploadFile.OriginName
 	return fileInfo, nil
 }
 
@@ -222,10 +238,11 @@ func (s CommonService) UploadImageEx(fileHeader *multipart.FileHeader, isPublic 
 // checkAuth: 是否检查权限（私有文件需要检查）
 // currentUID: 当前用户ID（用于权限检查，0表示未登录）
 type FileAccessResult struct {
-	LocalPath   string
-	RedirectURL string
+	LocalPath   string // 本地存储中可直接读取的文件路径
+	RedirectURL string // 对象存储生成的访问地址
 }
 
+// GetFileAccessPath 根据 UUID 和访问身份解析原文件或缩略图的本地路径或远端地址。
 func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkAuth bool, currentUID uint) (FileAccessResult, error) {
 	if len(fileUUID) != 32 {
 		return FileAccessResult{}, e.NewBusinessError(e.FileIdentifierInvalid)
@@ -240,8 +257,11 @@ func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkA
 	uploadFile.SetDB(db)
 	// 通过UUID查询（更短，适合URL）
 	err = db.Where("uuid = ?", fileUUID).First(uploadFile).Error
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return FileAccessResult{}, e.NewBusinessError(e.NotFound)
+	}
+	if err != nil {
+		return FileAccessResult{}, err
 	}
 
 	if !uploadFile.ExpiresAt.IsZero() && !uploadFile.ExpiresAt.Time.After(time.Now()) {
@@ -271,6 +291,8 @@ func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkA
 				bucket = object.Bucket
 				objectKey = firstNonEmpty(object.ObjectKey, object.StoragePath)
 				objectMimeType = firstNonEmpty(object.MimeType, objectMimeType)
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return FileAccessResult{}, err
 			}
 		}
 	}
@@ -280,9 +302,9 @@ func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkA
 		if err != nil {
 			return FileAccessResult{}, e.NewBusinessError(e.FileAccessDenied)
 		}
-		ttl := time.Duration(cfg.SignedURLTTLSeconds) * time.Second
-		if ttl <= 0 {
-			ttl = 5 * time.Minute
+		ttl, err := fileAccessSignedTTL(cfg.SignedURLTTLSeconds, uploadFile.ExpiresAt.Time, time.Now())
+		if err != nil {
+			return FileAccessResult{}, err
 		}
 		if normalizeFileVariant(variant) == fileVariantThumb && isImageMimeType(firstNonEmpty(objectMimeType, uploadFile.MimeType)) {
 			if thumbnailDriver, ok := driver.(filestorage.ImageThumbnailCapable); ok {
@@ -292,6 +314,10 @@ func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkA
 					return FileAccessResult{RedirectURL: signedThumbnailURL}, nil
 				}
 				log.Logger.Warn("生成对象存储图片缩略图签名链接失败，回退原图", zap.String("driver", storageDriver), zap.String("uuid", uploadFile.UUID), zap.Error(thumbErr))
+				ttl, err = fileAccessSignedTTL(cfg.SignedURLTTLSeconds, uploadFile.ExpiresAt.Time, time.Now())
+				if err != nil {
+					return FileAccessResult{}, err
+				}
 			}
 		}
 		signedURL, err := driver.SignedURL(context.Background(), bucket, objectKey, ttl)
@@ -318,9 +344,26 @@ func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkA
 	return FileAccessResult{LocalPath: filePath}, nil
 }
 
+// dbOrDefault 获取公共服务绑定的数据库连接，未绑定时使用默认连接。
 func (s CommonService) dbOrDefault() (*gorm.DB, error) {
 	if s.db != nil {
 		return s.db, nil
 	}
 	return model.GetDB()
+}
+
+// fileAccessSignedTTL 将对象存储的秒级签名有效期限制在文件剩余业务期限内。
+func fileAccessSignedTTL(seconds int, expiresAt, now time.Time) (time.Duration, error) {
+	ttl := time.Duration(seconds) * time.Second
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	if !expiresAt.IsZero() {
+		remaining := expiresAt.Sub(now).Truncate(time.Second)
+		if remaining <= 0 {
+			return 0, e.NewBusinessError(e.FileAccessDenied)
+		}
+		ttl = min(ttl, remaining)
+	}
+	return ttl, nil
 }

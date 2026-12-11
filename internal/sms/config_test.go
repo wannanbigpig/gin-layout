@@ -98,7 +98,7 @@ func TestConfigValidationUsesRegisteredProviderFactory(t *testing.T) {
 func TestConfigRejectsUnknownSceneAndBrokenRoute(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
-	cfg.Routes["dynamic_scene"] = Route{Provider: ProviderAliyun, Template: "login_otp"}
+	cfg.Routes[255] = Route{Provider: ProviderAliyun, Template: "login_otp"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected unknown scene to be rejected")
 	}

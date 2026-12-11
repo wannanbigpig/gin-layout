@@ -19,18 +19,23 @@ import (
 )
 
 const (
-	fileVariantThumb      = "thumb"
+	// fileVariantThumb 是缩略图在文件变体表中的标识。
+	fileVariantThumb = "thumb"
+	// thumbnailMaxDimension 限定缩略图最长边的像素数。
 	thumbnailMaxDimension = 320
 )
 
+// normalizeFileVariant 将文件变体名去除首尾空白并统一为小写。
 func normalizeFileVariant(variant string) string {
 	return strings.ToLower(strings.TrimSpace(variant))
 }
 
+// isImageMimeType 判断 MIME 类型是否属于图片。
 func isImageMimeType(mimeType string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "image/")
 }
 
+// ensureLocalImageThumbnail 复用仍有效的本地缩略图，或从原图生成并保存新缩略图。
 func ensureLocalImageThumbnail(sourcePath string, mimeType string) (string, error) {
 	sourcePath = strings.TrimSpace(sourcePath)
 	if sourcePath == "" {
@@ -59,41 +64,70 @@ func ensureLocalImageThumbnail(sourcePath string, mimeType string) (string, erro
 		return "", fmt.Errorf("decode source image: %w", err)
 	}
 
-	targetImage := resizeImageIfNeeded(imageData)
-	if targetImage == imageData {
-		if err := copyFile(sourcePath, thumbnailPath); err != nil {
-			return "", fmt.Errorf("copy source image: %w", err)
-		}
-		return thumbnailPath, nil
-	}
-
-	outputFile, err := os.Create(thumbnailPath)
+	info, err := sourceFile.Stat()
 	if err != nil {
-		return "", fmt.Errorf("create thumbnail file: %w", err)
+		return "", err
 	}
-	defer outputFile.Close()
-
-	if strings.HasSuffix(thumbnailPath, ".png") {
-		if err := png.Encode(outputFile, targetImage); err != nil {
-			return "", fmt.Errorf("encode thumbnail png: %w", err)
+	targetImage := resizeImageIfNeeded(imageData)
+	err = writeThumbnailAtomically(thumbnailPath, info.Mode().Perm()&0o666, func(output io.Writer) error {
+		if targetImage == imageData {
+			if _, err := sourceFile.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			_, err := io.Copy(output, sourceFile)
+			return err
 		}
-		return thumbnailPath, nil
+		if strings.HasSuffix(thumbnailPath, ".png") {
+			return png.Encode(output, targetImage)
+		}
+		return jpeg.Encode(output, targetImage, &jpeg.Options{Quality: 85})
+	})
+	if err != nil {
+		return "", err
 	}
-	if err := jpeg.Encode(outputFile, targetImage, &jpeg.Options{Quality: 85}); err != nil {
-		return "", fmt.Errorf("encode thumbnail jpeg: %w", err)
+	// 原图可能已在编码期间被永久删除；同时完成的清理与生成不能留下孤立缓存。
+	if _, err := os.Stat(sourcePath); err != nil {
+		if os.IsNotExist(err) {
+			_ = os.Remove(thumbnailPath)
+		}
+		return "", err
 	}
 	return thumbnailPath, nil
 }
 
+// writeThumbnailAtomically 只在图片写入并关闭成功后发布缓存，失败时保留原缓存。
+func writeThumbnailAtomically(path string, mode os.FileMode, encode func(io.Writer) error) error {
+	output, err := os.CreateTemp(filepath.Dir(path), ".thumbnail-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(output.Name())
+	if err := encode(output); err != nil {
+		_ = output.Close()
+		return err
+	}
+	if err := output.Chmod(mode); err != nil {
+		_ = output.Close()
+		return err
+	}
+	if err := output.Close(); err != nil {
+		return err
+	}
+	return os.Rename(output.Name(), path)
+}
+
+// localThumbnailPath 根据原文件路径和图片类型生成本地缩略图的文件名。
 func localThumbnailPath(sourcePath string, mimeType string) string {
 	ext := ".jpg"
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "image/png", "image/gif", "image/webp":
 		ext = ".png"
 	}
-	return sourcePath + ".thumb" + ext
+	// 旧版直接写最终路径，非空旧缓存也可能尚未编码完整。
+	return sourcePath + ".thumb-v2" + ext
 }
 
+// currentThumbnailValid 比较源文件和缩略图的修改时间，判断现有缩略图能否复用。
 func currentThumbnailValid(sourcePath string, thumbnailPath string) bool {
 	sourceInfo, err := os.Stat(sourcePath)
 	if err != nil {
@@ -106,6 +140,7 @@ func currentThumbnailValid(sourcePath string, thumbnailPath string) bool {
 	return !thumbnailInfo.ModTime().Before(sourceInfo.ModTime())
 }
 
+// resizeImageIfNeeded 在图片超出缩略图边长限制时按原始比例缩小。
 func resizeImageIfNeeded(src image.Image) image.Image {
 	bounds := src.Bounds()
 	width := bounds.Dx()
@@ -129,25 +164,7 @@ func resizeImageIfNeeded(src image.Image) image.Image {
 	return dst
 }
 
-func copyFile(sourcePath string, targetPath string) error {
-	sourceFile, err := os.Open(sourcePath)
-	if err != nil {
-		return err
-	}
-	defer sourceFile.Close()
-
-	targetFile, err := os.Create(targetPath)
-	if err != nil {
-		return err
-	}
-	defer targetFile.Close()
-
-	if _, err := io.Copy(targetFile, sourceFile); err != nil {
-		return err
-	}
-	return targetFile.Sync()
-}
-
+// maxInt 取两个整数中的较大值，用于约束缩略图尺寸。
 func maxInt(a int, b int) int {
 	if a > b {
 		return a

@@ -9,51 +9,68 @@ import (
 )
 
 const (
-	maskTokenPrefixLen    = 6
-	maskTokenSuffixLen    = 6
-	maskPhonePrefixLen    = 3
-	maskPhoneSuffixLen    = 4
-	maskEmailPrefixLen    = 2
-	maskIdCardPrefixLen   = 6
-	maskIdCardSuffixLen   = 4
+	// maskTokenPrefixLen 令牌脱敏时保留的前缀长度。
+	maskTokenPrefixLen = 6
+	// maskTokenSuffixLen 令牌脱敏时保留的后缀长度。
+	maskTokenSuffixLen = 6
+	// maskPhonePrefixLen 手机号脱敏时保留的前缀长度。
+	maskPhonePrefixLen = 3
+	// maskPhoneSuffixLen 手机号脱敏时保留的后缀长度。
+	maskPhoneSuffixLen = 4
+	// maskEmailPrefixLen 邮箱名脱敏时保留的前缀长度。
+	maskEmailPrefixLen = 2
+	// maskIdCardPrefixLen 身份证号脱敏时保留的前缀长度。
+	maskIdCardPrefixLen = 6
+	// maskIdCardSuffixLen 身份证号脱敏时保留的后缀长度。
+	maskIdCardSuffixLen = 4
+	// maskBankCardPrefixLen 银行卡号脱敏时保留的前缀长度。
 	maskBankCardPrefixLen = 4
+	// maskBankCardSuffixLen 银行卡号脱敏时保留的后缀长度。
 	maskBankCardSuffixLen = 4
-	maskDefaultPrefixLen  = 1
-	maskDefaultSuffixLen  = 1
+	// maskDefaultPrefixLen 普通敏感值脱敏时保留的前缀长度。
+	maskDefaultPrefixLen = 1
+	// maskDefaultSuffixLen 普通敏感值脱敏时保留的后缀长度。
+	maskDefaultSuffixLen = 1
 	// 超过该长度的 maskDefault 输出将折叠中间的 `*` 为固定 `***`，避免一长串星号污染审计日志可读性。
 	maskDefaultFoldThreshold = 32
 )
 
 // SensitiveFieldsConfig 敏感字段配置结构（未来可通过配置文件加载）
 type SensitiveFieldsConfig struct {
-	Common         []string `json:"common"`
-	RequestHeader  []string `json:"request_header"`
-	RequestBody    []string `json:"request_body"`
-	ResponseHeader []string `json:"response_header"`
-	ResponseBody   []string `json:"response_body"`
+	Common         []string `json:"common"`          // 各位置共用的敏感字段
+	RequestHeader  []string `json:"request_header"`  // 请求头中需要脱敏的名称
+	RequestBody    []string `json:"request_body"`    // 请求体中需要脱敏的字段名
+	ResponseHeader []string `json:"response_header"` // 响应头中需要脱敏的名称
+	ResponseBody   []string `json:"response_body"`   // 响应体中需要脱敏的字段名
 }
 
+// sensitiveFieldsManager 管理请求、响应各位置的敏感字段集合并保护并发读写。
 type sensitiveFieldsManager struct {
-	commonFields         map[string]bool
-	requestHeaderFields  map[string]bool
-	requestBodyFields    map[string]bool
-	responseHeaderFields map[string]bool
-	responseBodyFields   map[string]bool
-	mu                   sync.RWMutex
+	commonFields         map[string]bool // 通用敏感字段查找表
+	requestHeaderFields  map[string]bool // 请求头敏感名称查找表
+	requestBodyFields    map[string]bool // 请求体敏感字段查找表
+	responseHeaderFields map[string]bool // 响应头敏感名称查找表
+	responseBodyFields   map[string]bool // 响应体敏感字段查找表
+	mu                   sync.RWMutex    // 保护脱敏规则的读取和更新
 }
 
 var (
+	// defaultFieldsManagerOnce 在首次读取规则时安装内置脱敏配置。
 	defaultFieldsManagerOnce sync.Once
-	defaultFieldsManagerVal  atomic.Pointer[sensitiveFieldsManager]
+	// defaultFieldsManagerVal 保存当前脱敏规则快照，配置重载时整体替换。
+	defaultFieldsManagerVal atomic.Pointer[sensitiveFieldsManager]
 
-	phoneRegex    = regexp.MustCompile(`1[3-9]\d{9}`)
-	emailRegex    = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
-	idCardRegex   = regexp.MustCompile(`\d{15}|\d{17}[\dXx]`)
+	// phoneRegex 在待脱敏文本中匹配中国大陆手机号。
+	phoneRegex = regexp.MustCompile(`1[3-9]\d{9}`)
+	// emailRegex 在待脱敏文本中匹配电子邮箱地址。
+	emailRegex = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
+	// idCardRegex 在待脱敏文本中匹配身份证号的候选片段。
+	idCardRegex = regexp.MustCompile(`\d{15}|\d{17}[\dXx]`)
+	// bankCardRegex 在待脱敏文本中匹配可能是银行卡号的 16 至 19 位数字。
 	bankCardRegex = regexp.MustCompile(`\d{16,19}`)
 )
 
-// immutableCredentialFields applies to every audit scope, independently of
-// editable business-field configuration. Provider registrations only add keys.
+// immutableCredentialFields 列出所有审计范围始终脱敏的凭据字段，业务配置无法移除这些规则。
 var immutableCredentialFields = map[string]bool{
 	"password": true, "pwd": true, "passwd": true, "pass": true,
 	"secret": true, "token": true, "access_token": true, "refresh_token": true,
@@ -81,11 +98,10 @@ var immutableRequestBodyFields = map[string]bool{
 	"mobile_number":     true,
 }
 
+// immutableRequestBodyFieldsMu 保护强制脱敏的请求体字段和通用凭据字段集合，供供应商注册和审计读取共用。
 var immutableRequestBodyFieldsMu sync.RWMutex
 
-// RegisterImmutableRequestBodyFields lets compile-time provider registries add
-// credential field names that audit logging must never expose in any scope. Registration
-// is additive so runtime audit configuration cannot remove the safety baseline.
+// RegisterImmutableRequestBodyFields 将供应商专属凭据字段加入所有审计范围共用的强制脱敏规则。
 func RegisterImmutableRequestBodyFields(fields ...string) {
 	immutableRequestBodyFieldsMu.Lock()
 	defer immutableRequestBodyFieldsMu.Unlock()
@@ -98,6 +114,7 @@ func RegisterImmutableRequestBodyFields(fields ...string) {
 	}
 }
 
+// currentFieldsManager 读取当前脱敏字段管理器，尚未配置时使用默认规则初始化。
 func currentFieldsManager() *sensitiveFieldsManager {
 	defaultFieldsManagerOnce.Do(func() {
 		defaultFieldsManagerVal.Store(newSensitiveFieldsManager(defaultSensitiveFieldsConfig()))
@@ -114,6 +131,7 @@ func currentFieldsManager() *sensitiveFieldsManager {
 	return manager
 }
 
+// newSensitiveFieldsManager 根据给定配置构建各类请求与响应的脱敏字段集合。
 func newSensitiveFieldsManager(config SensitiveFieldsConfig) *sensitiveFieldsManager {
 	manager := &sensitiveFieldsManager{
 		commonFields:         make(map[string]bool),
@@ -126,6 +144,7 @@ func newSensitiveFieldsManager(config SensitiveFieldsConfig) *sensitiveFieldsMan
 	return manager
 }
 
+// applyConfig 根据配置更新管理器中的公共字段及各位置专用字段集合。
 func (m *sensitiveFieldsManager) applyConfig(config SensitiveFieldsConfig) {
 	normalized := NormalizeSensitiveFieldsConfig(config)
 	m.commonFields = sliceToMap(normalized.Common)
@@ -135,6 +154,7 @@ func (m *sensitiveFieldsManager) applyConfig(config SensitiveFieldsConfig) {
 	m.responseBodyFields = mergeFieldMaps(m.commonFields, normalized.ResponseBody)
 }
 
+// defaultSensitiveFieldsConfig 构造规范化后的内置脱敏字段配置。
 func defaultSensitiveFieldsConfig() SensitiveFieldsConfig {
 	return NormalizeSensitiveFieldsConfig(SensitiveFieldsConfig{
 		Common: []string{
@@ -218,6 +238,7 @@ func NormalizeSensitiveFieldsConfig(config SensitiveFieldsConfig) SensitiveField
 	}
 }
 
+// sliceToMap 将字段名列表转换为可快速查找的字段集合。
 func sliceToMap(slice []string) map[string]bool {
 	if len(slice) == 0 {
 		return make(map[string]bool)
@@ -231,6 +252,7 @@ func sliceToMap(slice []string) map[string]bool {
 	return result
 }
 
+// normalizeFieldList 规范化字段名、去重，并移除指定排除集合中的字段。
 func normalizeFieldList(input []string, exclude map[string]bool) []string {
 	if len(input) == 0 {
 		return []string{}
@@ -254,6 +276,7 @@ func normalizeFieldList(input []string, exclude map[string]bool) []string {
 	return result
 }
 
+// mergeFieldMaps 合并通用字段与特定位置的字段，构成实际生效的脱敏集合。
 func mergeFieldMaps(common map[string]bool, specific []string) map[string]bool {
 	result := make(map[string]bool, len(common)+len(specific))
 	for key := range common {
@@ -265,6 +288,7 @@ func mergeFieldMaps(common map[string]bool, specific []string) map[string]bool {
 	return result
 }
 
+// subtractCommonFieldKeys 从某一位置的字段集合中提取未被通用规则覆盖的字段名。
 func subtractCommonFieldKeys(source map[string]bool, common map[string]bool) []string {
 	if len(source) == 0 {
 		return []string{}
@@ -280,16 +304,19 @@ func subtractCommonFieldKeys(source map[string]bool, common map[string]bool) []s
 	return result
 }
 
+// getCommonFields 返回公共脱敏字段集合的副本。
 func getCommonFields() map[string]bool {
 	manager := currentFieldsManager()
 	return manager.cloneFieldSet(manager.commonFields)
 }
 
+// getRequestHeaderFields 返回请求头适用的脱敏字段集合。
 func getRequestHeaderFields() map[string]bool {
 	manager := currentFieldsManager()
 	return manager.cloneFieldSet(manager.requestHeaderFields)
 }
 
+// getRequestBodyFields 返回请求体适用的脱敏字段，并补充强制保护的凭证字段。
 func getRequestBodyFields() map[string]bool {
 	manager := currentFieldsManager()
 	fields := manager.cloneFieldSet(manager.requestBodyFields)
@@ -301,18 +328,19 @@ func getRequestBodyFields() map[string]bool {
 	return fields
 }
 
+// getResponseHeaderFields 返回响应头适用的脱敏字段集合。
 func getResponseHeaderFields() map[string]bool {
 	manager := currentFieldsManager()
 	return manager.cloneFieldSet(manager.responseHeaderFields)
 }
 
+// getResponseBodyFields 返回响应体适用的脱敏字段集合。
 func getResponseBodyFields() map[string]bool {
 	manager := currentFieldsManager()
 	return manager.cloneFieldSet(manager.responseBodyFields)
 }
 
-// Credential names match whole keys or delimited parts, so removing a business
-// mask still works for unrelated fields such as shipping, compass or tokenizer.
+// isImmutableCredentialField 按完整字段名或分隔后的词段匹配凭据，避免误遮盖仅包含相同子串的业务字段。
 func isImmutableCredentialField(field string) bool {
 	immutableRequestBodyFieldsMu.RLock()
 	defer immutableRequestBodyFieldsMu.RUnlock()
@@ -327,6 +355,7 @@ func isImmutableCredentialField(field string) bool {
 	return false
 }
 
+// cloneFieldSet 复制脱敏字段集合，避免调用方修改内部规则。
 func (m *sensitiveFieldsManager) cloneFieldSet(source map[string]bool) map[string]bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -338,6 +367,7 @@ func (m *sensitiveFieldsManager) cloneFieldSet(source map[string]bool) map[strin
 	return result
 }
 
+// mapKeys 返回字段集合中按名称排序的键。
 func mapKeys(source map[string]bool) []string {
 	if len(source) == 0 {
 		return []string{}

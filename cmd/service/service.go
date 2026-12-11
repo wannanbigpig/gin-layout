@@ -18,6 +18,7 @@ import (
 	casbinx "github.com/wannanbigpig/gin-layout/internal/access/casbin"
 	"github.com/wannanbigpig/gin-layout/internal/middleware"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
+	"github.com/wannanbigpig/gin-layout/internal/queue"
 	_ "github.com/wannanbigpig/gin-layout/internal/queue/asynqx"
 	"github.com/wannanbigpig/gin-layout/internal/routers"
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
@@ -27,20 +28,32 @@ import (
 )
 
 const (
-	defaultHost                = "0.0.0.0"
-	defaultPort                = 9001
-	gracefulShutdownTimout     = 10 * time.Second
-	auditDrainTimeout          = 5 * time.Second
-	loginLogDrainTimeout       = 3 * time.Second
-	realtimeShutdownTimeout    = 5 * time.Second
-	httpRequestDrainTimeout    = 5 * time.Second
-	defaultReadHeaderTimeout   = 5 * time.Second
-	defaultIdleTimeout         = 120 * time.Second
-	defaultMaxHeaderBytes      = 1 << 20
+	// HTTP 服务默认绑定的监听地址。
+	defaultHost = "0.0.0.0"
+	// HTTP 服务默认监听端口。
+	defaultPort = 9001
+	// HTTP 服务优雅关闭时允许等待的时长。
+	gracefulShutdownTimout = 10 * time.Second
+	// 停机时等待审计日志写入队列排空的时长。
+	auditDrainTimeout = 5 * time.Second
+	// 登录日志排空超过此时长时告警，实际退出仍等待消费完成。
+	loginLogDrainWarnAfter = 3 * time.Second
+	// 停机时等待实时连接服务退出的时长。
+	realtimeShutdownTimeout = 5 * time.Second
+	// 停机时等待在途请求结束的时长。
+	httpRequestDrainTimeout = 5 * time.Second
+	// 读取请求头的默认时间上限。
+	defaultReadHeaderTimeout = 5 * time.Second
+	// 保持空闲 HTTP 连接的最长时间。
+	defaultIdleTimeout = 120 * time.Second
+	// 单次请求的默认请求头字节上限。
+	defaultMaxHeaderBytes = 1 << 20
+	// 单次请求允许的请求头值数量上限，沿用标准库默认值。
 	defaultMaxHeaderValueCount = http.DefaultMaxHeaderValueCount
 )
 
 var (
+	// Cmd 启动提供 HTTP API 的服务进程。
 	Cmd = bootstrapx.WrapCommand(&cobra.Command{
 		Use:     "service",
 		Short:   "Start API service",
@@ -49,10 +62,13 @@ var (
 			return run()
 		},
 	}, bootstrapx.Requirements{Data: true, Cache: true, Validator: true, Queue: true, AllowDegradedStartup: true})
+	// host 指定 HTTP 服务绑定的主机地址。
 	host string
+	// port 指定 HTTP 服务监听的 TCP 端口。
 	port int
 )
 
+// init 注册 HTTP 服务子命令的启动参数。
 func init() {
 	registerFlags()
 }
@@ -94,6 +110,7 @@ func run() (err error) {
 	return waitForShutdown(server, errChan)
 }
 
+// newHTTPServer 使用指定地址和处理器创建 HTTP 服务，并设置超时及请求头限制。
 func newHTTPServer(address string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:                address,
@@ -105,6 +122,7 @@ func newHTTPServer(address string, handler http.Handler) *http.Server {
 	}
 }
 
+// waitForShutdown 等待停机信号或服务退出，并协调 HTTP 服务关闭。
 func waitForShutdown(server *http.Server, errChan <-chan error) error {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -129,7 +147,7 @@ func waitForShutdown(server *http.Server, errChan <-chan error) error {
 	return nil
 }
 
-// shutdownBackgroundServices 也在监听失败和 HTTP 排空超时时执行，先落审计再关闭数据库。
+// shutdownBackgroundServices 也在监听失败和 HTTP 排空超时时执行，先落审计再关闭队列和数据库。
 func shutdownBackgroundServices(requestLifecycle *httpRequestLifecycle) error {
 	casbinx.StopPolicySync(gracefulShutdownTimout)
 	notification.StopRealtimeSubscriber(realtimeShutdownTimeout)
@@ -140,20 +158,30 @@ func shutdownBackgroundServices(requestLifecycle *httpRequestLifecycle) error {
 	if drained, remaining := requestLifecycle.drainAndWait(httpRequestDrainTimeout); !drained {
 		// 活跃 handler 仍可能提交业务写入或在 defer 中生成审计；此时关闭队列或数据库
 		// 会把可恢复的慢请求转化为确定的数据/审计丢失。保留资源并让进程退出接管最终回收。
+		auth.StopLoginLogWorker(loginLogDrainWarnAfter)
 		return fmt.Errorf("http request drain timed out with %d active handlers; audit queues and data resources left open", remaining)
 	}
+	manualNotificationsDrained := notification.StopManualNotificationDelivery(realtimeShutdownTimeout)
 	if !middleware.WaitWebSocketAudits(auditDrainTimeout) {
 		log.Logger.Warn("等待 WebSocket 断连审计超时")
 	}
-	if drained, pending := middleware.StopAuditLogQueueDrain(auditDrainTimeout); !drained {
+	auditsDrained, pending := middleware.StopAuditLogQueueDrain(auditDrainTimeout)
+	auth.StopLoginLogWorker(loginLogDrainWarnAfter)
+	if !auditsDrained {
 		// audit worker 可能仍持有 DB 连接；不能再调用 data.Shutdown，
 		// 否则会把 drain 超时转化为资源关闭竞态。进程退出时由 OS 最终回收。
 		return fmt.Errorf("audit log drain timed out with %d buffered records; data resources left open", pending)
 	}
-	auth.StopLoginLogWorker(loginLogDrainTimeout)
 	sys_config.StopSysConfigCacheSyncSubscriber(gracefulShutdownTimout)
-	if err := data.Shutdown(); err != nil {
-		return fmt.Errorf("shutdown data resources failed: %w", err)
+	if !manualNotificationsDrained {
+		return errors.New("manual notification delivery timed out; data resources left open")
+	}
+	queueErr := queue.Shutdown()
+	if dataErr := data.Shutdown(); dataErr != nil {
+		return errors.Join(queueErr, fmt.Errorf("shutdown data resources failed: %w", dataErr))
+	}
+	if queueErr != nil {
+		return queueErr
 	}
 
 	log.Logger.Info("API service stopped gracefully")

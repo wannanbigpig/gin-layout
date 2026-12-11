@@ -2,9 +2,12 @@ package system
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 )
 
+// migrationsPathEnvKey 指定数据库迁移目录的环境变量名。
 const migrationsPathEnvKey = "GO_LAYOUT_MIGRATIONS_PATH"
 
 // ResetService 保留历史入口，对外统一暴露系统维护能力。
@@ -49,12 +53,14 @@ func NewResetServiceWithDeps(deps ResetServiceDeps) *ResetService {
 	return s
 }
 
+// ensureRuntimeDeps 为系统数据重置服务补齐默认配置来源。
 func (s *ResetService) ensureRuntimeDeps() {
 	if s.configProvider == nil {
 		s.configProvider = config.GetConfig
 	}
 }
 
+// currentConfig 读取系统数据维护服务当前使用的配置。
 func (s *ResetService) currentConfig() *config.Conf {
 	s.ensureRuntimeDeps()
 	return config.GetConfigFrom(s.configProvider)
@@ -80,6 +86,7 @@ func ReinitializeSystemData() error {
 	return NewResetService().ReinitializeSystemData()
 }
 
+// cleanupExpiredSystemData 按保留期限清理过期的系统数据。
 func (s *ResetService) cleanupExpiredSystemData() error {
 	db := data.MysqlDB()
 	if db == nil {
@@ -136,6 +143,7 @@ func (s *ResetService) cleanupExpiredSystemData() error {
 	return nil
 }
 
+// reinitializeSystemData 清空目标数据库对象，重新执行迁移并初始化系统基础数据。
 func (s *ResetService) reinitializeSystemData() error {
 	log.Logger.Info("开始重新初始化系统数据")
 
@@ -173,6 +181,7 @@ func (s *ResetService) reinitializeSystemData() error {
 	return nil
 }
 
+// dropDatabaseObjects 使用迁移驱动清空配置所指数据库的对象。
 func (s *ResetService) dropDatabaseObjects() error {
 	m, err := s.createMigrateInstance()
 	if err != nil {
@@ -186,6 +195,7 @@ func (s *ResetService) dropDatabaseObjects() error {
 	return nil
 }
 
+// runMigrations 执行目标数据库尚未应用的向上迁移。
 func (s *ResetService) runMigrations() error {
 	m, err := s.createMigrateInstance()
 	if err != nil {
@@ -199,6 +209,7 @@ func (s *ResetService) runMigrations() error {
 	return nil
 }
 
+// createMigrateInstance 连接迁移文件目录和目标 MySQL 数据库，创建迁移执行器。
 func (s *ResetService) createMigrateInstance() (*migrate.Migrate, error) {
 	migrationsPath, err := getMigrationsPath()
 	if err != nil {
@@ -216,6 +227,7 @@ func (s *ResetService) createMigrateInstance() (*migrate.Migrate, error) {
 	return m, nil
 }
 
+// getMigrationsPath 依次检查配置及约定位置，查找可用的迁移目录。
 func getMigrationsPath() (string, error) {
 	possiblePaths := []string{}
 
@@ -261,13 +273,14 @@ func getMigrationsPath() (string, error) {
 	return "", fmt.Errorf("未找到迁移文件目录，请确保 data/migrations 目录存在，或通过环境变量 %s 指定路径", migrationsPathEnvKey)
 }
 
+// buildDatabaseURL 根据当前 MySQL 配置构造迁移驱动所需的连接地址。
 func (s *ResetService) buildDatabaseURL() string {
 	cfg := s.currentConfig().Mysql
-	return fmt.Sprintf("mysql://%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
-		cfg.Username,
-		cfg.Password,
-		cfg.Host,
-		cfg.Port,
-		cfg.Database,
+	// golang-migrate 在解析 DSN 后会对凭据调用 QueryUnescape。
+	return fmt.Sprintf("mysql://%s:%s@tcp(%s)/%s?charset=utf8mb4&parseTime=True&loc=Local",
+		url.QueryEscape(cfg.Username),
+		url.QueryEscape(cfg.Password),
+		net.JoinHostPort(strings.Trim(cfg.Host, "[]"), strconv.Itoa(int(cfg.Port))),
+		url.PathEscape(cfg.Database),
 	)
 }

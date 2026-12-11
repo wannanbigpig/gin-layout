@@ -1,9 +1,13 @@
 package {{.ModuleSnake}}
 
 import (
+	"errors"
 	{{- if .HasDataScope}}
 	"context"
 	{{- end}}
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	{{- if .HasDataScope}}
 	"github.com/wannanbigpig/gin-layout/internal/global"
@@ -13,8 +17,8 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/query_builder"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	"github.com/wannanbigpig/gin-layout/internal/service"
-	{{- if .HasDataScope}}
 	"github.com/wannanbigpig/gin-layout/internal/service/access"
+	{{- if .HasDataScope}}
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
 	{{- end}}
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
@@ -63,9 +67,10 @@ func (s *{{.ServiceName}}) List(params *form.{{.ModelName}}List) (interface{}, e
 		return nil, err
 	}
 
-	return resources.ToRawCollection(params.Page, params.PerPage, total, collection), nil
+	return resources.New{{.ModelName}}Transformer().ToCollection(params.Page, params.PerPage, total, collection), nil
 }
 
+// buildListCondition 将列表筛选参数转换为查询条件及绑定值。
 func (s *{{.ServiceName}}) buildListCondition(params *form.{{.ModelName}}List) (string, []any) {
 	qb := query_builder.New()
 {{- range .ListFields}}
@@ -96,9 +101,12 @@ func (s *{{.ServiceName}}) buildDataScopeCondition() (string, []any) {
 {{- if .HasOptions}}
 // Options 选择器：按关键词模糊搜索，供下拉选择器使用。
 func (s *{{.ServiceName}}) Options(keyword string) ([]resources.{{.ModelName}}OptionResources, error) {
-	conditionStr, args := query_builder.New().
-		AddKeywordLike(keyword, "{{.OptionField.ColumnName}}").
-		Build()
+	qb := query_builder.New().AddKeywordLike(keyword, "{{.OptionField.ColumnName}}")
+	{{- if .HasDataScope}}
+	scope, scopeArgs := s.buildDataScopeCondition()
+	qb.AddCondition(scope, scopeArgs...)
+	{{- end}}
+	conditionStr, args := qb.Build()
 	_, collection, err := model.ListPageE(model.New{{.ModelName}}(), 1, {{.VarName}}OptionsLimit, conditionStr, args, model.ListOptionalParams{
 		SelectFields: []string{"id", "{{.OptionField.ColumnName}}"},
 		OrderBy:      "id desc",
@@ -132,51 +140,75 @@ func (s *{{.ServiceName}}) Create(params *form.Create{{.ModelName}}) error {
 	{{- end}}
 
 	if err := {{.VarName}}.Create(); err != nil {
-		return e.NewBusinessError(e.FAILURE)
+		return err
 	}
 	return nil
 }
 
 // Update 更新记录（校验行级权限）。
 func (s *{{.ServiceName}}) Update(params *form.Update{{.ModelName}}) error {
-	{{.VarName}} := model.New{{.ModelName}}()
+	db, err := model.GetDB()
+	if err != nil {
+		return err
+	}
 	condition, args := s.buildDetailCondition(params.Id)
-	if err := {{.VarName}}.GetDetail(condition, args...); err != nil || {{.VarName}}.ID == 0 {
-		return e.NewBusinessError(e.NotFound)
-	}
-
+	return access.RunInTransaction(db, func(tx *gorm.DB) error {
+		{{.VarName}} := model.New{{.ModelName}}()
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(condition, args...).First({{.VarName}}).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return e.NewBusinessError(e.NotFound)
+			}
+			return err
+		}
+		changes := map[string]any{
 {{- range .FormFields}}
-{{- if .IsForm}}
-	{{$.VarName}}.{{.Name}} = params.{{.Name}}
+{{- if .Required}}
+			"{{.ColumnName}}": params.{{.Name}},
 {{- end}}
 {{- end}}
-
-	if err := {{.VarName}}.Save(); err != nil {
-		return e.NewBusinessError(e.FAILURE)
-	}
-	return nil
+		}
+{{- range .FormFields}}
+{{- if not .Required}}
+		if params.{{.Name}} != nil {
+			changes["{{.ColumnName}}"] = {{if not .IsJSON}}*{{end}}params.{{.Name}}
+		}
+{{- end}}
+{{- end}}
+		if len(changes) == 0 {
+			return nil
+		}
+		return tx.Model({{.VarName}}).Updates(changes).Error
+	})
 }
 
-// Delete 删除记录（校验行级权限）。
+// Delete {{if .PhysicalDelete}}物理删除记录且不可恢复{{else}}软删除记录{{end}}，删除前校验行级权限。
 func (s *{{.ServiceName}}) Delete(id uint) error {
-	{{.VarName}} := model.New{{.ModelName}}()
+	db, err := model.GetDB()
+	if err != nil {
+		return err
+	}
 	condition, args := s.buildDetailCondition(id)
-	if err := {{.VarName}}.GetDetail(condition, args...); err != nil || {{.VarName}}.ID == 0 {
-		return e.NewBusinessError(e.NotFound)
-	}
-
-	if _, err := {{.VarName}}.DeleteByID(id); err != nil {
-		return e.NewBusinessError(e.FAILURE)
-	}
-	return nil
+	return access.RunInTransaction(db, func(tx *gorm.DB) error {
+		{{.VarName}} := model.New{{.ModelName}}()
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(condition, args...).First({{.VarName}}).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return e.NewBusinessError(e.NotFound)
+			}
+			return err
+		}
+		return tx.Delete({{.VarName}}).Error
+	})
 }
 
 // Detail 获取详情（校验行级权限）。
 func (s *{{.ServiceName}}) Detail(id uint) (any, error) {
 	{{.VarName}} := model.New{{.ModelName}}()
 	condition, args := s.buildDetailCondition(id)
-	if err := {{.VarName}}.GetDetail(condition, args...); err != nil || {{.VarName}}.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
+	if err := {{.VarName}}.GetDetail(condition, args...); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, e.NewBusinessError(e.NotFound)
+		}
+		return nil, err
 	}
 
 	return resources.New{{.ModelName}}Transformer().ToStruct({{.VarName}}), nil
@@ -214,6 +246,7 @@ func (s *{{.ServiceName}}) getUserDeptId() uint {
 {{- end}}
 
 {{- if .HasDataScope}}
+// isSuperAdmin 从请求的认证信息判断当前管理员是否为超级管理员。
 func (s *{{.ServiceName}}) isSuperAdmin() bool {
 	if ctx := s.GetCtx(); ctx != nil {
 		if principal := auth.GetAuthPrincipal(ctx); principal != nil {
@@ -223,6 +256,7 @@ func (s *{{.ServiceName}}) isSuperAdmin() bool {
 	return false
 }
 
+// context 返回当前 HTTP 请求的上下文，无请求时使用后台上下文。
 func (s *{{.ServiceName}}) context() context.Context {
 	if ctx := s.GetCtx(); ctx != nil && ctx.Request != nil {
 		return ctx.Request.Context()

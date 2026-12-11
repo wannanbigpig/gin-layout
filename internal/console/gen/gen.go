@@ -10,17 +10,25 @@ import (
 	"text/template"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Generator 代码生成器。
 type Generator struct {
-	schema       *TableSchema
-	goModule     string
-	projectRoot  string
-	dryRun       bool
-	frontendDir  string
+	// 生成目标模块所依据的表和字段定义。
+	schema *TableSchema
+	// 用于拼接生成代码导入路径的 Go 模块名。
+	goModule string
+	// 源码和模板路径所依据的项目根目录。
+	projectRoot string
+	// 预览时解析并校验模板，跳过写入目标文件。
+	dryRun bool
+	// 管理端模块代码的输出目录。
+	frontendDir string
+	// 是否同时生成管理端文件。
 	withFrontend bool
+	// 表是否已存在，用于避免为反向生成的模块重复创建建表迁移。
+	existingTable bool
 }
 
 // NewGenerator 创建生成器实例。
@@ -38,11 +46,18 @@ func NewGenerator(schema *TableSchema, goModule, projectRoot string, dryRun, wit
 // Generate 执行代码生成。
 func (g *Generator) Generate() error {
 	data := buildTemplateData(g.schema, g.goModule)
+	if g.existingTable {
+		hasDeletedAt, err := existingTableDeleteColumn(g.schema)
+		if err != nil {
+			return err
+		}
+		data.PhysicalDelete = !hasDeletedAt
+	}
 
 	// 后端文件
 	backendFiles := []struct {
-		template string
-		output   string
+		template string // 后端模板文件名。
+		output   string // 生成文件相对于项目根目录的路径。
 	}{
 		{"model.go.tmpl", filepath.Join("internal", "model", data.ModuleSnake+".go")},
 		{"service.go.tmpl", filepath.Join("internal", "service", data.ModuleSnake, data.ModuleSnake+".go")},
@@ -125,22 +140,52 @@ func (g *Generator) renderAndWrite(tmplName, outputPath string, data any) error 
 
 // generateMigration 生成迁移文件。
 func (g *Generator) generateMigration(data *TemplateData) error {
-	ts := time.Now().Format("20060102150405")
+	if g.existingTable {
+		return nil
+	}
+	dir := filepath.Join(g.projectRoot, "data", "migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	// 迁移文件使用精确到秒的 14 位 UTC 时间作为版本号。
+	const format = "20060102150405"
+	now := time.Now().UTC()
+	var existing string
+	for _, entry := range entries {
+		version, suffix, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			continue
+		}
+		if suffix == "create_"+data.TableName+".up.sql" || suffix == "create_"+data.TableName+".down.sql" {
+			if existing != "" && existing != version {
+				return fmt.Errorf("multiple create migrations for table %s", data.TableName)
+			}
+			existing = version
+		}
+		if t, err := time.Parse(format, version); err == nil && !t.Before(now.Truncate(time.Second)) {
+			now = t.Add(time.Second)
+		}
+	}
+	ts := existing
+	if ts == "" {
+		ts = now.Format(format)
+	}
 
 	upFile := fmt.Sprintf("%s_create_%s.up.sql", ts, data.TableName)
 	downFile := fmt.Sprintf("%s_create_%s.down.sql", ts, data.TableName)
 
 	migrationData := struct {
-		*TemplateData
-		Comment string
+		*TemplateData        // 建表和回滚模板共用的模块与字段信息。
+		Comment       string // 写入建表语句的表注释。
 	}{
 		TemplateData: data,
 		Comment:      g.schema.Comment,
 	}
 
 	for _, f := range []struct {
-		template string
-		output   string
+		template string // 对应迁移方向的 SQL 模板。
+		output   string // 带时间戳和迁移方向的目标文件名。
 	}{
 		{"migration.up.sql.tmpl", upFile},
 		{"migration.down.sql.tmpl", downFile},
@@ -176,9 +221,9 @@ func (g *Generator) printRouteSnippet(data *TemplateData) {
 	}
 
 	fmt.Println("\n========== 路由片段 ==========")
-	fmt.Println("// 将以下代码添加到 internal/routers/admin_router.go")
+	fmt.Println("// 将以下代码添加到 internal/routers/admin_permission_router.go")
 	fmt.Println(buf.String())
-	fmt.Println("// 将以下行添加到 adminPermissionGroup 的 Children 中:")
+	fmt.Println("// 将以下行添加到 internal/routers/admin_router.go 中 adminPermissionGroup 的 Children 中:")
 	fmt.Printf("// %sGroup(deps),\n", data.ModuleSnake)
 	fmt.Println("================================")
 }
@@ -243,9 +288,9 @@ func renderMenuSQL(data *TemplateData) string {
 	fmt.Fprintf(&sql, "(@generated_menu_id, 'en-US', '%s', NOW(), NOW());\n", quote(titles["en-US"]))
 
 	buttons := []struct {
-		code    string
-		zhTitle string
-		enTitle string
+		code    string // 用于鉴权的按钮权限编码。
+		zhTitle string // 简体中文菜单标题。
+		enTitle string // 英文菜单标题。
 	}{
 		{data.ModuleSnake + ":list", data.MenuTitle + "列表", "List " + titles["en-US"]},
 		{data.ModuleSnake + ":create", "新增" + data.MenuTitle, "Create " + titles["en-US"]},
@@ -283,8 +328,8 @@ func (g *Generator) printDefaultMenuAPIBinding(data *TemplateData) {
 // generateFrontend 生成前端文件。
 func (g *Generator) generateFrontend(data *TemplateData) error {
 	frontendFiles := []struct {
-		template string
-		output   string
+		template string // 生成管理端代码的模板文件名。
+		output   string // 生成文件在配套前端项目中的相对路径。
 	}{
 		{"api.ts.tmpl", filepath.Join("src", "api", data.ModuleSnake+".ts")},
 		{"types.d.ts.tmpl", filepath.Join("src", "types", data.ModuleSnake+".d.ts")},
@@ -353,7 +398,9 @@ func (g *Generator) generateFrontend(data *TemplateData) error {
 // mapGoToTsType 将 Go 类型映射为 TypeScript 类型。
 func mapGoToTsType(goType string) string {
 	switch goType {
-	case "string", "utils.FormatDate", "datatypes.JSON":
+	case "utils.JSONValue":
+		return "JSONValue"
+	case "string", "utils.FormatDate":
 		return "string"
 	case "uint8", "uint16", "uint", "uint64", "int", "int16", "int64":
 		return "number"

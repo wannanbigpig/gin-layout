@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wannanbigpig/gin-layout/internal/model"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+
+	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
 // newDashboardTestDB 构造覆盖 dashboard 聚合依赖表的 sqlite in-memory 数据库。
@@ -29,8 +30,8 @@ func newDashboardTestDB(t *testing.T) *gorm.DB {
 			operation_name text,
 			method text,
 			base_url text,
-			request_kind text,
-			execution_time_scope text,
+			request_kind integer,
+			execution_time_scope integer,
 			response_status integer,
 			operation_status integer,
 			is_high_risk integer default 0,
@@ -58,7 +59,7 @@ func newDashboardTestDB(t *testing.T) *gorm.DB {
 			created_at datetime,
 			updated_at datetime,
 			deleted_at integer default 0,
-			file_type text,
+			file_type integer,
 			size integer
 		)`,
 		`CREATE TABLE admin_login_logs (
@@ -74,13 +75,13 @@ func newDashboardTestDB(t *testing.T) *gorm.DB {
 			created_at datetime,
 			updated_at datetime,
 			task_code text,
-			kind text,
-			source text,
+			kind integer,
+			source integer,
 			source_id text,
 			queue text,
 			trigger_user_id integer,
 			trigger_account text,
-			status text,
+			status integer,
 			attempt integer,
 			max_retry integer,
 			retry_of_run_id integer,
@@ -97,10 +98,10 @@ func newDashboardTestDB(t *testing.T) *gorm.DB {
 			created_at datetime,
 			updated_at datetime,
 			task_code text,
-			kind text,
-			source text,
+			kind integer,
+			source integer,
 			window_start datetime,
-			window_size text,
+			window_size integer,
 			total_count integer default 0,
 			success_count integer default 0,
 			failed_count integer default 0,
@@ -115,7 +116,7 @@ func newDashboardTestDB(t *testing.T) *gorm.DB {
 			id integer primary key autoincrement,
 			user_id integer,
 			is_read integer default 0,
-			deleted_at datetime,
+			deleted_at integer not null default 0,
 			created_at datetime
 		)`,
 	}
@@ -132,11 +133,11 @@ func insertRequestLog(t *testing.T, db *gorm.DB, createdAt time.Time, baseURL st
 	if baseURL == "" {
 		baseURL = "/admin/v1/dashboard/overview"
 	}
-	requestKind := "http"
-	executionScope := "request"
+	requestKind := model.RequestKindHTTP
+	executionScope := model.ExecutionTimeScopeRequest
 	if baseURL == notificationWSRequestPath {
-		requestKind = "websocket"
-		executionScope = "connection"
+		requestKind = model.RequestKindWebSocket
+		executionScope = model.ExecutionTimeScopeConnection
 	}
 	if err := db.Exec(`INSERT INTO request_logs (created_at, updated_at, base_url, request_kind, execution_time_scope, response_status, operation_status, execution_time_us) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
 		createdAt, createdAt, baseURL, requestKind, executionScope, responseStatus, int64(execMs*1000)).Error; err != nil {
@@ -195,7 +196,7 @@ func insertDailyRequestStatFull(t *testing.T, db *gorm.DB, statDate time.Time, v
 	}
 }
 
-func insertUploadFile(t *testing.T, db *gorm.DB, fileType string, size int64, deleted int) {
+func insertUploadFile(t *testing.T, db *gorm.DB, fileType uint8, size int64, deleted int) {
 	t.Helper()
 	now := time.Now()
 	if err := db.Exec(`INSERT INTO upload_files (created_at, updated_at, deleted_at, file_type, size) VALUES (?, ?, ?, ?, ?)`,
@@ -204,6 +205,7 @@ func insertUploadFile(t *testing.T, db *gorm.DB, fileType string, size int64, de
 	}
 }
 
+// TestBuildResponseTimeStatsBucketBoundaries 验证指定日期范围内的请求按五个耗时区间汇总，并返回平均耗时。
 func TestBuildResponseTimeStatsBucketBoundaries(t *testing.T) {
 	db := newDashboardTestDB(t)
 
@@ -258,6 +260,7 @@ func TestBuildResponseTimeStatsBucketBoundaries(t *testing.T) {
 	}
 }
 
+// TestBuildErrorCodeStatsOrderedDesc 验证错误状态码按出现次数从高到低展示。
 func TestBuildErrorCodeStatsOrderedDesc(t *testing.T) {
 	db := newDashboardTestDB(t)
 
@@ -287,15 +290,16 @@ func TestBuildErrorCodeStatsOrderedDesc(t *testing.T) {
 	}
 }
 
+// TestBuildStorageStatsAggregates 验证存储统计汇总文件数量、总大小和各文件类型的占用情况。
 func TestBuildStorageStatsAggregates(t *testing.T) {
 	db := newDashboardTestDB(t)
 
-	insertUploadFile(t, db, "image", 1000, 0)
-	insertUploadFile(t, db, "image", 2000, 0)
-	insertUploadFile(t, db, "pdf", 5000, 0)
-	insertUploadFile(t, db, "other", 200, 0)
+	insertUploadFile(t, db, model.FileTypeImage, 1000, 0)
+	insertUploadFile(t, db, model.FileTypeImage, 2000, 0)
+	insertUploadFile(t, db, model.FileTypePDF, 5000, 0)
+	insertUploadFile(t, db, model.FileTypeOther, 200, 0)
 	// 已删除的不计
-	insertUploadFile(t, db, "image", 9999, 1)
+	insertUploadFile(t, db, model.FileTypeImage, 9999, 1)
 
 	stats := buildStorageStats(db)
 	if stats == nil {
@@ -311,17 +315,18 @@ func TestBuildStorageStatsAggregates(t *testing.T) {
 		t.Fatalf("expected 3 by_type entries, got %d", len(stats.ByType))
 	}
 	// 排序：size_bytes 降序，pdf(5000) > image(3000) > other(200)
-	if stats.ByType[0].FileType != "pdf" || stats.ByType[0].SizeBytes != 5000 {
+	if stats.ByType[0].FileType != model.FileTypePDF || stats.ByType[0].SizeBytes != 5000 {
 		t.Fatalf("by_type[0] expected pdf/5000, got %+v", stats.ByType[0])
 	}
-	if stats.ByType[1].FileType != "image" || stats.ByType[1].Count != 2 || stats.ByType[1].SizeBytes != 3000 {
+	if stats.ByType[1].FileType != model.FileTypeImage || stats.ByType[1].Count != 2 || stats.ByType[1].SizeBytes != 3000 {
 		t.Fatalf("by_type[1] expected image/2/3000, got %+v", stats.ByType[1])
 	}
-	if stats.ByType[2].FileType != "other" {
+	if stats.ByType[2].FileType != model.FileTypeOther {
 		t.Fatalf("by_type[2] expected other, got %+v", stats.ByType[2])
 	}
 }
 
+// TestBuildActivitiesReturnsMeaningfulStructuredOperations 验证动态列表保留失败操作和有变更的操作，并排除无业务意义的请求。
 func TestBuildActivitiesReturnsMeaningfulStructuredOperations(t *testing.T) {
 	db := newDashboardTestDB(t)
 	now := time.Now().Truncate(time.Second)
@@ -331,7 +336,7 @@ func TestBuildActivitiesReturnsMeaningfulStructuredOperations(t *testing.T) {
 			created_at, updated_at, request_id, operator_id, operator_account, operator_name,
 			operation_name, method, base_url, request_kind, execution_time_scope,
 			response_status, operation_status, is_high_risk, change_diff, execution_time_us
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'http', 'request', 200, ?, ?, ?, 1000)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 200, ?, ?, ?, 1000)`,
 			createdAt, createdAt, "request-activity", operatorID, "admin", "管理员", name, method, "/admin/v1/resource", status, highRisk, changeDiff).Error; err != nil {
 			t.Fatalf("insert activity failed: %v", err)
 		}
@@ -349,7 +354,7 @@ func TestBuildActivitiesReturnsMeaningfulStructuredOperations(t *testing.T) {
 			created_at, updated_at, request_id, operator_id, operator_account, operator_name,
 			operation_name, method, base_url, request_kind, execution_time_scope,
 			response_status, operation_status, is_high_risk, change_diff, execution_time_us
-		) VALUES (?, ?, ?, 7, 'admin', '管理员', '生成 WebSocket 临时票据', 'POST', '/admin/v1/common/ws-ticket', 'http', 'request', 200, 0, 1, '', 1000)`,
+		) VALUES (?, ?, ?, 7, 'admin', '管理员', '生成 WebSocket 临时票据', 'POST', '/admin/v1/common/ws-ticket', 1, 1, 200, 0, 1, '', 1000)`,
 			createdAt, createdAt, fmt.Sprintf("ws-ticket-%d", index)).Error; err != nil {
 			t.Fatalf("insert websocket ticket activity failed: %v", err)
 		}
@@ -376,6 +381,7 @@ func TestBuildActivitiesReturnsMeaningfulStructuredOperations(t *testing.T) {
 	}
 }
 
+// TestBuildStatsEmptyData 验证没有记录时耗时区间、错误统计和存储统计返回约定的空值。
 func TestBuildStatsEmptyData(t *testing.T) {
 	db := newDashboardTestDB(t)
 
@@ -416,6 +422,7 @@ func TestBuildStatsEmptyData(t *testing.T) {
 	}
 }
 
+// TestResponseTimeBucketDefinitionsStable 验证五个耗时区间的标签和顺序符合前端约定。
 func TestResponseTimeBucketDefinitionsStable(t *testing.T) {
 	// 桶顺序与 label 必须与前端契约一致，避免误改。
 	wantLabels := []string{"lt_100ms", "100_300ms", "300_1000ms", "1s_3s", "gt_3s"}
@@ -429,6 +436,7 @@ func TestResponseTimeBucketDefinitionsStable(t *testing.T) {
 	}
 }
 
+// TestBuildStatisticsAggregatesSummaryAndTrend 验证统计窗口内的请求、错误和存储摘要能与按日趋势一起返回。
 func TestBuildStatisticsAggregatesSummaryAndTrend(t *testing.T) {
 	db := newDashboardTestDB(t)
 
@@ -452,10 +460,13 @@ func TestBuildStatisticsAggregatesSummaryAndTrend(t *testing.T) {
 		"biz_status_distribution":  `{"10001":1}`,
 	})
 
-	insertUploadFile(t, db, "image", 2048, 0)
-	insertUploadFile(t, db, "pdf", 4096, 0)
+	insertUploadFile(t, db, model.FileTypeImage, 2048, 0)
+	insertUploadFile(t, db, model.FileTypePDF, 4096, 0)
 
-	stats := buildStatistics(db, now)
+	stats, err := buildStatistics(db, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if stats == nil {
 		t.Fatal("expected non-nil statistics")
 	}
@@ -485,6 +496,7 @@ func TestBuildStatisticsAggregatesSummaryAndTrend(t *testing.T) {
 	}
 }
 
+// TestBuildStatisticsSupportsThirtyDayAndCustomRanges 验证近三十天和自定义日期查询都按实际窗口生成趋势点。
 func TestBuildStatisticsSupportsThirtyDayAndCustomRanges(t *testing.T) {
 	db := newDashboardTestDB(t)
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
@@ -493,7 +505,10 @@ func TestBuildStatisticsSupportsThirtyDayAndCustomRanges(t *testing.T) {
 	insertDailyRequestStat(t, db, start, 2, 0)
 	insertDailyRequestStat(t, db, end, 3, 1)
 
-	stats := buildStatisticsRange(db, now, start, end)
+	stats, err := buildStatisticsRange(db, now, start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if stats.WindowDays != 30 || len(stats.Trend.Days) != 30 {
 		t.Fatalf("expected 30-day range, got window=%d points=%d", stats.WindowDays, len(stats.Trend.Days))
 	}
@@ -502,6 +517,7 @@ func TestBuildStatisticsSupportsThirtyDayAndCustomRanges(t *testing.T) {
 	}
 }
 
+// TestNormalizeStatisticsRange 验证未指定日期时可得到默认窗口，无效日期区间会被拒绝。
 func TestNormalizeStatisticsRange(t *testing.T) {
 	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
 	start, end, err := normalizeStatisticsRange("", "", now)
@@ -519,6 +535,7 @@ func TestNormalizeStatisticsRange(t *testing.T) {
 	}
 }
 
+// TestRequestStatsForRangeUsesDailyStatsBeforeRequestLogs 验证同时有汇总和原始日志时，请求与错误总数取自每日统计。
 func TestRequestStatsForRangeUsesDailyStatsBeforeRequestLogs(t *testing.T) {
 	db := newDashboardTestDB(t)
 
@@ -539,6 +556,7 @@ func TestRequestStatsForRangeUsesDailyStatsBeforeRequestLogs(t *testing.T) {
 	}
 }
 
+// TestBuildTrendDataUsesDailyStatsOnly 验证趋势只使用每日统计，未汇总的日期保持零值。
 func TestBuildTrendDataUsesDailyStatsOnly(t *testing.T) {
 	db := newDashboardTestDB(t)
 
@@ -564,7 +582,7 @@ func TestBuildTrendDataUsesDailyStatsOnly(t *testing.T) {
 	}
 }
 
-func insertTaskRun(t *testing.T, db *gorm.DB, createdAt time.Time, status string) {
+func insertTaskRun(t *testing.T, db *gorm.DB, createdAt time.Time, status uint8) {
 	t.Helper()
 	successCount := 0
 	failedCount := 0
@@ -579,6 +597,7 @@ func insertTaskRun(t *testing.T, db *gorm.DB, createdAt time.Time, status string
 	}
 }
 
+// TestTaskCompletionRateNoTasks 验证没有任务时完成率为零。
 func TestTaskCompletionRateNoTasks(t *testing.T) {
 	db := newDashboardTestDB(t)
 	now := time.Now()
@@ -594,6 +613,7 @@ func TestTaskCompletionRateNoTasks(t *testing.T) {
 	}
 }
 
+// TestTaskCompletionRatePartialCompletion 验证一半任务已完成时完成率为 50%。
 func TestTaskCompletionRatePartialCompletion(t *testing.T) {
 	db := newDashboardTestDB(t)
 	now := time.Now()
@@ -614,6 +634,7 @@ func TestTaskCompletionRatePartialCompletion(t *testing.T) {
 	}
 }
 
+// TestTaskCompletionRateFullCompletion 验证任务全部完成时完成率为 100%。
 func TestTaskCompletionRateFullCompletion(t *testing.T) {
 	db := newDashboardTestDB(t)
 	now := time.Now()

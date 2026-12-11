@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
@@ -22,58 +20,74 @@ import (
 )
 
 const (
+	// exportTaskCodeRequestLog 是请求日志导出在任务中心的任务编码。
 	exportTaskCodeRequestLog = "export:request-log"
-	exportTaskCodeFileList   = "export:file-list"
+	// exportTaskCodeFileList 是文件列表导出在任务中心的任务编码。
+	exportTaskCodeFileList = "export:file-list"
 
+	// exportProgressPending 表示导出尚未处理任何进度，值为 0%。
 	exportProgressPending uint8 = 0
-	exportProgressDone    uint8 = 100
+	// exportProgressDone 表示导出已完成，值为 100%。
+	exportProgressDone uint8 = 100
 
+	// exportManualRetryLimit 限制同一导出任务链可手动重试的次数。
 	exportManualRetryLimit = 3
-	exportFinishTimeout    = 3 * time.Second
+	// exportFinishTimeout 是写入导出任务最终状态的独立超时。
+	exportFinishTimeout = 3 * time.Second
 )
 
 var (
+	// ErrExportRecordTableMissing 表示缺少导出记录表，调用方可据此识别未初始化的表结构。
 	ErrExportRecordTableMissing = errors.New("sys_export_records table is missing")
-	ErrExportRecordFinalized    = errors.New("export record is already finalized")
+	// ErrExportRecordFinalized 表示当前执行已无法更新导出记录，可能已进入终态或执行令牌已失效。
+	ErrExportRecordFinalized = errors.New("export record is already finalized")
 )
 
 // ExportCenterService 统一导出中心服务。
 type ExportCenterService struct {
-	db *gorm.DB
+	db *gorm.DB // 导出记录读写使用的数据库连接
 }
 
+// ExportCenterServiceDeps 指定导出中心读写导出记录时使用的数据库连接。
 type ExportCenterServiceDeps struct {
-	DB *gorm.DB
+	DB *gorm.DB // 注入的导出记录数据库连接
 }
 
+// ExportRecordCreateInput 指定导出场景、发起人和对应的任务执行记录。
 type ExportRecordCreateInput struct {
-	Scene         string
-	TaskRunID     uint
-	TriggerUserID uint
-	Queue         string
-	Format        string
+	Scene         uint8  // 导出场景，1=请求日志，2=文件列表
+	TaskRunID     uint   // 与导出记录关联的任务执行记录 ID
+	TriggerUserID uint   // 发起本次执行的管理员 ID
+	Queue         string // 接收本次导出任务的队列名称
+	Format        uint8  // 导出文件格式，0=未指定，1=CSV
 }
 
+// ExportRecordSuccessInput 保存导出成功时需要关联的文件和展示文件名。
 type ExportRecordSuccessInput struct {
-	File     *model.UploadFiles
-	FileName string
+	File           *model.UploadFiles // 本次成功生成的文件记录
+	FileName       string             // 下载导出结果时的文件名
+	ExecutionToken string             // 队列尝试的领取令牌，仅允许当前执行者提交生成的文件
 }
 
+// ExportTaskBootstrapInput 在任务首次建档时确定导出场景、队列及归属人。
 type ExportTaskBootstrapInput struct {
-	TaskCode      string
-	TaskRunID     uint
-	TriggerUserID uint
-	Queue         string
+	TaskCode      string // 标识导出场景的任务编码
+	TaskRunID     uint   // 已登记的任务执行记录 ID，用于关联本轮导出
+	TriggerUserID uint   // 发起本次执行的管理员 ID
+	Queue         string // 接收本次导出任务的队列名称
 }
 
+// NewExportCenterService 使用默认数据库创建导出中心服务。
 func NewExportCenterService() *ExportCenterService {
 	return NewExportCenterServiceWithDeps(ExportCenterServiceDeps{})
 }
 
+// NewExportCenterServiceWithDeps 使用注入的数据库连接创建导出中心服务。
 func NewExportCenterServiceWithDeps(deps ExportCenterServiceDeps) *ExportCenterService {
 	return &ExportCenterService{db: deps.DB}
 }
 
+// CreateRecordForTask 为支持的导出任务创建记录，并报告该任务是否属于导出场景。
 func (s *ExportCenterService) CreateRecordForTask(ctx context.Context, input ExportTaskBootstrapInput) (*model.SysExportRecord, bool, error) {
 	scene, format, ok := resolveExportScene(strings.TrimSpace(input.TaskCode))
 	if !ok {
@@ -92,8 +106,9 @@ func (s *ExportCenterService) CreateRecordForTask(ctx context.Context, input Exp
 	return record, true, nil
 }
 
+// CreateRecord 为指定任务执行创建导出记录，保存场景、发起人和输出格式。
 func (s *ExportCenterService) CreateRecord(ctx context.Context, input ExportRecordCreateInput) (*model.SysExportRecord, error) {
-	if strings.TrimSpace(input.Scene) == "" {
+	if input.Scene == 0 {
 		return nil, fmt.Errorf("export scene is required")
 	}
 	if input.TaskRunID == 0 {
@@ -103,19 +118,16 @@ func (s *ExportCenterService) CreateRecord(ctx context.Context, input ExportReco
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return nil, err
-	}
 
 	record := model.NewSysExportRecord()
 	record.PublicID = uuid.NewString()
-	record.Scene = strings.TrimSpace(input.Scene)
+	record.Scene = input.Scene
 	record.TaskRunID = input.TaskRunID
 	record.TriggerUserID = input.TriggerUserID
 	record.Status = model.TaskRunStatusPending
 	record.Queue = strings.TrimSpace(input.Queue)
 	record.Progress = exportProgressPending
-	record.Format = strings.TrimSpace(input.Format)
+	record.Format = input.Format
 
 	if err := db.Create(record).Error; err != nil {
 		return nil, err
@@ -137,18 +149,15 @@ func (s *ExportCenterService) ClaimExecution(ctx context.Context, taskRunID uint
 	if err != nil {
 		return nil, false, err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return nil, false, err
-	}
 
 	now := utils.FormatDate{Time: time.Now()}
 	claimTokens := append([]string{executionToken}, previousTokens...)
 	query := db.Model(&model.SysExportRecord{}).
 		Where("task_run_id = ?", taskRunID).
-		Where("status IN ? OR (status = ? AND execution_token IN ?)",
-			[]string{model.TaskRunStatusPending, model.TaskRunStatusRetrying},
-			model.TaskRunStatusRunning,
-			claimTokens)
+		Where("status = ? OR (status = ? AND execution_token IN ?) OR (status = ? AND execution_token IN ?)",
+			model.TaskRunStatusPending,
+			model.TaskRunStatusRetrying, append([]string{""}, previousTokens...),
+			model.TaskRunStatusRunning, claimTokens)
 	result := query.Updates(map[string]any{
 		"status":          model.TaskRunStatusRunning,
 		"execution_token": executionToken,
@@ -173,8 +182,8 @@ func (s *ExportCenterService) ClaimExecution(ctx context.Context, taskRunID uint
 	return record, claimed, nil
 }
 
-// MarkPendingForRetry 释放本次执行占有，让 Asynq 的下一次自动重试重新领取。
-func (s *ExportCenterService) MarkPendingForRetry(ctx context.Context, taskRunID uint, taskErr error, executionTokens ...string) error {
+// MarkRetrying 释放本次执行占有，让 Asynq 的下一次自动重试重新领取。
+func (s *ExportCenterService) MarkRetrying(ctx context.Context, taskRunID uint, taskErr error, executionTokens ...string) error {
 	if taskRunID == 0 {
 		return nil
 	}
@@ -184,11 +193,8 @@ func (s *ExportCenterService) MarkPendingForRetry(ctx context.Context, taskRunID
 	if err != nil {
 		return err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return err
-	}
 	updates := map[string]any{
-		"status":          model.TaskRunStatusPending,
+		"status":          model.TaskRunStatusRetrying,
 		"execution_token": "",
 		"finished_at":     nil,
 	}
@@ -196,8 +202,10 @@ func (s *ExportCenterService) MarkPendingForRetry(ctx context.Context, taskRunID
 		updates["error_message"] = strings.TrimSpace(taskErr.Error())
 	}
 	query := db.Model(&model.SysExportRecord{}).
-		Where("task_run_id = ? AND status = ?", taskRunID, model.TaskRunStatusRunning)
+		Where("task_run_id = ? AND status IN ?", taskRunID, []any{model.TaskRunStatusPending, model.TaskRunStatusRunning, model.TaskRunStatusRetrying})
 	if len(executionTokens) > 0 {
+		// 保留已关闭的尝试令牌，只允许显式携带旧令牌的后续投递接管重试状态。
+		updates["execution_token"] = executionTokens[0]
 		query = query.Where("execution_token IN ?", executionTokens)
 	}
 	result := query.Updates(updates)
@@ -220,12 +228,13 @@ func (s *ExportCenterService) MarkPendingForRetry(ctx context.Context, taskRunID
 	return fmt.Errorf("%w: task run %d", ErrExportRecordFinalized, taskRunID)
 }
 
+// MarkRunning 将活跃的导出标记为运行中并记录开始时间。
 func (s *ExportCenterService) MarkRunning(ctx context.Context, taskRunID uint) error {
 	if taskRunID == 0 {
 		return nil
 	}
 	now := utils.FormatDate{Time: time.Now()}
-	return s.updateActiveByTaskRunID(ctx, taskRunID, map[string]any{
+	return s.updateActiveByTaskRunID(ctx, taskRunID, "", map[string]any{
 		"status":          model.TaskRunStatusRunning,
 		"progress":        exportProgressPending,
 		"processed_count": uint64(0),
@@ -234,13 +243,14 @@ func (s *ExportCenterService) MarkRunning(ctx context.Context, taskRunID uint) e
 	})
 }
 
-func (s *ExportCenterService) MarkRunningWithTotal(ctx context.Context, taskRunID uint, totalCount uint64) error {
+// MarkRunningWithTotal 启动导出时写入总行数，并初始化已处理行数与进度。
+func (s *ExportCenterService) MarkRunningWithTotal(ctx context.Context, taskRunID uint, totalCount uint64, executionToken string) error {
 	if taskRunID == 0 {
 		return nil
 	}
 	now := utils.FormatDate{Time: time.Now()}
-	_, normalizedTotal, progress := normalizeExportProgressCounts(0, totalCount)
-	return s.updateActiveByTaskRunID(ctx, taskRunID, map[string]any{
+	_, normalizedTotal, progress := NormalizeExportProgressCounts(0, totalCount)
+	return s.updateActiveByTaskRunID(ctx, taskRunID, executionToken, map[string]any{
 		"status":          model.TaskRunStatusRunning,
 		"progress":        progress,
 		"total_count":     normalizedTotal,
@@ -250,18 +260,20 @@ func (s *ExportCenterService) MarkRunningWithTotal(ctx context.Context, taskRunI
 	})
 }
 
-func (s *ExportCenterService) UpdateProgress(ctx context.Context, taskRunID uint, processedCount, totalCount uint64) error {
+// UpdateProgress 更新进行中导出的处理行数、总数和进度。
+func (s *ExportCenterService) UpdateProgress(ctx context.Context, taskRunID uint, processedCount, totalCount uint64, executionToken string) error {
 	if taskRunID == 0 {
 		return nil
 	}
-	normalizedProcessed, normalizedTotal, progress := normalizeExportProgressCounts(processedCount, totalCount)
-	return s.updateActiveByTaskRunID(ctx, taskRunID, map[string]any{
+	normalizedProcessed, normalizedTotal, progress := NormalizeExportProgressCounts(processedCount, totalCount)
+	return s.updateActiveByTaskRunID(ctx, taskRunID, executionToken, map[string]any{
 		"progress":        progress,
 		"total_count":     normalizedTotal,
 		"processed_count": normalizedProcessed,
 	})
 }
 
+// MarkSuccess 提交导出成功结果并返回提交过程中发生的错误。
 func (s *ExportCenterService) MarkSuccess(ctx context.Context, taskRunID uint, input ExportRecordSuccessInput) error {
 	_, _, err := s.CommitSuccess(ctx, taskRunID, input)
 	return err
@@ -278,9 +290,6 @@ func (s *ExportCenterService) CommitSuccess(ctx context.Context, taskRunID uint,
 	}
 	db, err := s.dbOrDefault(ctx)
 	if err != nil {
-		return nil, false, err
-	}
-	if err := ensureExportRecordTable(db); err != nil {
 		return nil, false, err
 	}
 
@@ -302,12 +311,9 @@ func (s *ExportCenterService) CommitSuccess(ctx context.Context, taskRunID uint,
 		"finished_at":     &now,
 		"processed_count": gorm.Expr("CASE WHEN total_count > 0 THEN total_count ELSE processed_count END"),
 	}
-	if exportRecordFileExpirySupported(db) {
-		updates["file_expires_at"] = input.File.ExpiresAt
-	}
-	result := db.Model(&model.SysExportRecord{}).
-		Where("task_run_id = ? AND status NOT IN ?", taskRunID, []string{model.TaskRunStatusSuccess, model.TaskRunStatusCanceled}).
-		Updates(updates)
+	updates["file_expires_at"] = input.File.ExpiresAt
+	// 只有首次写入成功结果的执行者可认领文件；重复回调复用已有结果，已取消的记录保持终态。
+	result := activeExportAttempt(db, taskRunID, input.ExecutionToken).Updates(updates)
 	if result.Error != nil {
 		return nil, false, result.Error
 	}
@@ -321,16 +327,17 @@ func (s *ExportCenterService) CommitSuccess(ctx context.Context, taskRunID uint,
 	if record.Status == model.TaskRunStatusSuccess {
 		return record, false, nil
 	}
-	return record, false, fmt.Errorf("%w: task run %d status is %s", ErrExportRecordFinalized, taskRunID, record.Status)
+	return record, false, fmt.Errorf("%w: task run %d status is %d", ErrExportRecordFinalized, taskRunID, record.Status)
 }
 
-func (s *ExportCenterService) MarkFailed(ctx context.Context, taskRunID uint, taskErr error, executionTokens ...string) error {
+// MarkFailed 按任务终态记录失败、超时或中断，并校验可选的执行令牌，保留已成功或已取消的状态。
+func (s *ExportCenterService) MarkFailed(ctx context.Context, taskRunID uint, status uint8, taskErr error, executionTokens ...string) error {
 	if taskRunID == 0 {
 		return nil
 	}
 	now := utils.FormatDate{Time: time.Now()}
 	updates := map[string]any{
-		"status":          model.TaskRunStatusFailed,
+		"status":          status,
 		"execution_token": "",
 		"finished_at":     &now,
 	}
@@ -343,11 +350,12 @@ func (s *ExportCenterService) MarkFailed(ctx context.Context, taskRunID uint, ta
 	if err != nil {
 		return err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return err
+	active := []any{model.TaskRunStatusPending, model.TaskRunStatusRunning}
+	if len(executionTokens) == 0 || slices.Contains(executionTokens, "") {
+		// 允许匹配未领取记录的调用可以关闭等待重试；持有单次令牌的 worker 只能结束活跃执行。
+		active = append(active, model.TaskRunStatusRetrying)
 	}
-	query := db.Model(&model.SysExportRecord{}).
-		Where("task_run_id = ? AND status NOT IN ?", taskRunID, []string{model.TaskRunStatusSuccess, model.TaskRunStatusCanceled})
+	query := db.Model(&model.SysExportRecord{}).Where("task_run_id = ? AND status IN ?", taskRunID, active)
 	if len(executionTokens) > 0 {
 		query = query.Where("execution_token IN ?", executionTokens)
 	}
@@ -368,18 +376,13 @@ func (s *ExportCenterService) MarkFailed(ctx context.Context, taskRunID uint, ta
 	return nil
 }
 
+// MarkCanceledIfExists 取消关联的活跃导出；文件或其他终态已提交时通知调用方撤销本次取消。
 func (s *ExportCenterService) MarkCanceledIfExists(ctx context.Context, taskRunID uint, cancelReason string) error {
 	if taskRunID == 0 {
 		return nil
 	}
 	db, err := s.dbOrDefault(ctx)
 	if err != nil {
-		return err
-	}
-	if err := ensureExportRecordTable(db); err != nil {
-		if errors.Is(err, ErrExportRecordTableMissing) {
-			return nil
-		}
 		return err
 	}
 	now := utils.FormatDate{Time: time.Now()}
@@ -391,9 +394,25 @@ func (s *ExportCenterService) MarkCanceledIfExists(ctx context.Context, taskRunI
 	if strings.TrimSpace(cancelReason) != "" {
 		updates["error_message"] = strings.TrimSpace(cancelReason)
 	}
-	return db.Model(&model.SysExportRecord{}).
-		Where("task_run_id = ? AND status <> ?", taskRunID, model.TaskRunStatusSuccess).
-		Updates(updates).Error
+	result := db.Model(&model.SysExportRecord{}).
+		Where("task_run_id = ? AND status IN ?", taskRunID, []any{model.TaskRunStatusPending, model.TaskRunStatusRunning, model.TaskRunStatusRetrying}).
+		Updates(updates)
+	if result.Error != nil || result.RowsAffected > 0 {
+		return result.Error
+	}
+	// 另一执行者先提交的终态决定取消结果。重复取消和没有关联导出的任务不需要再次写入。
+	var record model.SysExportRecord
+	err = db.Select("status").Where("task_run_id = ?", taskRunID).First(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if record.Status != model.TaskRunStatusCanceled {
+		return ErrExportRecordFinalized
+	}
+	return nil
 }
 
 // HasRecordForTaskRun 判断指定 task_run_id 是否仍关联导出记录。
@@ -403,9 +422,6 @@ func (s *ExportCenterService) HasRecordForTaskRun(ctx context.Context, taskRunID
 	}
 	db, err := s.dbOrDefault(ctx)
 	if err != nil {
-		return false, err
-	}
-	if err := ensureExportRecordTable(db); err != nil {
 		return false, err
 	}
 	var count int64
@@ -422,9 +438,6 @@ func (s *ExportCenterService) CompletedRecordForTaskRun(ctx context.Context, tas
 	}
 	db, err := s.dbOrDefault(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := ensureExportRecordTable(db); err != nil {
 		return nil, err
 	}
 	record := model.NewSysExportRecord()
@@ -447,9 +460,6 @@ func (s *ExportCenterService) ReassignTaskRun(ctx context.Context, oldTaskRunID,
 	if err != nil {
 		return false, err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return false, err
-	}
 
 	updates := map[string]any{
 		"task_run_id":     newTaskRunID,
@@ -467,9 +477,7 @@ func (s *ExportCenterService) ReassignTaskRun(ctx context.Context, oldTaskRunID,
 		"started_at":      nil,
 		"finished_at":     nil,
 	}
-	if exportRecordFileExpirySupported(db) {
-		updates["file_expires_at"] = nil
-	}
+	updates["file_expires_at"] = nil
 	result := db.Model(&model.SysExportRecord{}).Where("task_run_id = ?", oldTaskRunID).Updates(updates)
 	if result.Error != nil {
 		return false, result.Error
@@ -483,10 +491,14 @@ func (s *ExportCenterService) listInternal(params *form.ExportRecordList) (*reso
 		return nil, e.NewBusinessError(e.InvalidParameter)
 	}
 	query := query_builder.New().
-		AddEq("scene", strings.TrimSpace(params.Scene)).
-		AddEq("status", strings.TrimSpace(params.Status)).
 		AddEq("task_run_id", params.TaskRunID).
 		AddEq("trigger_user_id", *params.TriggerUserID)
+	if params.Scene != 0 {
+		query.AddEq("scene", params.Scene)
+	}
+	if params.Status != 0 {
+		query.AddEq("status", params.Status)
+	}
 	condition, args := query.Build()
 
 	recordModel := model.NewSysExportRecord()
@@ -505,6 +517,7 @@ func (s *ExportCenterService) listInternal(params *form.ExportRecordList) (*reso
 			"file_uuid",
 			"file_name",
 			"file_size",
+			"file_expires_at",
 			"format",
 			"error_message",
 			"started_at",
@@ -513,16 +526,8 @@ func (s *ExportCenterService) listInternal(params *form.ExportRecordList) (*reso
 		},
 		OrderBy: "created_at DESC, id DESC",
 	}
-	if exportRecordFileExpirySupported(s.db) {
-		listOptionalParams.SelectFields = append(listOptionalParams.SelectFields, "file_expires_at")
-	}
 
 	transformer := resources.NewExportRecordTransformer()
-	if s.db != nil {
-		if err := ensureExportRecordTable(s.db); err != nil {
-			return nil, err
-		}
-	}
 	if s.db != nil {
 		var total int64
 		db := s.db.Model(&model.SysExportRecord{})
@@ -552,12 +557,6 @@ func (s *ExportCenterService) listInternal(params *form.ExportRecordList) (*reso
 	if err != nil {
 		return nil, err
 	}
-	if !exportRecordsTableReady(db) {
-		return nil, ErrExportRecordTableMissing
-	}
-	if exportRecordFileExpirySupported(db) {
-		listOptionalParams.SelectFields = append(listOptionalParams.SelectFields, "file_expires_at")
-	}
 
 	recordModel.SetDB(db)
 	total, collection, err := model.ListPageE(recordModel, params.Page, params.PerPage, condition, args, listOptionalParams)
@@ -577,9 +576,6 @@ func (s *ExportCenterService) MySummary(ctx context.Context, userID uint) (*reso
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return nil, err
-	}
 	var summary resources.MyExportSummaryResources
 	err = db.Model(&model.SysExportRecord{}).
 		Select(`COUNT(*) AS total,
@@ -588,9 +584,11 @@ func (s *ExportCenterService) MySummary(ctx context.Context, userID uint) (*reso
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS retrying,
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS success,
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS failed,
-			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS canceled`,
+			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS canceled,
+			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS timeout,
+			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS interrupted`,
 			model.TaskRunStatusPending, model.TaskRunStatusRunning, model.TaskRunStatusRetrying,
-			model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusCanceled).
+			model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusCanceled, model.TaskRunStatusTimeout, model.TaskRunStatusInterrupted).
 		Where("trigger_user_id = ?", userID).Scan(&summary).Error
 	if err != nil {
 		return nil, err
@@ -607,14 +605,11 @@ func (s *ExportCenterService) MyList(ctx context.Context, userID uint, params *f
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return nil, err
-	}
 	query := db.Model(&model.SysExportRecord{}).Where("trigger_user_id = ?", userID)
-	if scene := strings.TrimSpace(params.Scene); scene != "" {
+	if scene := params.Scene; scene != 0 {
 		query = query.Where("scene = ?", scene)
 	}
-	if status := strings.TrimSpace(params.Status); status != "" {
+	if status := params.Status; status != 0 {
 		query = query.Where("status = ?", status)
 	}
 	if publicID := strings.TrimSpace(params.PublicID); publicID != "" {
@@ -635,34 +630,29 @@ func (s *ExportCenterService) MyList(ctx context.Context, userID uint, params *f
 	return resources.NewMyExportRecordCollection(params.Page, params.PerPage, total, rows), nil
 }
 
-func myExportRecordOrder(sortBy, sortOrder string) string {
-	field := "created_at"
+// myExportRecordOrder 将允许的排序字段与方向转换为个人导出列表的排序条件。
+func myExportRecordOrder(sortBy, sortOrder uint8) string {
+	direction := query_builder.SortDirection(sortOrder)
+	if direction == "" {
+		direction = "DESC"
+	}
 	switch sortBy {
-	case "finished_at", "file_size":
-		field = sortBy
-	}
-	direction := "DESC"
-	if sortOrder == "asc" {
-		direction = "ASC"
-	}
-	if field == "finished_at" {
+	case form.ExportSortFinishedAt:
 		return "finished_at IS NULL ASC, finished_at " + direction + ", id DESC"
-	}
-	if field == "file_size" {
+	case form.ExportSortFileSize:
 		return "CASE WHEN file_name IS NULL OR file_name = '' THEN 1 ELSE 0 END ASC, file_size " + direction + ", id DESC"
+	default:
+		return "created_at " + direction + ", id DESC"
 	}
-	return field + " " + direction + ", id DESC"
 }
 
+// MyDetail 按公开标识查询指定用户自己的导出记录。
 func (s *ExportCenterService) MyDetail(ctx context.Context, userID uint, publicID string) (*resources.MyExportRecordResources, error) {
 	if userID == 0 || strings.TrimSpace(publicID) == "" {
 		return nil, e.NewBusinessError(e.NotFound)
 	}
 	db, err := s.dbOrDefault(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := ensureExportRecordTable(db); err != nil {
 		return nil, err
 	}
 	var record model.SysExportRecord
@@ -675,19 +665,11 @@ func (s *ExportCenterService) MyDetail(ctx context.Context, userID uint, publicI
 	return resources.NewMyExportRecordResource(&record), nil
 }
 
-// exportRecordFileExpirySupported 兼容开发期已执行过旧版初始迁移的数据库；
-// 新安装会由初始迁移直接创建该字段，旧开发库在重置前仍可读取导出列表。
-func exportRecordFileExpirySupported(db *gorm.DB) bool {
-	return db != nil && db.Migrator().HasColumn(&model.SysExportRecord{}, "file_expires_at")
-}
-
+// Detail 按内部 ID 查询导出详情，并补充当前重试状态。
 func (s *ExportCenterService) Detail(id uint) (any, error) {
 	record := model.NewSysExportRecord()
 	var db *gorm.DB
 	if s.db != nil {
-		if err := ensureExportRecordTable(s.db); err != nil {
-			return nil, e.NewDependencyNotReadyError()
-		}
 		db = s.db
 		record.SetDB(s.db)
 	} else {
@@ -695,9 +677,6 @@ func (s *ExportCenterService) Detail(id uint) (any, error) {
 		db, err = model.GetDB()
 		if err != nil {
 			return nil, err
-		}
-		if err := ensureExportRecordTable(db); err != nil {
-			return nil, e.NewDependencyNotReadyError()
 		}
 	}
 	if err := record.GetById(id); err != nil {
@@ -713,6 +692,7 @@ func (s *ExportCenterService) Detail(id uint) (any, error) {
 	return resources.NewExportRecordTransformer().ToStruct(record), nil
 }
 
+// decorateExportRetryState 结合执行记录、任务定义和重试链为导出记录填充重试资格与原因。
 func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *gorm.DB, records []*model.SysExportRecord) {
 	if len(records) == 0 || db == nil {
 		return
@@ -732,8 +712,8 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 			record.RetryBlockReason = "导出记录未关联执行记录"
 			continue
 		}
-		if record.Status != model.TaskRunStatusFailed {
-			record.RetryBlockReason = "仅失败导出任务允许重试"
+		if !model.IsFailedTaskStatus(record.Status) {
+			record.RetryBlockReason = "仅失败、超时或中断的导出任务允许重试"
 			continue
 		}
 		if _, ok := taskRunSeen[record.TaskRunID]; ok {
@@ -752,7 +732,7 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 		Where("id IN ?", taskRunIDs).
 		Find(&runs).Error; err != nil {
 		for _, record := range records {
-			if record != nil && record.Status == model.TaskRunStatusFailed {
+			if record != nil && model.IsFailedTaskStatus(record.Status) {
 				record.RetryBlockReason = "读取执行记录失败"
 			}
 		}
@@ -795,11 +775,12 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 	}
 	summaries := make(map[uint]exportRetryChainSummary, len(rootIDs))
 	if len(rootIDs) > 0 {
+		// 每条导出重试链的最大序号、成功次数和仍在处理的运行数。
 		type row struct {
-			RetryRootRunID uint
-			MaxSeq         int
-			SuccessCount   int64
-			ActiveCount    int64
+			RetryRootRunID uint  // 人工重试链最初的运行 ID
+			MaxSeq         int   // 此重试链的最大人工重试序号
+			SuccessCount   int64 // 链内已经成功的执行次数
+			ActiveCount    int64 // 链内仍待执行、执行中或等待重试的运行数
 		}
 		rows := make([]row, 0, len(rootIDs))
 		if err := db.WithContext(ctx).
@@ -828,7 +809,7 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 	}
 
 	for _, record := range records {
-		if record == nil || record.Status != model.TaskRunStatusFailed || record.TaskRunID == 0 {
+		if record == nil || !model.IsFailedTaskStatus(record.Status) || record.TaskRunID == 0 {
 			continue
 		}
 		run := runMap[record.TaskRunID]
@@ -846,19 +827,19 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 	}
 }
 
+// exportRetryChainSummary 汇总同一导出重试链的最大序号、成功数和仍活跃的执行数。
 type exportRetryChainSummary struct {
-	MaxSeq       int
-	SuccessCount int64
-	ActiveCount  int64
+	MaxSeq       int   // 该链已分配的最大人工重试序号
+	SuccessCount int64 // 链中已成功的运行数，有成功记录时不再发起人工重试
+	ActiveCount  int64 // 链中处于 pending、running 或 retrying 的运行数
 }
 
+// evaluateExportRetryState 判断任务执行是否允许重试，并返回阻止重试的原因。
 func evaluateExportRetryState(run *model.TaskRun, definition *model.TaskDefinition, summary exportRetryChainSummary) (bool, string) {
 	if run == nil || run.ID == 0 {
 		return false, "执行记录不存在"
 	}
-	switch run.Status {
-	case model.TaskRunStatusFailed, model.TaskRunStatusTimeout, model.TaskRunStatusInterrupted:
-	default:
+	if !model.IsFailedTaskStatus(run.Status) {
 		return false, "仅失败、超时或中断任务允许重试"
 	}
 	if definition == nil {
@@ -882,17 +863,22 @@ func evaluateExportRetryState(run *model.TaskRun, definition *model.TaskDefiniti
 	return true, ""
 }
 
-func (s *ExportCenterService) updateActiveByTaskRunID(ctx context.Context, taskRunID uint, updates map[string]any) error {
+// activeExportAttempt 按当前领取令牌限制 worker 写入，自动重试释放令牌后旧执行者即失去写权限。
+func activeExportAttempt(db *gorm.DB, taskRunID uint, executionToken string) *gorm.DB {
+	query := db.Model(&model.SysExportRecord{}).Where("task_run_id = ?", taskRunID)
+	if executionToken != "" {
+		return query.Where("status = ? AND execution_token = ?", model.TaskRunStatusRunning, executionToken)
+	}
+	return query.Where("status NOT IN ?", []any{model.TaskRunStatusSuccess, model.TaskRunStatusCanceled})
+}
+
+// updateActiveByTaskRunID 按任务执行 ID 写入导出进度或状态，保护已成功或已取消的记录。
+func (s *ExportCenterService) updateActiveByTaskRunID(ctx context.Context, taskRunID uint, executionToken string, updates map[string]any) error {
 	db, err := s.dbOrDefault(ctx)
 	if err != nil {
 		return err
 	}
-	if err := ensureExportRecordTable(db); err != nil {
-		return err
-	}
-	result := db.Model(&model.SysExportRecord{}).
-		Where("task_run_id = ? AND status NOT IN ?", taskRunID, []string{model.TaskRunStatusSuccess, model.TaskRunStatusCanceled}).
-		Updates(updates)
+	result := activeExportAttempt(db, taskRunID, executionToken).Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -900,11 +886,14 @@ func (s *ExportCenterService) updateActiveByTaskRunID(ctx context.Context, taskR
 		return nil
 	}
 	var record model.SysExportRecord
-	if err := db.Select("status").Where("task_run_id = ?", taskRunID).First(&record).Error; err != nil {
+	if err := db.Select("status", "execution_token").Where("task_run_id = ?", taskRunID).First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("export record for task run %d not found", taskRunID)
 		}
 		return err
+	}
+	if executionToken != "" && (record.Status != model.TaskRunStatusRunning || record.ExecutionToken != executionToken) {
+		return fmt.Errorf("%w: task run %d", ErrExportRecordFinalized, taskRunID)
 	}
 	if record.Status != model.TaskRunStatusSuccess && record.Status != model.TaskRunStatusCanceled {
 		return nil
@@ -912,7 +901,8 @@ func (s *ExportCenterService) updateActiveByTaskRunID(ctx context.Context, taskR
 	return fmt.Errorf("%w: task run %d", ErrExportRecordFinalized, taskRunID)
 }
 
-func normalizeExportProgressCounts(processedCount, totalCount uint64) (uint64, uint64, uint8) {
+// NormalizeExportProgressCounts 保留 100% 给已提交的导出结果。
+func NormalizeExportProgressCounts(processedCount, totalCount uint64) (uint64, uint64, uint8) {
 	if totalCount == 0 {
 		return 0, 0, exportProgressPending
 	}
@@ -926,66 +916,21 @@ func normalizeExportProgressCounts(processedCount, totalCount uint64) (uint64, u
 	return processedCount, totalCount, progress
 }
 
-// sys_export_records 表存在性探测使用 sync.Once + atomic.Bool 缓存。
-//
-// 背景：原实现中 ensureExportRecordTable 在每次 CreateRecord / UpdateProgress /
-// MarkSuccess / MarkFailed / List / Detail 等
-// 路径都会调用 db.Migrator().HasTable(&model.SysExportRecord{})。在 MySQL 下，
-// 该调用会真实下发一次 INFORMATION_SCHEMA 查询，纯属重复劳动，因为应用启动后
-// 该表是否存在不会再发生变化（不会被在线 drop）。
-//
-// 缓存策略：
-//   - hasExportRecordsTable: 当前进程缓存的就绪状态，原子读。
-//   - exportRecordsTableProbe: 保证整个进程内只真正探测一次。
-//   - 首次探测时若 db 为 nil 或 HasTable 返回 false，将缓存 false；
-//     后续传入有效 db 时不再回探（保持简单与一致）。
-//
-// 单元测试可调用 ResetExportRecordsTableCacheForTest 重置缓存以隔离用例。
-var (
-	hasExportRecordsTable   atomic.Bool
-	exportRecordsTableProbe sync.Once
-)
-
-// exportRecordsTableReady 返回 sys_export_records 表是否就绪。
-// 首次调用会执行真实 HasTable 探测，之后仅做一次 atomic load，开销可忽略。
-func exportRecordsTableReady(db *gorm.DB) bool {
-	exportRecordsTableProbe.Do(func() {
-		if db == nil {
-			hasExportRecordsTable.Store(false)
-			return
-		}
-		hasExportRecordsTable.Store(db.Migrator().HasTable(&model.SysExportRecord{}))
-	})
-	return hasExportRecordsTable.Load()
-}
-
-// ResetExportRecordsTableCacheForTest 重置探测缓存，仅供测试代码调用。
-func ResetExportRecordsTableCacheForTest() {
-	hasExportRecordsTable.Store(false)
-	exportRecordsTableProbe = sync.Once{}
-}
-
-func ensureExportRecordTable(db *gorm.DB) error {
-	if !exportRecordsTableReady(db) {
-		return ErrExportRecordTableMissing
-	}
-	return nil
-}
-
-func resolveExportScene(taskCode string) (scene string, format string, ok bool) {
+// resolveExportScene 将已支持的导出任务编码映射到业务场景和文件格式。
+func resolveExportScene(taskCode string) (scene, format uint8, ok bool) {
 	switch taskCode {
 	case exportTaskCodeRequestLog:
-		return model.ExportSceneRequestLog, "csv", true
+		return model.ExportSceneRequestLog, model.ExportFormatCSV, true
 	case exportTaskCodeFileList:
-		return model.ExportSceneFileList, "csv", true
+		return model.ExportSceneFileList, model.ExportFormatCSV, true
 	default:
-		return "", "", false
+		return 0, 0, false
 	}
 }
 
 // resolveExportSceneName 返回导出场景的中文名称，便于前端直接展示。
-func resolveExportSceneName(scene string) string {
-	switch strings.TrimSpace(scene) {
+func resolveExportSceneName(scene uint8) string {
+	switch scene {
 	case model.ExportSceneRequestLog:
 		return "请求日志"
 	case model.ExportSceneFileList:
@@ -995,6 +940,7 @@ func resolveExportSceneName(scene string) string {
 	}
 }
 
+// exportFinishContext 为导出收尾创建限时上下文，使其可以在原请求取消后继续。
 func exportFinishContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1002,6 +948,7 @@ func exportFinishContext(ctx context.Context) (context.Context, context.CancelFu
 	return context.WithTimeout(context.WithoutCancel(ctx), exportFinishTimeout)
 }
 
+// dbOrDefault 获取导出服务绑定或默认的数据库连接，并附上调用上下文。
 func (s *ExportCenterService) dbOrDefault(ctx context.Context) (*gorm.DB, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1016,6 +963,7 @@ func (s *ExportCenterService) dbOrDefault(ctx context.Context) (*gorm.DB, error)
 	return db.WithContext(ctx), nil
 }
 
+// resolveExportFileName 从导出文件的可用名称字段中选择展示文件名。
 func resolveExportFileName(file *model.UploadFiles) string {
 	if file == nil {
 		return ""

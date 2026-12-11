@@ -18,6 +18,7 @@ func New{{.ControllerName}}() *{{.ControllerName}} {
 	return &{{.ControllerName}}{}
 }
 
+// new{{.ModelName}}Service 创建{{.MenuTitle}}服务，并传入本次请求的上下文和管理员 ID。
 func (api {{.ControllerName}}) new{{.ModelName}}Service(ctx *gin.Context) *{{.ModuleSnake}}.{{.ServiceName}} {
 	svc := {{.ModuleSnake}}.New{{.ServiceName}}()
 	svc.SetCtx(ctx)
@@ -85,7 +86,7 @@ func (api {{.ControllerName}}) Update(ctx *gin.Context) {
 	api.Success(ctx, nil)
 }
 
-// Delete 删除。
+// Delete {{if .PhysicalDelete}}物理删除且不可恢复{{else}}软删除{{end}}。
 func (api {{.ControllerName}}) Delete(ctx *gin.Context) {
 	query := form.NewIdForm()
 	if err := validator.CheckPostParams(ctx, &query); err != nil {

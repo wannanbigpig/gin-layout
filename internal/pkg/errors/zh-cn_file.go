@@ -1,5 +1,6 @@
 package errors
 
+// init 注册文件模块的中文错误提示。
 func init() {
 	mergeZhCNText(map[int]string{
 		FileIdentifierInvalid:            "文件标识错误",
@@ -17,5 +18,6 @@ func init() {
 		FileMimeTypeNotAllowed:           "不支持的文件类型",
 		FileNameExists:                   "同级目录下已存在同名文件",
 		FileNameInvalid:                  "文件名称不合法",
+		FileNotInTrash:                   "文件不在回收站中，请刷新列表后重试",
 	})
 }

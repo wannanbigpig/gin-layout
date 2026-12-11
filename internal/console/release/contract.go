@@ -6,16 +6,19 @@ import (
 	"reflect"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
+// errorCodeChanges 对比两个版本的错误码，识别新增、删除和数值变更。
 func errorCodeChanges(before, after []byte) (map[string]string, error) {
 	read := func(data []byte) (map[string]int, error) {
 		var document struct {
+			// 错误码文档中的业务分组。
 			Groups []struct {
+				// 该组声明的业务错误。
 				Codes []struct {
-					Name string
-					Code int
+					Name string // 跨版本对照用的错误码名称。
+					Code int    // 对外返回的业务码数值。
 				}
 			}
 		}
@@ -58,6 +61,7 @@ func errorCodeChanges(before, after []byte) (map[string]string, error) {
 	return changes, nil
 }
 
+// readDocument 解析 OpenAPI 文档并检查路径集合是否非空，供发布检查对比接口变化。
 func readDocument(data []byte) (map[string]any, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -70,8 +74,7 @@ func readDocument(data []byte) (map[string]any, error) {
 	return doc, nil
 }
 
-// Operation/schema differences require a human classification. The current generator
-// describes routes/security; business fields and error semantics also need manual review.
+// ContractChanges 比较两版 OpenAPI 的操作与结构变更。生成文档未覆盖的业务字段和错误语义仍须人工判定。
 func ContractChanges(before, after []byte) (map[string]string, error) {
 	old, err := readDocument(before)
 	if err != nil {

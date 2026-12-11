@@ -4,10 +4,11 @@ import (
 	"errors"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/token"
-	"go.uber.org/zap"
 )
 
 // CheckToken 检查 Token 是否有效。
@@ -28,6 +29,7 @@ func (s *LoginService) ResolvePrincipal(accessToken string) (*AuthPrincipal, boo
 	return s.resolvePrincipalFromClaims(claims)
 }
 
+// resolvePrincipalFromClaims 校验令牌声明和身份有效性，生成后续鉴权使用的管理员身份。
 func (s *LoginService) resolvePrincipalFromClaims(claims *token.AdminCustomClaims) (*AuthPrincipal, bool) {
 	s.ensureRuntimeDeps()
 	if claims == nil {
@@ -39,7 +41,7 @@ func (s *LoginService) resolvePrincipalFromClaims(claims *token.AdminCustomClaim
 		return nil, false
 	}
 
-	if !s.isPrincipalValid(claims) {
+	if !s.IsPrincipalValid(claims) {
 		return nil, false
 	}
 
@@ -47,8 +49,8 @@ func (s *LoginService) resolvePrincipalFromClaims(claims *token.AdminCustomClaim
 	return principal, true
 }
 
-// isPrincipalValid 检查 token 对应主体是否仍然有效。
-func (s *LoginService) isPrincipalValid(claims *token.AdminCustomClaims) bool {
+// IsPrincipalValid 检查 token 对应主体是否仍然有效。
+func (s *LoginService) IsPrincipalValid(claims *token.AdminCustomClaims) bool {
 	s.ensureRuntimeDeps()
 	if claims == nil || claims.ID == "" {
 		return false
@@ -80,6 +82,7 @@ func (s *LoginService) isPrincipalValid(claims *token.AdminCustomClaims) bool {
 	return s.isTokenSessionValid(claims.ID)
 }
 
+// isTokenSessionValid 检查 JWT 对应会话是否已撤销，查询失败时拒绝认证。
 func (s *LoginService) isTokenSessionValid(jwtID string) bool {
 	revoked, err := s.tokenRevokedLookupFn(jwtID)
 	if err != nil {
@@ -91,11 +94,7 @@ func (s *LoginService) isTokenSessionValid(jwtID string) bool {
 	return !revoked
 }
 
-// IsPrincipalValid 检查 Token 对应主体是否仍然有效，用于 WebSocket 等长连接外部反查。
-func (s *LoginService) IsPrincipalValid(claims *token.AdminCustomClaims) bool {
-	return s.isPrincipalValid(claims)
-}
-
+// shouldLogRedisFallback 判断回退到数据库查询令牌状态时是否需要记录 Redis 异常。
 func (s *LoginService) shouldLogRedisFallback(err error) bool {
 	if err == nil || errors.Is(err, errBlacklistCoolingDown) {
 		return false

@@ -12,6 +12,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestFileAuditWrappersCaptureCommittedBeforeAndAfter 重命名和移动文件或目录时，审计差异记录实际提交前后的名称和路径等字段。
 func TestFileAuditWrappersCaptureCommittedBeforeAndAfter(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -81,6 +82,7 @@ func TestFileAuditWrappersCaptureCommittedBeforeAndAfter(t *testing.T) {
 	}
 }
 
+// TestRunFileAuditTransactionRollsBackWhenAfterSnapshotFails 无法读取变更后审计快照时，回滚同一事务中的文件修改。
 func TestRunFileAuditTransactionRollsBackWhenAfterSnapshotFails(t *testing.T) {
 	db := newFileResourceSQLiteDB(t)
 	service := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
@@ -119,6 +121,7 @@ func TestRunFileAuditTransactionRollsBackWhenAfterSnapshotFails(t *testing.T) {
 	}
 }
 
+// TestSortedPositiveUniqueIDsUsesStableFolderLockOrder 目录加锁前剔除零值和重复 ID，再按固定顺序排列。
 func TestSortedPositiveUniqueIDsUsesStableFolderLockOrder(t *testing.T) {
 	got := sortedPositiveUniqueIDs([]uint{9, 3, 0, 9, 5})
 	want := []uint{3, 5, 9}

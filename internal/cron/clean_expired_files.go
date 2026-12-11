@@ -2,22 +2,28 @@ package taskcron
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/service"
-	"go.uber.org/zap"
 )
 
 var (
-	cleanExpiredFilesGetDB     = model.GetDB
-	cleanExpiredFilesDestroy   = func(id uint) error { return service.NewFileResourceService().Destroy(id) }
+	// cleanExpiredFilesGetDB 为过期文件扫描和存储清理取得数据库连接。
+	cleanExpiredFilesGetDB = model.GetDB
+	// cleanExpiredFilesDestroy 调用文件资源服务永久删除指定的过期文件。
+	cleanExpiredFilesDestroy = func(id uint) error { return service.NewFileResourceService().Destroy(id) }
+	// cleanExpiredFilesBatchSize 限制清理任务每批从数据库读取的过期文件数。
 	cleanExpiredFilesBatchSize = 100
 )
 
-func CleanExpiredFilesHandler(ctx context.Context, _ map[string]any) error {
+// CleanExpiredFilesHandler 重试待删除的物理对象并清理过期上传会话，再按到期时间和 ID 分批销毁过期文件。
+func CleanExpiredFilesHandler(ctx context.Context, _ map[string]any) (err error) {
 	log.Logger.Info("开始执行清理过期文件任务")
 	db, err := cleanExpiredFilesGetDB()
 	if err != nil {
@@ -27,14 +33,18 @@ func CleanExpiredFilesHandler(ctx context.Context, _ map[string]any) error {
 		ctx = context.Background()
 	}
 	db = db.WithContext(ctx)
+	fileService := service.NewFileResourceServiceWithDeps(service.FileResourceServiceDeps{DB: db})
+	cleanupErr := errors.Join(fileService.RetryPendingFileDeletions(ctx), fileService.CleanupExpiredUploadSessions(ctx))
+	defer func() { err = errors.Join(err, cleanupErr) }()
 
 	now := time.Now()
 	var lastID uint
+	var lastExpiry time.Time
 	successCount := 0
 	failCount := 0
 	totalScanned := 0
 
-	// 基于 ID 游标的分批扫描，避免一次性加载全部过期文件导致 OOM
+	// 按过期时间与 ID 推进游标，直接扫描到期索引，失败记录留待下轮处理。
 	for {
 		// 响应 cron 取消/超时，及时中断长扫描
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -42,9 +52,11 @@ func CleanExpiredFilesHandler(ctx context.Context, _ map[string]any) error {
 			return ctxErr
 		}
 		var files []model.UploadFiles
-		err = db.Unscoped().Model(&model.UploadFiles{}).
-			Where("id > ? AND expires_at IS NOT NULL AND expires_at <= ?", lastID, now).
-			Order("id ASC").
+		query := db.Unscoped().Model(&model.UploadFiles{}).Where("expires_at <= ?", now)
+		if !lastExpiry.IsZero() {
+			query = query.Where("expires_at > ? OR (expires_at = ? AND id > ?)", lastExpiry, lastExpiry, lastID)
+		}
+		err = query.Order("expires_at ASC, id ASC").
 			Limit(cleanExpiredFilesBatchSize).
 			Find(&files).Error
 		if err != nil {
@@ -58,15 +70,14 @@ func CleanExpiredFilesHandler(ctx context.Context, _ map[string]any) error {
 
 		totalScanned += len(files)
 		for _, file := range files {
-			if file.ID > lastID {
-				lastID = file.ID
-			}
+			lastID = file.ID
+			lastExpiry = file.ExpiresAt.Time
 			// 物理删除，联动清理关联引用与物理介质
 			if destroyErr := cleanExpiredFilesDestroy(file.ID); destroyErr != nil {
-				log.Logger.Error("物理清理过期文件失败", zap.Uint("id", file.ID), zap.String("name", file.OriginName), zap.Error(destroyErr))
+				log.Logger.Error("清理过期文件失败", zap.Uint("id", file.ID), zap.String("name", file.OriginName), zap.Error(destroyErr))
 				failCount++
 			} else {
-				log.Logger.Info("物理清理过期文件成功", zap.Uint("id", file.ID), zap.String("name", file.OriginName))
+				log.Logger.Info("过期文件记录已清理", zap.Uint("id", file.ID), zap.String("name", file.OriginName))
 				successCount++
 			}
 		}

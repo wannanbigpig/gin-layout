@@ -10,23 +10,29 @@ import (
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 )
 
-// Purpose provides cryptographic domain separation for values derived from the
-// same deployment-level credential encryption key.
+// Purpose 标识派生密钥的用途，确保使用同一部署主密钥的不同业务各自使用独立密钥。
 type Purpose string
 
 const (
-	PurposeSMSProvider      Purpose = "sms-provider-credentials:v1"
-	PurposeSMSOTP           Purpose = "sms-otp-hmac:v1"
-	PurposeSMSQuota         Purpose = "sms-quota-hmac:v1"
+	// 隔离短信供应商凭据加密所用的派生密钥。
+	PurposeSMSProvider Purpose = "sms-provider-credentials:v1"
+	// 隔离短信验证码摘要所用的 HMAC 密钥。
+	PurposeSMSOTP Purpose = "sms-otp-hmac:v1"
+	// 隔离短信配额标识所用的 HMAC 密钥。
+	PurposeSMSQuota Purpose = "sms-quota-hmac:v1"
+	// 隔离阿里云 OSS 存储凭据加密所用的派生密钥。
 	PurposeStorageAliyunOSS Purpose = "storage-aliyun-oss-credentials:v1"
+	// PurposeAIProvider 隔离 AI 供应商 API 密钥的加密用途。
+	PurposeAIProvider Purpose = "ai-provider-credentials:v1"
 )
 
+// derivationDomain 区分本应用的密钥派生协议及版本。
 const derivationDomain = "gin-layout:credential-key:v1:"
 
+// minimumMasterKeyLength 对配置主密钥要求的最小字节数。
 const minimumMasterKeyLength = 32
 
-// DeriveKey derives a purpose-specific key from the deployment master key.
-// The master key is never returned directly or shared across business domains.
+// DeriveKey 使用部署主密钥按指定用途派生密钥。
 func DeriveKey(purpose Purpose) (string, error) {
 	cfg := config.GetConfig()
 	if cfg == nil || strings.TrimSpace(cfg.Security.CredentialEncryptionKey) == "" {

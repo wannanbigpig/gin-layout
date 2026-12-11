@@ -1,5 +1,6 @@
 package errors
 
+// init 注册文件模块的英文错误提示。
 func init() {
 	mergeEnUSText(map[int]string{
 		FileIdentifierInvalid:            "invalid file identifier",
@@ -17,5 +18,6 @@ func init() {
 		FileMimeTypeNotAllowed:           "file type is not allowed",
 		FileNameExists:                   "a file with the same name already exists in this directory",
 		FileNameInvalid:                  "invalid file name",
+		FileNotInTrash:                   "The file is not in the recycle bin; refresh the list and try again",
 	})
 }

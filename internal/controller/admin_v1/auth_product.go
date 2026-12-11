@@ -8,8 +8,9 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// ProductController 处理产品列表、详情和维护请求。
 type ProductController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewProductController 创建产品控制器实例
@@ -17,6 +18,7 @@ func NewProductController() *ProductController {
 	return &ProductController{}
 }
 
+// newProductService 创建产品服务并设置请求上下文和当前管理员 ID。
 func (api ProductController) newProductService(ctx *gin.Context) *product.ProductService {
 	svc := product.NewProductService()
 	svc.SetCtx(ctx)

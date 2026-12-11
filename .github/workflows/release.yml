@@ -83,8 +83,6 @@ jobs:
             app_env: local
             debug: true
             language: zh_CN
-            rate_limit_enabled: false
-            login_rate_limit_enabled: false
           jwt:
             ttl: 7200
             refresh_ttl: 3600
@@ -113,7 +111,6 @@ jobs:
           storage:
             active_driver: local
           YAML
-          GO_LAYOUT_MIGRATIONS_PATH="${GITHUB_WORKSPACE}/data/migrations" go run . -c ./config.test.yaml command init-system -y --backup-confirmed --confirm-database go_layout_release_test
           GOTEST_CONFIG=config.test.yaml go test ./tests/...
       - name: Build archives
         shell: bash
@@ -176,7 +173,7 @@ jobs:
             test -f "${package_dir}/docs/upgrades/${GITHUB_REF_NAME#v}.md"
             test -f "${package_dir}/build-info.json"
             test -f "${package_dir}/LICENSE"
-            test -n "$(find "${package_dir}/data/migrations" -type f -print -quit)"
+            diff -r data/migrations "${package_dir}/data/migrations"
             if [ "$package_name" = "go-layout_${GITHUB_REF_NAME#v}_linux_amd64" ]; then
               "${package_dir}/go-layout" -h >/dev/null
               test "$("${package_dir}/go-layout" version)" = "${GITHUB_REF_NAME#v}"

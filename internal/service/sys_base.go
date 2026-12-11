@@ -4,8 +4,8 @@ import "github.com/gin-gonic/gin"
 
 // Base 为服务层提供上下文和当前管理员信息。
 type Base struct {
-	ctx         *gin.Context
-	adminUserId uint
+	ctx         *gin.Context // 当前业务请求的上下文
+	adminUserId uint         // 发起请求的管理员 ID
 }
 
 // SetAdminUserId 设置管理员ID

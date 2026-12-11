@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
+// TestNormalizeTaskRunStatsRangeDefaultsToRecentWindow 验证未指定统计范围时以当前时间为终点，并回溯默认窗口。
 func TestNormalizeTaskRunStatsRangeDefaultsToRecentWindow(t *testing.T) {
 	now := time.Date(2026, 6, 9, 12, 0, 0, 0, time.Local)
 
@@ -28,6 +29,7 @@ func TestNormalizeTaskRunStatsRangeDefaultsToRecentWindow(t *testing.T) {
 	}
 }
 
+// TestNormalizeTaskRunStatsRangeRejectsOversizedWindow 验证查询范围超过统计窗口上限时返回 InvalidParameter。
 func TestNormalizeTaskRunStatsRangeRejectsOversizedWindow(t *testing.T) {
 	_, _, err := normalizeTaskRunStatsRange(&form.TaskRunStatsQuery{
 		StartTime: "2026-01-01 00:00:00",
@@ -41,6 +43,7 @@ func TestNormalizeTaskRunStatsRangeRejectsOversizedWindow(t *testing.T) {
 	}
 }
 
+// TestTaskRunStatsTrendDefaultWindowExcludesOldRows 验证默认统计摘要和趋势均排除窗口外的旧记录。
 func TestTaskRunStatsTrendDefaultWindowExcludesOldRows(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
@@ -68,6 +71,7 @@ func TestTaskRunStatsTrendDefaultWindowExcludesOldRows(t *testing.T) {
 	}
 }
 
+// TestTaskRunStatsTrendUsesHourWindowWithinOneDay 验证一天以内的任务趋势按小时展示。
 func TestTaskRunStatsTrendUsesHourWindowWithinOneDay(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
@@ -93,6 +97,7 @@ func TestTaskRunStatsTrendUsesHourWindowWithinOneDay(t *testing.T) {
 	}
 }
 
+// TestTaskRunStatsTrendAggregatesByDayWhenRangeExceedsOneDay 验证超过一天时将同一日期的小时统计合并为日趋势。
 func TestTaskRunStatsTrendAggregatesByDayWhenRangeExceedsOneDay(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
@@ -147,6 +152,7 @@ func TestTaskRunStatsTrendAggregatesByDayWhenRangeExceedsOneDay(t *testing.T) {
 	}
 }
 
+// TestTaskRunStatsReturnsMatchingDetailTimeRange 验证统计摘要提供可按完成时间查询对应明细的起止范围。
 func TestTaskRunStatsReturnsMatchingDetailTimeRange(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
@@ -158,8 +164,8 @@ func TestTaskRunStatsReturnsMatchingDetailTimeRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TaskRunStats returned error: %v", err)
 	}
-	if summary.DetailTimeBasis != "finished_at" {
-		t.Fatalf("expected finished_at detail basis, got %q", summary.DetailTimeBasis)
+	if summary.DetailTimeBasis != form.TaskRunTimeBasisFinishedAt {
+		t.Fatalf("expected finished_at detail basis, got %d", summary.DetailTimeBasis)
 	}
 	if got := summary.DetailStartTime.String(); got != "2026-06-10 09:00:00" {
 		t.Fatalf("unexpected detail start: %s", got)
@@ -169,6 +175,7 @@ func TestTaskRunStatsReturnsMatchingDetailTimeRange(t *testing.T) {
 	}
 }
 
+// TestListTaskRunsCanFilterByFinishedAt 验证执行记录列表可按完成时间筛选出指定区间内的记录。
 func TestListTaskRunsCanFilterByFinishedAt(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	createdBeforeRange := time.Date(2026, 6, 10, 7, 30, 0, 0, time.Local)
@@ -184,7 +191,7 @@ func TestListTaskRunsCanFilterByFinishedAt(t *testing.T) {
 
 	result, err := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db}).ListTaskRuns(&form.TaskRunList{
 		Paginate:  form.Paginate{Page: 1, PerPage: 10},
-		TimeBasis: "finished_at",
+		TimeBasis: form.TaskRunTimeBasisFinishedAt,
 		StartTime: "2026-06-10 09:00:00",
 		EndTime:   "2026-06-10 10:59:59",
 	})
@@ -200,6 +207,7 @@ func TestListTaskRunsCanFilterByFinishedAt(t *testing.T) {
 	}
 }
 
+// TestListTaskRunsFillsMissingTriggerAccountFromAdminUser 验证列表只为缺失触发账号的记录回填管理员账号。
 func TestListTaskRunsFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	now := time.Now()
@@ -232,6 +240,7 @@ func TestListTaskRunsFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	}
 }
 
+// TestTaskRunDetailFillsMissingTriggerAccountFromAdminUser 验证执行详情从管理员记录补全缺失的触发账号。
 func TestTaskRunDetailFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	insertAdminUser(t, db, 1, "super_admin", 0)
@@ -250,6 +259,7 @@ func TestTaskRunDetailFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	}
 }
 
+// TestTaskRunDetailPreservesDatabaseFailure 验证执行详情查询保留数据库故障，避免误报运行记录缺失。
 func TestTaskRunDetailPreservesDatabaseFailure(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	sqlDB, err := db.DB()
@@ -270,6 +280,7 @@ func TestTaskRunDetailPreservesDatabaseFailure(t *testing.T) {
 	}
 }
 
+// TestTaskRunDetailExposesLatestRetryRunForRootFailure 验证失败根任务的详情返回最近一次重试摘要。
 func TestTaskRunDetailExposesLatestRetryRunForRootFailure(t *testing.T) {
 	db := newTaskCenterTestDB(t)
 	now := time.Now()
@@ -364,7 +375,7 @@ func insertTaskRun(t *testing.T, db *gorm.DB, id uint, triggerUserID uint, trigg
 type taskRunSeed struct {
 	ID             uint
 	CreatedAt      time.Time
-	Status         string
+	Status         uint8
 	MaxRetry       int
 	RetryOfRunID   uint
 	RetryRootRunID uint
@@ -376,7 +387,7 @@ func insertTaskRunWithRetry(t *testing.T, db *gorm.DB, seed taskRunSeed) {
 	if seed.CreatedAt.IsZero() {
 		seed.CreatedAt = time.Now()
 	}
-	if seed.Status == "" {
+	if seed.Status == 0 {
 		seed.Status = model.TaskRunStatusFailed
 	}
 	if err := db.Exec(`INSERT INTO task_runs (id, created_at, updated_at, task_code, kind, source, source_id, queue, status, max_retry, retry_of_run_id, retry_root_run_id, retry_seq, detail_record_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

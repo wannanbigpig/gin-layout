@@ -33,6 +33,7 @@ func UpdateChildrenNum[T any, M BaseModelInterface[T]](model M, pid uint, tx *go
 		return err
 	}
 
+	// 重新从同一连接或事务构造更新查询，避免把统计子节点的 pid 条件带入父节点更新。
 	updateDB, err := getDB()
 	if err != nil {
 		return err

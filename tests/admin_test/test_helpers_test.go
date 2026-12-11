@@ -214,6 +214,7 @@ func createFallbackRole(t *testing.T) uint {
 	t.Helper()
 	name := uniqueCompactTestName("role-seed")
 	role := &model.Role{
+		Code:   name,
 		Name:   name,
 		Status: 1,
 		Sort:   1,
@@ -225,6 +226,11 @@ func createFallbackRole(t *testing.T) uint {
 	if err := db.Create(role).Error; err != nil {
 		t.Fatalf("创建兜底角色失败: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := db.Unscoped().Delete(role).Error; err != nil {
+			t.Errorf("清理测试角色失败: %v", err)
+		}
+	})
 	return role.ID
 }
 

@@ -5,13 +5,12 @@ import (
 	"strings"
 )
 
-// 错误码常量定义按模块拆分至 code_common.go / code_auth.go / code_file.go /
-// code_role.go / code_menu.go / code_dept.go / code_user.go 等文件中，
-// 数值与名称保持稳定，外部引用大量存在，请勿变更。
+// code_*.go 按模块声明响应中的数值业务码。各码的中英文含义由同模块的 zh-cn_*.go、
+// en-us_*.go 维护，gen-error-codes 读取数值常量及对应中文文案生成前端错误码目录。
 
 // ErrorText 根据语言返回业务错误文案。
 type ErrorText struct {
-	Language string
+	Language string // 选择错误码文案使用的语言
 }
 
 // NewErrorText 创建错误文案解析器。

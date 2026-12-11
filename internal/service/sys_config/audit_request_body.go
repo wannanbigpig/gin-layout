@@ -8,8 +8,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
-// MaskedAuditRequestBody builds a request-body snapshot for request logs.
-// It only overrides the generic body mask when the target config is sensitive.
+// MaskedAuditRequestBody 为敏感系统配置生成脱敏的审计请求体，其余请求沿用通用脱敏逻辑。
 func (s *SysConfigService) MaskedAuditRequestBody(id uint, params *form.SysConfigPayload) string {
 	if params == nil {
 		return ""
@@ -42,6 +41,7 @@ func (s *SysConfigService) MaskedAuditRequestBody(id uint, params *form.SysConfi
 	return string(raw)
 }
 
+// shouldMaskConfigMutationValue 综合当前配置及本次提交的敏感标记，判断审计请求体中的值是否需要遮盖。
 func (s *SysConfigService) shouldMaskConfigMutationValue(id uint, params *form.SysConfigPayload) bool {
 	if params != nil && params.IsSensitive != nil && *params.IsSensitive == 1 {
 		return true

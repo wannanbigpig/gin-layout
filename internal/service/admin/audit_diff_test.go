@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// TestBuildAdminUserDiffIncludesStatusDisplay 验证管理员状态变更的审计差异同时提供变更前后的状态文案。
 func TestBuildAdminUserDiffIncludesStatusDisplay(t *testing.T) {
 	raw := buildAdminUserDiff(
 		map[string]any{
@@ -38,6 +39,7 @@ func TestBuildAdminUserDiffIncludesStatusDisplay(t *testing.T) {
 	t.Fatalf("expected status diff item, got %#v", items)
 }
 
+// TestAdminPasswordAuditRecordsChangeWithoutSecret 验证审计记录包含改密标记并排除明文密码。
 func TestAdminPasswordAuditRecordsChangeWithoutSecret(t *testing.T) {
 	before := map[string]any{"id": uint(1)}
 	after := map[string]any{"id": uint(1)}

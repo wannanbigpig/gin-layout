@@ -19,10 +19,12 @@ import (
 
 	c "github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/internal/global"
+	"github.com/wannanbigpig/gin-layout/internal/middleware"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils/token"
+	"github.com/wannanbigpig/gin-layout/internal/routers"
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
 )
 
@@ -77,6 +79,48 @@ func TestCheckTokenWithAuthorization(t *testing.T) {
 	data, ok := result.Data.(map[string]any)
 	assert.True(t, ok)
 	assert.Equal(t, true, data["result"])
+}
+
+func TestRateLimitUsesVerifiedSessionAcrossIPs(t *testing.T) {
+	tree := routers.AppRouteTree().UseMiddleware(middleware.RateLimit(1, time.Minute, true))
+	// 每次运行使用独立的路由前缀，避免复用同一测试 Redis 中尚未过期的额度。
+	tree.Prefix = "/" + uniqueTestName("rate-limit")
+	engine, err := routers.SetRoutersWithTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := parseTestToken(strings.TrimPrefix(authorization, "Bearer "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 有效签名但没有对应会话的访问令牌只能使用 IP 额度。
+	claims.ID = uuid.New().String()
+	withoutSession, err := token.Generate(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		path   string
+		addr   string
+		auth   string
+		status int
+	}{
+		{"/admin/v1/auth/check-token", "192.0.2.1:1234", authorization, http.StatusOK},
+		{"/ping", "192.0.2.2:1234", authorization, http.StatusTooManyRequests},
+		{"/ping", "192.0.2.1:1234", "Bearer " + withoutSession, http.StatusOK},
+		{"/ping", "192.0.2.1:4321", "", http.StatusTooManyRequests},
+		{"/ping", "192.0.2.2:1234", "", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tree.Prefix+tc.path, nil)
+		req.RemoteAddr = tc.addr
+		req.Header.Set("Authorization", tc.auth)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("GET %s from %s returned %d, want %d: %s", tc.path, tc.addr, w.Code, tc.status, w.Body)
+		}
+	}
 }
 
 func TestLogoutIsIdempotentWithoutLogin(t *testing.T) {

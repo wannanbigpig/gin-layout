@@ -3,6 +3,7 @@ package audit
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func newRequestLogSelfTestDB(t *testing.T) *gorm.DB {
 		user_agent text,
 		os text,
 		browser text,
-		request_kind text,
+		request_kind integer,
 		method text,
 		base_url text,
 		operation_name text,
@@ -53,7 +54,7 @@ func newRequestLogSelfTestDB(t *testing.T) *gorm.DB {
 		response_body text,
 		response_header text,
 		execution_time_us integer,
-		execution_time_scope text
+		execution_time_scope integer
 	)`).Error; err != nil {
 		t.Fatalf("create request logs: %v", err)
 	}
@@ -78,6 +79,7 @@ func insertSelfRequestLog(t *testing.T, db *gorm.DB, operatorID uint, requestID 
 	return item
 }
 
+// TestSelfListForcesCurrentOperatorID 验证个人日志列表只返回当前操作人的记录，并展示可公开的终端信息。
 func TestSelfListForcesCurrentOperatorID(t *testing.T) {
 	db := newRequestLogSelfTestDB(t)
 	owned := insertSelfRequestLog(t, db, 7, "owned")
@@ -115,6 +117,7 @@ func TestSelfListForcesCurrentOperatorID(t *testing.T) {
 	}
 }
 
+// TestSelfListRejectsInvalidTimeRange 验证个人日志列表拒绝无效的查询时间范围。
 func TestSelfListRejectsInvalidTimeRange(t *testing.T) {
 	svc := &RequestLogService{db: newRequestLogSelfTestDB(t)}
 	for _, params := range []*form.RequestLogList{
@@ -129,6 +132,7 @@ func TestSelfListRejectsInvalidTimeRange(t *testing.T) {
 	}
 }
 
+// TestSelfListExcludesSelfReadRoutesByDefaultButAllowsOperationNameFilter 验证个人列表默认排除查询自身日志的记录，同时保留操作名称筛选和全局列表的行为。
 func TestSelfListExcludesSelfReadRoutesByDefaultButAllowsOperationNameFilter(t *testing.T) {
 	db := newRequestLogSelfTestDB(t)
 	business := insertSelfRequestLog(t, db, 7, "business")
@@ -186,6 +190,7 @@ func TestSelfListExcludesSelfReadRoutesByDefaultButAllowsOperationNameFilter(t *
 	}
 }
 
+// TestSelfListScopesAndFailureSemantics 验证个人日志按所选范围过滤，所有非零业务码都计为失败。
 func TestSelfListScopesAndFailureSemantics(t *testing.T) {
 	db := newRequestLogSelfTestDB(t)
 	type seed struct {
@@ -216,19 +221,19 @@ func TestSelfListScopesAndFailureSemantics(t *testing.T) {
 		}
 	}
 
-	wantByScope := map[string][]string{
-		"":           {"regular", "write", "failed-code", "high-risk", "changed"},
-		"regular":    {"regular", "write", "failed-code", "high-risk", "changed"},
-		"all":        {"regular", "write", "failed-code", "high-risk", "changed", "self-read"},
-		"important":  {"write", "failed-code", "high-risk", "changed"},
-		"changes":    {"changed"},
-		"failed":     {"failed-code"},
-		"high_risk":  {"high-risk"},
-		"self_reads": {"self-read"},
+	wantByScope := map[uint8][]string{
+		0: {"regular", "write", "failed-code", "high-risk", "changed"},
+		1: {"regular", "write", "failed-code", "high-risk", "changed"},
+		2: {"regular", "write", "failed-code", "high-risk", "changed", "self-read"},
+		3: {"write", "failed-code", "high-risk", "changed"},
+		4: {"changed"},
+		5: {"failed-code"},
+		6: {"high-risk"},
+		7: {"self-read"},
 	}
 	svc := &RequestLogService{db: db}
 	for scope, want := range wantByScope {
-		t.Run("scope_"+scope, func(t *testing.T) {
+		t.Run(fmt.Sprintf("scope_%d", scope), func(t *testing.T) {
 			params := form.NewRequestLogListQuery()
 			params.Page, params.PerPage, params.Scope = 1, 20, scope
 			result, err := svc.SelfList(params, 7)
@@ -240,11 +245,11 @@ func TestSelfListScopesAndFailureSemantics(t *testing.T) {
 				got[raw.(*resources.RequestLogSelfListResources).RequestID] = struct{}{}
 			}
 			if int64(len(want)) != result.Total || len(got) != len(want) {
-				t.Fatalf("scope %q total/data = %d/%v, want %d/%v", scope, result.Total, got, len(want), want)
+				t.Fatalf("scope %d total/data = %d/%v, want %d/%v", scope, result.Total, got, len(want), want)
 			}
 			for _, requestID := range want {
 				if _, ok := got[requestID]; !ok {
-					t.Errorf("scope %q missing %q: %v", scope, requestID, got)
+					t.Errorf("scope %d missing %q: %v", scope, requestID, got)
 				}
 			}
 		})
@@ -262,6 +267,7 @@ func TestSelfListScopesAndFailureSemantics(t *testing.T) {
 	}
 }
 
+// TestSelfDetailRequiresMatchingOperatorID 验证个人详情隐藏他人的记录，自己的详情也不泄露敏感字段。
 func TestSelfDetailRequiresMatchingOperatorID(t *testing.T) {
 	db := newRequestLogSelfTestDB(t)
 	other := insertSelfRequestLog(t, db, 8, "other")
@@ -313,6 +319,7 @@ func TestSelfDetailRequiresMatchingOperatorID(t *testing.T) {
 	}
 }
 
+// TestSelfDetailReturnsAllowlistedLocalizedChangeSummary 验证个人日志只展示允许公开的变更摘要，按请求语言显示字段并遮盖敏感值。
 func TestSelfDetailReturnsAllowlistedLocalizedChangeSummary(t *testing.T) {
 	db := newRequestLogSelfTestDB(t)
 	owned := insertSelfRequestLog(t, db, 8, "owned-profile-update")
@@ -354,7 +361,7 @@ func TestSelfDetailReturnsAllowlistedLocalizedChangeSummary(t *testing.T) {
 	for _, change := range item.ChangeSummary.Items {
 		itemsByLabel[change.Label] = change
 	}
-	if change := itemsByLabel["Nickname"]; change.ChangeType != "updated" || change.BeforeText != "Old Name" || change.AfterText != "New Name" {
+	if change := itemsByLabel["Nickname"]; change.ChangeType != 2 || change.BeforeText != "Old Name" || change.AfterText != "New Name" {
 		t.Fatalf("unexpected nickname change: %#v", change)
 	}
 	if change := itemsByLabel["Phone number"]; change.BeforeText != "138****8000" || change.AfterText != "139****9000" {
@@ -365,7 +372,7 @@ func TestSelfDetailReturnsAllowlistedLocalizedChangeSummary(t *testing.T) {
 	}
 	for _, label := range []string{"Avatar", "Password"} {
 		change := itemsByLabel[label]
-		if change.ChangeType != "changed" || change.BeforeText != "" || change.AfterText != "" {
+		if change.ChangeType != 4 || change.BeforeText != "" || change.AfterText != "" {
 			t.Fatalf("unexpected hidden %s change: %#v", label, change)
 		}
 	}
@@ -404,6 +411,7 @@ func TestSelfDetailReturnsAllowlistedLocalizedChangeSummary(t *testing.T) {
 	}
 }
 
+// TestSelfDetailOmitsChangeSummaryWhenNoDiff 验证没有变更差异时个人详情的变更摘要为 null。
 func TestSelfDetailOmitsChangeSummaryWhenNoDiff(t *testing.T) {
 	db := newRequestLogSelfTestDB(t)
 	owned := insertSelfRequestLog(t, db, 8, "owned-without-change")
@@ -418,6 +426,7 @@ func TestSelfDetailOmitsChangeSummaryWhenNoDiff(t *testing.T) {
 	}
 }
 
+// TestSelfRequestLogRejectsMissingCurrentUser 验证缺少当前用户身份时个人日志查询返回未登录错误。
 func TestSelfRequestLogRejectsMissingCurrentUser(t *testing.T) {
 	svc := &RequestLogService{db: newRequestLogSelfTestDB(t)}
 	params := form.NewRequestLogListQuery()

@@ -15,22 +15,28 @@ import (
 )
 
 const (
-	defaultAuditFallbackBufferSize      = 1024
-	defaultAuditFallbackBatchSize       = 200
+	// defaultAuditFallbackBufferSize 队列投递失败时可暂存的审计项数上限。
+	defaultAuditFallbackBufferSize = 1024
+	// defaultAuditFallbackBatchSize 兜底缓冲每次批量写入的默认条数。
+	defaultAuditFallbackBatchSize = 200
+	// defaultAuditFallbackFlushIntervalMs 兜底缓冲默认刷盘间隔，单位为毫秒。
 	defaultAuditFallbackFlushIntervalMs = 1000
-	auditBatchPersistTimeout            = 10 * time.Second
+	// auditBatchPersistTimeout 单次批量补写审计日志的超时。
+	auditBatchPersistTimeout = 10 * time.Second
 )
 
+// fallbackBuffer 在审计队列停用或投递失败时暂存快照，等待批量写入数据库。
 var fallbackBuffer = newAuditFallbackBuffer()
 
 // ---------------------------- 降级缓冲实现 ----------------------------
 
+// bufferedAuditItem 标明待补写的审计记录种类及其数据快照。
 type bufferedAuditItem struct {
-	kind     string
-	snapshot *audit.AuditLogSnapshot
+	kind     string                  // request=普通请求审计，panic=异常恢复审计
+	snapshot *audit.AuditLogSnapshot // 暂存待补写的请求审计快照
 }
 
-// auditFallbackBuffer 是有界内存环形缓冲。
+// auditFallbackBuffer 按接收顺序暂存尚未落库的审计快照。
 //
 // 设计要点：
 //   - 容量来自配置（默认 1024），首次写入时按当时配置初始化 worker。
@@ -38,20 +44,21 @@ type bufferedAuditItem struct {
 //   - 单个后台 worker 拉取最多 batchSize 条或等待最长 flushInterval 时间后批量落库。
 //   - 退出阶段调用 Stop() 阻塞至缓冲清空或达到 drain 超时。
 type auditFallbackBuffer struct {
-	mu       sync.Mutex
-	items    []*bufferedAuditItem
-	notify   chan struct{}
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	stopOnce sync.Once
-	started  bool
+	mu       sync.Mutex           // 保护暂存列表与写入协程的启动状态
+	items    []*bufferedAuditItem // 尚未写库的审计记录，按接收顺序取出
+	notify   chan struct{}        // 唤醒写入协程，多次通知可以合并
+	stopCh   chan struct{}        // 关闭后要求写入协程排空缓冲并退出
+	doneCh   chan struct{}        // 写入协程退出时关闭，供停机流程等待
+	stopOnce sync.Once            // 避免重复关闭停止通道
+	started  bool                 // 是否已经按配置启动过写入协程
 
 	// 启动后固化的配置参数（避免运行中动态变更带来的复杂性）。
 	capacity      int
-	batchSize     int
-	flushInterval time.Duration
+	batchSize     int           // 一次最多取出多少条记录写库
+	flushInterval time.Duration // 没有新通知时，两次尝试写库之间的等待时间
 }
 
+// newAuditFallbackBuffer 创建审计队列不可用时暂存日志的缓冲区。
 func newAuditFallbackBuffer() *auditFallbackBuffer {
 	return &auditFallbackBuffer{}
 }
@@ -75,6 +82,7 @@ func (b *auditFallbackBuffer) Offer(kind string, snapshot *audit.AuditLogSnapsho
 	return true
 }
 
+// ensureStartedLocked 在持锁状态下初始化缓冲区并启动后台写入协程。
 func (b *auditFallbackBuffer) ensureStartedLocked() {
 	if b.started {
 		return
@@ -105,6 +113,7 @@ func (b *auditFallbackBuffer) ensureStartedLocked() {
 	go b.runWorker()
 }
 
+// notifyWorker 通知后台协程处理缓冲中的审计记录，已有通知时直接返回。
 func (b *auditFallbackBuffer) notifyWorker() {
 	select {
 	case b.notify <- struct{}{}:
@@ -112,6 +121,7 @@ func (b *auditFallbackBuffer) notifyWorker() {
 	}
 }
 
+// runWorker 在收到通知或到达刷新间隔时写入审计日志，停止时排空缓冲。
 func (b *auditFallbackBuffer) runWorker() {
 	defer close(b.doneCh)
 	for {
@@ -158,6 +168,7 @@ func (b *auditFallbackBuffer) drainAll() {
 	}
 }
 
+// pendingCount 返回缓冲区中尚待写入的审计记录数。
 func (b *auditFallbackBuffer) pendingCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -180,6 +191,7 @@ func (b *auditFallbackBuffer) restoreBatch(batch []*bufferedAuditItem) {
 	audit.SetFallbackPending(b.pendingCount())
 }
 
+// takeBatch 从缓冲区头部取出至多指定数量的待写入记录。
 func (b *auditFallbackBuffer) takeBatch(n int) []*bufferedAuditItem {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -198,6 +210,7 @@ func (b *auditFallbackBuffer) takeBatch(n int) []*bufferedAuditItem {
 	return taken
 }
 
+// persistBatch 批量写入审计快照，并对写入失败的记录执行隔离处理。
 func (b *auditFallbackBuffer) persistBatch(batch []*bufferedAuditItem) {
 	snapshots := make([]*audit.AuditLogSnapshot, 0, len(batch))
 	for _, item := range batch {
@@ -276,6 +289,7 @@ func (b *auditFallbackBuffer) persistIsolated(ctx context.Context, batch []*buff
 	return true
 }
 
+// snapshotsFromBufferedAuditItems 提取缓冲记录中可写入的审计快照。
 func snapshotsFromBufferedAuditItems(batch []*bufferedAuditItem) []*audit.AuditLogSnapshot {
 	snapshots := make([]*audit.AuditLogSnapshot, 0, len(batch))
 	for _, item := range batch {
@@ -287,6 +301,7 @@ func snapshotsFromBufferedAuditItems(batch []*bufferedAuditItem) []*audit.AuditL
 	return snapshots
 }
 
+// isPermanentAuditPersistenceError 识别重试也无法写入的 MySQL 数据错误。
 func isPermanentAuditPersistenceError(err error) bool {
 	var mysqlErr *mysql.MySQLError
 	if !errors.As(err, &mysqlErr) {

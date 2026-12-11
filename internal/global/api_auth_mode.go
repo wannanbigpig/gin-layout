@@ -1,18 +1,21 @@
 package global
 
-// ApiAuthMode 定义 API 路由的鉴权模式。
+// APIMethodAny 表示由一个接口元数据和授权项覆盖多个 HTTP 方法的路由声明。
+const APIMethodAny = "ANY"
+
+// ApiAuthMode 表示 API 表中对路由安全策略的兼容投影。
 type ApiAuthMode uint8
 
 const (
-	// ApiAuthModeNone 无需登录，无需 API 权限校验。
+	// ApiAuthModeNone 0=不使用访问令牌，刷新 Cookie 和 WebSocket 票据端点也使用此值。
 	ApiAuthModeNone ApiAuthMode = iota
-	// ApiAuthModeLogin 需要登录，但无需 API 权限校验。
+	// ApiAuthModeLogin 1=仅验证访问令牌。
 	ApiAuthModeLogin
-	// ApiAuthModeAuth 需要登录且需要 API 权限校验。
+	// ApiAuthModeAuth 2=验证访问令牌并校验 API 权限。
 	ApiAuthModeAuth
 )
 
-// RequiresLogin 返回该模式是否要求用户先登录。
+// RequiresLogin 判断此模式是否要求访问令牌。返回 false 时，路由仍可能要求刷新 Cookie 或 WebSocket 票据。
 func (m ApiAuthMode) RequiresLogin() bool {
 	return m != ApiAuthModeNone
 }
@@ -26,11 +29,11 @@ func (m ApiAuthMode) RequiresAPIPermission() bool {
 func (m ApiAuthMode) Label() string {
 	switch m {
 	case ApiAuthModeNone:
-		return "无需登录"
+		return "不校验访问令牌"
 	case ApiAuthModeLogin:
-		return "需要登录"
+		return "仅校验访问令牌"
 	case ApiAuthModeAuth:
-		return "需要登录和API权限"
+		return "校验访问令牌及接口权限"
 	default:
 		return "-"
 	}

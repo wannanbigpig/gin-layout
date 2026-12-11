@@ -1,17 +1,17 @@
 package model
 
 const (
-	RequestKindHTTP      = "http"
-	RequestKindWebSocket = "websocket"
+	RequestKindHTTP      uint8 = 1 // HTTP 请求
+	RequestKindWebSocket uint8 = 2 // WebSocket 连接
 
-	ExecutionTimeScopeRequest    = "request"
-	ExecutionTimeScopeConnection = "connection"
-	ExecutionTimeScopeNone       = "none"
+	ExecutionTimeScopeRequest    uint8 = 1 // 请求处理
+	ExecutionTimeScopeConnection uint8 = 2 // 连接存续
+	ExecutionTimeScopeNone       uint8 = 3 // 不统计
 )
 
 // RequestLogs 请求日志表
 type RequestLogs struct {
-	BaseModel
+	BaseModel                 // 记录主键、创建及更新时间
 	RequestID          string `json:"request_id"`           // 请求唯一标识
 	JwtID              string `json:"jwt_id"`               // 请求授权的jwtId
 	OperatorID         uint   `json:"operator_id"`          // 操作ID（用户ID）
@@ -19,12 +19,12 @@ type RequestLogs struct {
 	UserAgent          string `json:"user_agent"`           // 用户代理（浏览器/设备信息）
 	OS                 string `json:"os"`                   // 操作系统
 	Browser            string `json:"browser"`              // 浏览器
-	RequestKind        string `json:"request_kind"`         // 请求类型：http/websocket
+	RequestKind        uint8  `json:"request_kind"`         // 请求类型，1=HTTP 请求，2=WebSocket 连接
 	Method             string `json:"method"`               // HTTP请求方法（GET/POST等）
 	BaseURL            string `json:"base_url"`             // 请求基础URL
 	OperationName      string `json:"operation_name"`       // 操作名称
-	OperationStatus    int    `json:"operation_status"`     // 操作状态码（响应返回的code，0=成功，其他=失败）
-	IsHighRisk         uint8  `json:"is_high_risk"`         // 是否高危操作 1是 0否
+	OperationStatus    int    `json:"operation_status"`     // 操作结果码，0=成功，非零为业务错误码或未包装响应的 HTTP 错误状态码
+	IsHighRisk         uint8  `json:"is_high_risk"`         // 高风险操作标志，0=否，1=是
 	OperatorAccount    string `json:"operator_account"`     // 操作账号
 	OperatorName       string `json:"operator_name"`        // 操作人员
 	RequestHeaders     string `json:"request_headers"`      // 请求头（JSON格式）
@@ -35,9 +35,10 @@ type RequestLogs struct {
 	ResponseBody       string `json:"response_body"`        // 响应体
 	ResponseHeader     string `json:"response_header"`      // 响应头
 	ExecutionTimeUs    int64  `json:"execution_time_us"`    // 执行时间（微秒，统一单位）
-	ExecutionTimeScope string `json:"execution_time_scope"` // 执行时间语义：request/connection/stream/none
+	ExecutionTimeScope uint8  `json:"execution_time_scope"` // 耗时口径，1=请求处理，2=连接存续，3=无有效计时
 }
 
+// NewRequestLogs 创建接口请求日志模型，并将通用模型方法绑定到该实例。
 func NewRequestLogs() *RequestLogs {
 	return BindModel(&RequestLogs{})
 }

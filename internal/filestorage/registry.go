@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 )
 
 const (
-	DriverLocal     = "local"
+	// local 表示本地文件系统驱动。
+	DriverLocal = "local"
+	// aliyun_oss 表示阿里云 OSS 驱动。
 	DriverAliyunOSS = "aliyun_oss"
 )
 
+// defaultRegistry 保存进程共享的存储驱动注册表，启动时包含内置驱动。
 var defaultRegistry = newDefaultRegistry()
 
+// DefaultRegistry 返回进程共享的存储驱动注册表。
 func DefaultRegistry() *Registry {
 	return defaultRegistry
 }
@@ -23,6 +28,7 @@ func RegisterDriver(definition DriverDefinition) error {
 	return defaultRegistry.Register(definition)
 }
 
+// newDefaultRegistry 创建包含本地存储和阿里云 OSS 的内置驱动注册表。
 func newDefaultRegistry() *Registry {
 	registry := NewRegistry()
 	mustRegisterDriver(registry, DriverDefinition{
@@ -43,10 +49,20 @@ func newDefaultRegistry() *Registry {
 			return "private"
 		},
 	})
+	// 保留当前配置的客户端和连接池；轮换凭据或端点后，新请求使用新实例。
+	var ossMu sync.Mutex
+	var ossConfig AliyunOSSConfig
+	var ossDriver *AliyunOSSDriver
 	mustRegisterDriver(registry, DriverDefinition{
 		Name: DriverAliyunOSS,
 		Build: func(_ context.Context, config Config) (Driver, error) {
-			return NewAliyunOSSDriver(config.AliyunOSS), nil
+			ossMu.Lock()
+			defer ossMu.Unlock()
+			if ossDriver == nil || ossConfig != config.AliyunOSS {
+				ossDriver = NewAliyunOSSDriver(config.AliyunOSS)
+				ossConfig = config.AliyunOSS
+			}
+			return ossDriver, nil
 		},
 		Validate: func(config Config) error {
 			aliyun := config.AliyunOSS
@@ -83,6 +99,7 @@ func newDefaultRegistry() *Registry {
 	return registry
 }
 
+// mustRegisterDriver 注册内置驱动，定义无效时中止注册表初始化。
 func mustRegisterDriver(registry *Registry, definition DriverDefinition) {
 	if err := registry.Register(definition); err != nil {
 		panic(err)

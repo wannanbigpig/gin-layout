@@ -1,5 +1,6 @@
 package errors
 
+// init 注册菜单模块的中文错误提示。
 func init() {
 	mergeZhCNText(map[int]string{
 		MenuNotFound:          "菜单不存在",

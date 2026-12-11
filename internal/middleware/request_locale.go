@@ -7,6 +7,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/i18n"
 )
 
+// acceptLanguageHeader 指定客户端语言偏好的 HTTP 请求头。
 const acceptLanguageHeader = "Accept-Language"
 
 // RequestLocaleHandler 解析请求语言并写入上下文。

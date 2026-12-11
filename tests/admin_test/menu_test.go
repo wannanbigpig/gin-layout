@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
@@ -77,14 +78,18 @@ func TestMenuWriteFlow(t *testing.T) {
 		"title_i18n": map[string]string{
 			"zh-CN": title,
 		},
-		"name":          title,
-		"path":          "/" + title,
-		"component_key": "test/component",
-		"sort":          10,
-		"type":          2,
-		"status":        1,
-		"is_show":       1,
-		"is_auth":       1,
+		"code":             title,
+		"name":             title,
+		"path":             "/" + title,
+		"component_key":    "test/component",
+		"sort":             10,
+		"type":             2,
+		"status":           1,
+		"is_show":          1,
+		"is_auth":          1,
+		"animate_enter":    "fadeIn",
+		"animate_leave":    "fadeOut",
+		"animate_duration": 0.75,
 	}
 	createBytes, _ := json.Marshal(createBody)
 	createPayload := string(createBytes)
@@ -92,7 +97,46 @@ func TestMenuWriteFlow(t *testing.T) {
 	createResult := decodeResult(t, createResp)
 	assert.Equal(t, e.SUCCESS, createResult.Code)
 
+	for _, tc := range []struct {
+		field      string
+		code, name string
+		want       int
+	}{
+		{"code", title, title, e.MenuCodeExists},
+		{"name", "", title, e.MenuRouteNameExists},
+		{"full_path", "", title + "-other", e.MenuPathExists},
+	} {
+		t.Run("duplicate_"+tc.field, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{
+				"title_i18n": map[string]string{"zh-CN": title + "-duplicate"},
+				"code":       tc.code,
+				"name":       tc.name,
+				"path":       "/" + title,
+				"type":       2,
+			})
+			payload := string(body)
+			result := decodeResult(t, postRequest("/admin/v1/menu/create", &payload))
+			assert.Equal(t, tc.want, result.Code, result.Msg)
+		})
+	}
+
 	menu := findMenuByTitle(t, title)
+
+	userMenus := decodeResult(t, getRequest("/admin/v1/admin-user/user-menu-info", nil))
+	require.Equal(t, e.SUCCESS, userMenus.Code)
+	var route map[string]any
+	for _, item := range userMenus.Data.(map[string]any)["result"].([]any) {
+		node := item.(map[string]any)
+		if node["name"] == title {
+			route = node
+			break
+		}
+	}
+	require.NotNil(t, route)
+	assert.Equal(t, "/"+title, route["full_path"])
+	assert.Equal(t, "fadeIn", route["animate_enter"])
+	assert.Equal(t, "fadeOut", route["animate_leave"])
+	assert.EqualValues(t, 0.75, route["animate_duration"])
 
 	detailResp := getRequest("/admin/v1/menu/detail", &url.Values{"id": {strconv.FormatUint(uint64(menu.ID), 10)}})
 	detailResult := decodeResult(t, detailResp)
@@ -137,6 +181,27 @@ func TestMenuWriteFlow(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, title, updatedTitleI18n["zh-CN"])
 	assert.Equal(t, title+"-u-en", updatedTitleI18n["en-US"])
+
+	childTitle := uniqueTestName("menu-child")
+	childJSON, _ := json.Marshal(map[string]any{"pid": menu.ID, "type": 2, "name": childTitle, "path": childTitle, "title_i18n": map[string]string{"zh-CN": childTitle}})
+	childBody := string(childJSON)
+	if created := decodeResult(t, postRequest("/admin/v1/menu/create", &childBody)); created.Code != e.SUCCESS {
+		t.Fatalf("create child: %v", created)
+	}
+	child := findMenuByTitle(t, childTitle)
+	updateBody["type"], updateBody["code"] = 3, uniqueCompactTestName("button")
+	buttonJSON, _ := json.Marshal(updateBody)
+	buttonBody := string(buttonJSON)
+	rejected := decodeResult(t, postRequest("/admin/v1/menu/update", &buttonBody))
+	assert.Equal(t, e.ParentMenuTypeInvalid, rejected.Code, rejected.Msg)
+	assert.Equal(t, uint8(2), findMenuByTitle(t, title).Type)
+
+	removeChildJSON, _ := json.Marshal(map[string]any{"id": child.ID})
+	removeChild := string(removeChildJSON)
+	childRemoved := decodeResult(t, postRequest("/admin/v1/menu/delete", &removeChild))
+	assert.Equal(t, e.SUCCESS, childRemoved.Code, childRemoved.Msg)
+	converted := decodeResult(t, postRequest("/admin/v1/menu/update", &buttonBody))
+	assert.Equal(t, e.SUCCESS, converted.Code, converted.Msg)
 
 	refreshBody := `{}`
 	refreshResp := postRequest("/admin/v1/menu/update-all-menu-permissions", &refreshBody)

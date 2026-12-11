@@ -1,23 +1,30 @@
 package utils
 
 import (
-	"fmt"
+	"slices"
 	"testing"
 )
 
+// TestCalculateChanges 核对删除、新增及保留列表的内容和顺序。
 func TestCalculateChanges(t *testing.T) {
-	existingIds := []int{1, 2, 3, 4, 5}
+	existingIDs := []int{1, 2, 3, 4, 5}
 	ids := []int{2, 3, 6, 7}
-	toDelete, toAdd, remainingList := CalculateChanges(existingIds, ids)
-	fmt.Println("toDelete:", toDelete)
-	fmt.Println("toAdd:", toAdd)
-	fmt.Println("remainingList:", remainingList)
+	toDelete, toAdd, remaining := CalculateChanges(existingIDs, ids)
+	if !slices.Equal(toDelete, []int{1, 4, 5}) {
+		t.Errorf("待删除的 ID = %v，期望 [1 4 5]", toDelete)
+	}
+	if !slices.Equal(toAdd, []int{6, 7}) {
+		t.Errorf("待新增的 ID = %v，期望 [6 7]", toAdd)
+	}
+	if !slices.Equal(remaining, []int{2, 3, 6, 7}) {
+		t.Errorf("最终 ID = %v，期望 [2 3 6 7]", remaining)
+	}
 }
 
+// TestRandString 生成指定长度的随机字符串。
 func TestRandString(t *testing.T) {
-	s := RandString(12)
-	if s == "" {
-		t.Error("获取运行路径失败")
+	if got := RandString(12); len(got) != 12 {
+		t.Errorf("随机字符串长度 = %d，期望 12", len(got))
 	}
 }
 

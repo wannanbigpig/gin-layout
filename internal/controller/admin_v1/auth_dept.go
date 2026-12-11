@@ -11,7 +11,7 @@ import (
 
 // DeptController 部门控制器
 type DeptController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewDeptController 创建部门控制器实例
@@ -74,6 +74,9 @@ func (api DeptController) Detail(c *gin.Context) {
 // BindRole 绑定角色到部门
 func (api DeptController) BindRole(c *gin.Context) {
 	handleAuditWrite(api.Api, c, form.NewDeptBindRole, func(p *form.DeptBindRole) (string, error) {
-		return dept.NewDeptService().BindRoleWithAuditDiff(p)
+		svc := dept.NewDeptService()
+		svc.SetCtx(c)
+		svc.SetAdminUserId(api.GetCurrentUserID(c))
+		return svc.BindRoleWithAuditDiff(p)
 	})
 }

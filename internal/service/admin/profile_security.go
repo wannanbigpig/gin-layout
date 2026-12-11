@@ -16,15 +16,21 @@ import (
 	utils2 "github.com/wannanbigpig/gin-layout/pkg/utils"
 )
 
+// profileSMSSettings 读取换绑手机号和修改密码时使用的短信验证配置。
 var profileSMSSettings = auth.ProfileSMSSettings
 
+// profileOTPClient 为个人安全资料变更提供短信挑战签发和核销能力。
 type profileOTPClient interface {
-	Send(context.Context, uint, string, string, string, string, sms.Config) (*auth.SMSCodeResult, error)
-	Consume(context.Context, uint, string, string, string, string, string, sms.Config) error
+	// Send 为当前用户和指定资料变更用途发送短信验证码，并返回验证请求信息。
+	Send(context.Context, uint, uint8, string, string, string, sms.Config) (*auth.SMSCodeResult, error)
+	// Consume 核验并消费与用户、用途及手机号匹配的验证码。
+	Consume(context.Context, uint, uint8, string, string, string, string, sms.Config) error
 }
 
+// newProfileOTPService 创建个人资料安全操作使用的短信验证码客户端。
 var newProfileOTPService = func() profileOTPClient { return auth.NewProfileOTPService() }
 
+// ProfileSecurityOptions 返回当前账号安全操作是否要求短信验证。
 func (s *AdminUserService) ProfileSecurityOptions() (map[string]bool, error) {
 	settings, err := profileSMSSettings()
 	if err != nil {
@@ -33,8 +39,7 @@ func (s *AdminUserService) ProfileSecurityOptions() (map[string]bool, error) {
 	return map[string]bool{"sms_verification_required": settings.Enabled}, nil
 }
 
-// SendProfileCode sends a code to the new phone for binding, or to the bound
-// phone for a password change. It never treats a login challenge as proof.
+// SendProfileCode 为换绑向新手机号发码，为改密向已绑定手机号发码，两类验证码按用途与登录验证码隔离。
 func (s *AdminUserService) SendProfileCode(ctx context.Context, uid uint, params *form.ProfileCodeRequest, clientIP string) (*auth.SMSCodeResult, error) {
 	if uid == 0 {
 		return nil, e.NewBusinessError(e.NotLogin)
@@ -80,7 +85,7 @@ func (s *AdminUserService) SendProfileCode(ctx context.Context, uid uint, params
 	return newProfileOTPService().Send(ctx, uid, params.Purpose, countryCode, phone, clientIP, settings)
 }
 
-// ChangePhone is the only self-service path that can update the login phone.
+// ChangePhone 校验本人身份及换绑要求后更新登录手机号，并撤销原有会话。
 func (s *AdminUserService) ChangePhone(uid uint, params *form.ChangeProfilePhone) error {
 	if uid == 0 {
 		return e.NewBusinessError(e.NotLogin)
@@ -99,6 +104,8 @@ func (s *AdminUserService) ChangePhone(uid uint, params *form.ChangeProfilePhone
 	return s.changePhoneWithDB(db, uid, params, settings)
 }
 
+// changePhoneWithDB 在事务内校验当前密码和新手机号的唯一性，启用短信验证时还会核销验证码。
+// 换绑手机号与撤销数据库会话一同提交，提交后同步令牌黑名单并通知在线连接退出。
 func (s *AdminUserService) changePhoneWithDB(db *gorm.DB, uid uint, params *form.ChangeProfilePhone, settings sms.Config) error {
 	newCountryCode := strings.TrimPrefix(strings.TrimSpace(params.CountryCode), "+")
 	newFullPhone := newCountryCode + strings.TrimSpace(params.PhoneNumber)
@@ -118,8 +125,13 @@ func (s *AdminUserService) changePhoneWithDB(db *gorm.DB, uid uint, params *form
 		if user.FullPhoneNumber == newFullPhone {
 			return e.NewBusinessError(e.InvalidParameter, "新手机号与当前绑定手机号相同")
 		}
-		if err := s.validateUniqueFieldsWithLock(tx, map[string]interface{}{"full_phone_number": newFullPhone}, uid); err != nil {
+		if err := s.validateUniqueFields(tx, map[string]interface{}{"full_phone_number": newFullPhone}, uid); err != nil {
 			return err
+		}
+		// 先由唯一索引裁决并发抢号，再核销验证码。验证失败会回滚本次手机号更新。
+		if err := tx.Model(&model.AdminUser{}).Where("id = ? AND deleted_at = 0", uid).
+			Updates(map[string]any{"phone_number": params.PhoneNumber, "country_code": newCountryCode, "full_phone_number": newFullPhone}).Error; err != nil {
+			return adminUserUniqueWriteError(err)
 		}
 		if settings.Enabled {
 			if err := newProfileOTPService().Consume(context.Background(), uid, auth.ProfileOTPPhone,
@@ -127,10 +139,7 @@ func (s *AdminUserService) changePhoneWithDB(db *gorm.DB, uid uint, params *form
 				return err
 			}
 		}
-		if err := tx.Model(&model.AdminUser{}).Where("id = ? AND deleted_at = 0", uid).
-			Updates(map[string]any{"phone_number": params.PhoneNumber, "country_code": newCountryCode, "full_phone_number": newFullPhone}).Error; err != nil {
-			return err
-		}
+		// 在改号事务内撤销登录记录，提交成功后再同步黑名单并通知在线连接。
 		if revocation := profileCredentialRevocation(uid, false, true); revocation != nil {
 			if err := s.prepareUserTokenRevocation(tx, revocation); err != nil {
 				return err
@@ -142,5 +151,6 @@ func (s *AdminUserService) changePhoneWithDB(db *gorm.DB, uid uint, params *form
 	if err := s.handleMutationError(err, e.UpdateUserFailed); err != nil {
 		return err
 	}
-	return s.handleMutationError(s.revokeUserTokensAfterCommit(pendingRevocations), e.UpdateUserFailed)
+	s.revokeUserTokensAfterCommit(pendingRevocations)
+	return nil
 }

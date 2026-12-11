@@ -21,6 +21,9 @@ func (s *LoginService) buildLoginLog(uid uint, username, jwtId, accessToken, ref
 	loginLog.UID = uid
 	loginLog.Username = username
 	loginLog.JwtID = jwtId
+	if loginStatus == model.LoginStatusSuccess {
+		loginLog.SessionID = jwtId
+	}
 	encryptKey := s.currentConfig().Jwt.SecretKey
 	if accessToken != "" {
 		loginLog.AccessToken = s.encryptToken(encryptKey, accessToken, "access_token", uid)
@@ -54,8 +57,8 @@ func (s *LoginService) encryptToken(key, token, tokenType string, uid uint) stri
 	return encrypted
 }
 
-// extractErrorMessage 提取简洁的错误消息。
-func (s *LoginService) extractErrorMessage(err error) string {
+// ExtractErrorMessage 提取简洁的错误消息。
+func (s *LoginService) ExtractErrorMessage(err error) string {
 	var businessErr *e.BusinessError
 	if errors.As(err, &businessErr) {
 		return businessErr.GetMessage()
@@ -63,18 +66,20 @@ func (s *LoginService) extractErrorMessage(err error) string {
 	return err.Error()
 }
 
-// ExtractErrorMessage 提供给 controller 的错误消息提取入口。
-func (s *LoginService) ExtractErrorMessage(err error) string {
-	return s.extractErrorMessage(err)
-}
-
 // RecordLoginFailLog 记录登录失败日志。
-func (s *LoginService) RecordLoginFailLog(username, failReason string, logInfo LoginLogInfo) {
-	if !s.currentConfig().Mysql.Enable {
+func (s *LoginService) RecordLoginFailLog(username, failReason string, logInfo LoginLogInfo, loginTypes ...uint8) {
+	if !s.currentConfig().Mysql.Enable && s.loginLogDB == nil {
 		return
 	}
 
-	loginLog := s.buildLoginLog(0, username, "", "", "", time.Time{}, logInfo, model.LoginStatusFail, failReason, model.LoginTypeLogin)
+	loginType := uint8(model.LoginTypeLogin)
+	if len(loginTypes) > 0 {
+		loginType = loginTypes[0]
+	}
+	loginLog := s.buildLoginLog(0, username, "", "", "", time.Time{}, logInfo, model.LoginStatusFail, failReason, loginType)
+	if s.loginLogDB != nil {
+		loginLog.SetDB(s.loginLogDB)
+	}
 	if enqueueLoginLogAsync(loginLog) {
 		return
 	}
@@ -87,6 +92,7 @@ func (s *LoginService) calculateTokenHash(accessToken string) string {
 	return hex.EncodeToString(hashBytes[:])
 }
 
+// LogLoginFailureHandleError 记录更新登录失败状态时产生的异常及关联账号。
 func (s *LoginService) LogLoginFailureHandleError(username string, err error) {
 	if err == nil || log.Logger == nil {
 		return

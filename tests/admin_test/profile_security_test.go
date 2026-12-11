@@ -28,7 +28,7 @@ func TestProfileSecurityOptionsReturnsCurrentPolicy(t *testing.T) {
 
 func TestProfileSecurityRejectsInvalidRequestsBeforeSendingOrChangingPhone(t *testing.T) {
 	for _, tc := range []struct{ name, path, body string }{
-		{"invalid OTP purpose", "/admin/v1/admin-user/profile-security/send-code", `{"purpose":"login","current_password":"123456"}`},
+		{"invalid OTP purpose", "/admin/v1/admin-user/profile-security/send-code", `{"purpose":3,"current_password":"123456"}`},
 		{"phone without password", "/admin/v1/admin-user/change-phone", `{"country_code":"86","phone_number":"13800138000"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

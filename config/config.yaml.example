@@ -3,18 +3,11 @@ app:
   app_env: local                # 同一部署的 service/worker/cron 必须一致，用于隔离内部 Redis 通道
   debug: true
   max_request_body_mb: 16       # 普通 API 请求体上限（MB），默认 16
+  request_body_read_timeout: 30s # 普通 API 读取整个请求体的时限
+  upload_body_read_timeout: 5m   # 本地上传读取整个 multipart 请求体的时限
   max_upload_body_mb: 256       # 本地 multipart 整个请求体上限（MB），包含全部文件和表单字段；不替代 storage.max_file_size_mb 单文件限制
   language: zh_CN
 #  allow_degraded_startup: false   # service 启动时依赖初始化失败是否继续启动；仅建议在需要”先起服务再排障”场景开启
-#  enable_reset_system_cron: false # 高风险：首次同步 reset-system-data 的默认状态；已有任务须通过 task_definitions.status 启停
-  # 速率限制（全局限流，基于 IP 的内存令牌桶，单实例保护；多 API 实例不共享计数）
-#  rate_limit_enabled: true        # 是否启用全局限流，默认开启
-#  rate_limit_rps: 20              # 每 IP 每秒允许的请求数，默认 20
-#  rate_limit_burst: 40            # 每 IP 突发请求上限，默认 40
-  # 登录接口专项限流（比全局限流更严格，可单独关闭）
-#  login_rate_limit_enabled: true  # 是否启用登录接口限流，默认开启
-#  login_rate_limit_rps: 1         # 登录接口每 IP 每秒允许的请求数，默认 1
-#  login_rate_limit_burst: 5       # 登录接口每 IP 突发请求上限，默认 5
 #  watch_config: false
 #  base_path: ""
 #  base_url: "https://example.com"  # 文件访问的基础URL，用于拼接本地文件访问地址
@@ -45,7 +38,7 @@ app:
 #    - "Content-Type"
 #    - "Authorization"
 #    - "X-Requested-With"
-#  cors_expose_headers:             # 暴露的响应头，使用 ["*"] 表示暴露所有响应头
+#  cors_expose_headers:             # 暴露的响应头，限流头自动加入，无凭证请求可使用 ["*"]
 #    - "Content-Length"
 #    - "X-Request-Id"
 #  cors_max_age: 43200              # 预检请求缓存时间（秒），默认 43200（12小时）
@@ -70,12 +63,16 @@ mysql:
   username: root
   password: root1234
   charset: utf8mb4
-  table_prefix: ""
+  table_prefix: "" # 业务表名固定，不同部署需使用独立数据库
   max_idle_conns: 10
   max_open_conns: 100
   max_lifetime: 3600s
+mongodb:
+  enable: false
+  uri: ${MONGODB_URI}             # 例如 mongodb://127.0.0.1:27017
+  database: gin_layout            # 业务库名，连接配置在重启后生效
 cache:
-  driver: memory                 # memory=进程内缓存，redis=共享缓存，切换驱动需重启
+  driver: memory                 # 业务缓存与 HTTP 限流共用驱动，memory=进程内，redis=跨实例共享，切换后需重启
 redis:
   enable: false
   host: 127.0.0.1
@@ -107,7 +104,8 @@ queue:
   audit_fallback_flush_interval_ms: 1000  # 批量 INSERT 最长等待间隔（毫秒）
   audit_sample_get_keep_every: 10         # 仅未关联登录用户的低风险成功只读请求保留 1/N；已认证请求始终保留
 logger:
-  # 日志输出默认为文件，stderr 可选
+  # 同一日志文件由一个进程轮转；其他进程占用时改用 stderr
+  # 并行运行的实例可配置独立 file_name，或统一使用 stderr 交给部署环境采集
   output: file
   default_division: time
   file_name: gin-layout.sys.log

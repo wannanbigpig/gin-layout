@@ -1,15 +1,21 @@
 package admin_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	"github.com/wannanbigpig/gin-layout/internal/service/todo"
 )
 
 func TestPersonalTodoWriteFlowWithConfiguredMySQL(t *testing.T) {
@@ -45,7 +51,7 @@ func TestPersonalTodoWriteFlowWithConfiguredMySQL(t *testing.T) {
 
 	listResp := getRequest("/admin/v1/todo/list", &url.Values{
 		"keyword":  {"接口测试待办"},
-		"priority": {model.TodoPriorityHigh},
+		"priority": {strconv.Itoa(int(model.TodoPriorityHigh))},
 		"page":     {"1"},
 		"per_page": {"20"},
 	})
@@ -84,6 +90,63 @@ func TestPersonalTodoWriteFlowWithConfiguredMySQL(t *testing.T) {
 		t.Fatalf("验证个人待办删除状态失败: %v", err)
 	}
 	assert.Zero(t, activeCount)
+}
+
+func TestTodoDeleteChecksExactSourceAndSerializes(t *testing.T) {
+	requireWritableDB(t)
+	db, err := model.GetDB()
+	require.NoError(t, err)
+	manual := model.UserTodo{AssigneeID: 1, SourceType: model.TodoSourceManual, SourceKey: uniqueCompactTestName("todo-manual"), Title: "允许删除"}
+	legacy := model.UserTodo{AssigneeID: 1, SourceType: "MANUAL", SourceKey: uniqueCompactTestName("todo-legacy"), Title: "不允许删除"}
+	require.NoError(t, db.Create(&manual).Error)
+	require.NoError(t, db.Create(&legacy).Error)
+	t.Cleanup(func() {
+		assert.NoError(t, db.Unscoped().Delete(&model.UserTodo{}, []uint{manual.ID, legacy.ID}).Error)
+	})
+	legacyPayload := mustJSONBody(t, map[string]any{"id": legacy.ID})
+	require.Equal(t, e.InvalidParameter, decodeResult(t, postRequest("/admin/v1/todo/delete", &legacyPayload)).Code)
+	require.NoError(t, db.First(&legacy, legacy.ID).Error)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	first := db.WithContext(ctx).Begin()
+	require.NoError(t, first.Error)
+	defer first.Rollback()
+	require.NoError(t, todo.NewServiceWithDB(first).DeleteManual(ctx, 1, manual.ID))
+
+	checked := make(chan struct{}, 1)
+	const callback = "test:observe_todo_delete"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "user_todos" {
+			select {
+			case checked <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Update().Remove(callback)) })
+	done := make(chan error, 1)
+	go func() { done <- todo.NewServiceWithDB(db).DeleteManual(ctx, 1, manual.ID) }()
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal("并发请求未进入待办删除")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("首次删除尚未提交时，并发请求已返回: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	require.NoError(t, first.Commit().Error)
+	select {
+	case err := <-done:
+		var businessErr *e.BusinessError
+		require.ErrorAs(t, err, &businessErr)
+		require.Equal(t, e.NotFound, businessErr.GetCode())
+	case <-ctx.Done():
+		t.Fatal("首次删除提交后，并发请求未返回")
+	}
+	require.ErrorIs(t, db.First(&manual, manual.ID).Error, gorm.ErrRecordNotFound)
 }
 
 func TestTodoReminderPreferenceFlowWithConfiguredMySQL(t *testing.T) {

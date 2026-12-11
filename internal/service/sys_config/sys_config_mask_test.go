@@ -9,6 +9,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestMaskSensitiveValues 验证普通配置保留原值，敏感配置替换为掩码。
 func TestMaskSensitiveValues(t *testing.T) {
 	service := NewSysConfigService()
 	configs := []*model.SysConfig{
@@ -34,6 +35,7 @@ func TestMaskSensitiveValues(t *testing.T) {
 	}
 }
 
+// TestSysConfigDetailResourceMasksSensitiveConfigValue 验证敏感配置的详情响应只展示掩码。
 func TestSysConfigDetailResourceMasksSensitiveConfigValue(t *testing.T) {
 	config := &model.SysConfig{
 		ConfigKey:   "audit.sensitive_fields",
@@ -49,6 +51,7 @@ func TestSysConfigDetailResourceMasksSensitiveConfigValue(t *testing.T) {
 	}
 }
 
+// TestDedicatedManagedConfigCannotUseGenericMutation 验证专属管理页的配置禁止从通用入口修改，普通配置仍可编辑。
 func TestDedicatedManagedConfigCannotUseGenericMutation(t *testing.T) {
 	config := &model.SysConfig{
 		IsSystem:  1,
@@ -71,6 +74,7 @@ func TestDedicatedManagedConfigCannotUseGenericMutation(t *testing.T) {
 	}
 }
 
+// TestMaskedAuditRequestBodyMasksSensitiveConfigValue 验证敏感配置的审计请求体遮盖真实值，并保留可见性和管理页字段。
 func TestMaskedAuditRequestBodyMasksSensitiveConfigValue(t *testing.T) {
 	isSensitive := uint8(1)
 	isVisible := uint8(0)
@@ -103,6 +107,7 @@ func TestMaskedAuditRequestBodyMasksSensitiveConfigValue(t *testing.T) {
 	}
 }
 
+// TestMaskedAuditRequestBodySkipsNonSensitiveConfig 验证普通配置沿用原审计请求体。
 func TestMaskedAuditRequestBodySkipsNonSensitiveConfig(t *testing.T) {
 	isSensitive := uint8(0)
 	raw := NewSysConfigService().MaskedAuditRequestBody(0, &form.SysConfigPayload{
@@ -116,6 +121,7 @@ func TestMaskedAuditRequestBodySkipsNonSensitiveConfig(t *testing.T) {
 	}
 }
 
+// TestResolveMutationConfigValueKeepsSensitiveValueForMaskedPlaceholder 验证编辑敏感配置时回传掩码会保留原有值。
 func TestResolveMutationConfigValueKeepsSensitiveValueForMaskedPlaceholder(t *testing.T) {
 	existing := &model.SysConfig{
 		ConfigValue: "real-secret",
@@ -130,6 +136,7 @@ func TestResolveMutationConfigValueKeepsSensitiveValueForMaskedPlaceholder(t *te
 	}
 }
 
+// TestResolveMutationConfigValueUsesIncomingValueWhenChanged 验证提交新的敏感配置值时采用新值。
 func TestResolveMutationConfigValueUsesIncomingValueWhenChanged(t *testing.T) {
 	existing := &model.SysConfig{
 		ConfigValue: "real-secret",
@@ -144,6 +151,7 @@ func TestResolveMutationConfigValueUsesIncomingValueWhenChanged(t *testing.T) {
 	}
 }
 
+// TestResolveMutationConfigValuePreservesStringWhitespace 验证字符串配置保存时保留首尾空格。
 func TestResolveMutationConfigValuePreservesStringWhitespace(t *testing.T) {
 	got := resolveMutationConfigValue(&model.SysConfig{}, "  display value  ")
 
@@ -152,6 +160,7 @@ func TestResolveMutationConfigValuePreservesStringWhitespace(t *testing.T) {
 	}
 }
 
+// TestBuildSysConfigDiffIncludesVisibilityFields 验证配置审计差异包含可见性与所属管理页的变更。
 func TestBuildSysConfigDiffIncludesVisibilityFields(t *testing.T) {
 	before := map[string]any{
 		"config_key":       "audit.sensitive_fields",
@@ -189,6 +198,7 @@ func TestBuildSysConfigDiffIncludesVisibilityFields(t *testing.T) {
 	}
 }
 
+// TestBuildSysConfigDiffRecordsSensitiveChangeWithoutValue 验证敏感值变更留下审计标记，并隐藏值本身。
 func TestBuildSysConfigDiffRecordsSensitiveChangeWithoutValue(t *testing.T) {
 	before := map[string]any{
 		"config_value":            maskedConfigValue,

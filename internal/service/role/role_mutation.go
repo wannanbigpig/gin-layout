@@ -8,8 +8,8 @@ import (
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
+	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
@@ -23,21 +23,20 @@ type roleMutation struct {
 	Code        string // 角色编码，新增时为空则自动生成
 	Name        string // 角色名称
 	Description string // 角色描述
-	Status      uint8  // 角色状态
+	Status      uint8  // 角色状态，0=禁用，1=启用
 	Sort        uint   // 排序权重
 	MenuList    []uint // 关联的菜单 ID 列表
-	DataScope   uint8  // 数据权限范围:1全部,2本部门及子级,3本部门,4仅本人,5自定义部门
+	DataScope   uint8  // 数据权限范围，1=全部，2=本部门及子部门，3=本部门，4=仅本人，5=自定义部门
 	DeptIds     []uint // 自定义部门 ID 列表（仅 DataScope=5 时有效）
 }
 
 // applyRoleMutation 执行角色变更操作（新增/更新）。
 // 处理逻辑：
 // 1. 验证角色是否存在（更新时）
-// 2. 检查受保护角色（系统默认角色不可修改）
-// 3. 填充角色基础字段
-// 4. 验证菜单列表
-// 5. 事务保存：角色数据、菜单关联、同步受影响用户权限
-// 6. 同步受影响角色的用户权限缓存
+// 2. 填充角色基础字段
+// 3. 验证菜单列表
+// 4. 事务保存：角色数据、菜单关联、同步受影响用户权限
+// 5. 同步受影响角色的用户权限缓存
 func (s *RoleService) applyRoleMutation(params *roleMutation) error {
 	role := model.NewRole()
 	trimmedCode := strings.TrimSpace(params.Code)
@@ -85,6 +84,13 @@ func (s *RoleService) applyRoleMutation(params *roleMutation) error {
 	coordinator := access.NewPermissionSyncCoordinator()
 	var affectedUserIDs []uint
 	if err := coordinator.RunAfterCommitWithCode(db, e.FAILURE, func(tx *gorm.DB) error {
+		menuModel := model.NewMenu()
+		menuModel.SetDB(tx)
+		currentMenus, menuErr := model.VerifyExistingIDs(menuModel, menuList)
+		if menuErr != nil {
+			return menuErr
+		}
+		menuList = currentMenus
 		var err error
 		var effectiveDataScope uint8
 		if params.Id == 0 {
@@ -92,23 +98,19 @@ func (s *RoleService) applyRoleMutation(params *roleMutation) error {
 			err = service.CreateWithExplicitFields(tx, role, map[string]any{"status": role.Status})
 			effectiveDataScope = role.DataScope
 		} else {
-			var lockedRole model.Role
-			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ? AND deleted_at = 0", params.Id).
-				First(&lockedRole).Error
+			// 角色变更共用权限版本行锁，在锁内读取当前的数据范围。
+			var currentRole model.Role
+			err = tx.Where("id = ? AND deleted_at = 0", params.Id).First(&currentRole).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return e.NewBusinessError(e.RoleNotFound)
 			}
 			if err != nil {
 				return err
 			}
-			if lockedRole.ID == 0 {
+			if currentRole.ID == 0 {
 				return e.NewBusinessError(e.RoleNotFound)
 			}
-			if access.NewSystemDefaultsService().IsProtectedRole(&lockedRole) {
-				return e.NewBusinessError(e.SuperAdminCannotModify)
-			}
-			role = &lockedRole
+			role = &currentRole
 			effectiveDataScope = resolveRoleDataScope(params.DataScope, role.DataScope)
 			err = tx.Model(&model.Role{}).
 				Where("id = ? AND deleted_at = 0", role.ID).
@@ -142,6 +144,7 @@ func (s *RoleService) applyRoleMutation(params *roleMutation) error {
 	return nil
 }
 
+// roleMutationUpdateFields 根据角色编辑参数及原数据范围构造持久化更新字段。
 func roleMutationUpdateFields(params *roleMutation, fallbackDataScope uint8) map[string]any {
 	return map[string]any{
 		"name":        params.Name,
@@ -152,6 +155,7 @@ func roleMutationUpdateFields(params *roleMutation, fallbackDataScope uint8) map
 	}
 }
 
+// resolveRoleDataScope 依次选取请求数据范围、原数据范围及默认的本部门范围。
 func resolveRoleDataScope(requested, fallback uint8) uint8 {
 	if requested != 0 {
 		return requested
@@ -162,6 +166,7 @@ func resolveRoleDataScope(requested, fallback uint8) uint8 {
 	return access.DataScopeDept
 }
 
+// updateRoleDataScopeDeptForMutation 按本次角色变动更新数据范围的部门关联，编辑时省略范围则保留原关联。
 func (s *RoleService) updateRoleDataScopeDeptForMutation(roleID uint, params *roleMutation, effectiveDataScope uint8, tx *gorm.DB) error {
 	if params.Id > 0 && params.DataScope == 0 {
 		return nil
@@ -169,6 +174,7 @@ func (s *RoleService) updateRoleDataScopeDeptForMutation(roleID uint, params *ro
 	return s.updateRoleDataScopeDept(roleID, effectiveDataScope, params.DeptIds, tx)
 }
 
+// isRoleCodeDuplicateErr 判断数据库错误是否为角色编码唯一约束冲突。
 func isRoleCodeDuplicateErr(err error) bool {
 	if err == nil {
 		return false
@@ -176,10 +182,10 @@ func isRoleCodeDuplicateErr(err error) bool {
 
 	var mysqlErr *mysqlDriver.MySQLError
 	if errors.As(err, &mysqlErr) {
-		return mysqlErr.Number == 1062 && strings.Contains(mysqlErr.Message, "role.uniq_code_deleted_at")
+		return mysqlErr.Number == 1062 && strings.Contains(mysqlErr.Message, "role.uniq_code_active")
 	}
 
-	return strings.Contains(err.Error(), "Duplicate entry") && strings.Contains(err.Error(), "role.uniq_code_deleted_at")
+	return strings.Contains(err.Error(), "Duplicate entry") && strings.Contains(err.Error(), "role.uniq_code_active")
 }
 
 // generateRoleCode 生成短随机角色编码，数据库唯一索引负责最终约束。
@@ -240,13 +246,29 @@ func (s *RoleService) executeDeleteTransaction(role *model.Role, id uint) error 
 	if err != nil {
 		return err
 	}
-	affectedUserIDs, err := access.NewAffectedUsersResolver().Resolve(access.PermissionChangeScope{RoleIDs: []uint{id}})
-	if err != nil {
-		return err
-	}
+	var affectedUserIDs []uint
 	coordinator := access.NewPermissionSyncCoordinator()
-	err = access.RunInTransaction(db, func(tx *gorm.DB) error {
+	err = access.RunPermissionTransaction(db, func(tx *gorm.DB) error {
 		role.SetDB(tx)
+		if err := tx.First(role, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return e.NewBusinessError(e.RoleNotFound)
+			}
+			return err
+		}
+		adminUserRoleMap := model.NewAdminUserRoleMap()
+		adminUserRoleMap.SetDB(tx)
+		rootBindings, err := adminUserRoleMap.CountByCondition("uid = ? AND role_id = ?", global.SuperAdminId, id)
+		if err != nil {
+			return err
+		}
+		if rootBindings > 0 {
+			return e.NewBusinessError(e.SuperAdminMustKeepRole)
+		}
+		affectedUserIDs, err = access.NewAffectedUsersResolver().Resolve(access.PermissionChangeScope{RoleIDs: []uint{id}}, tx)
+		if err != nil {
+			return err
+		}
 
 		// 删除角色关联的所有菜单
 		roleMenuMap := model.NewRoleMenuMap()
@@ -254,14 +276,15 @@ func (s *RoleService) executeDeleteTransaction(role *model.Role, id uint) error 
 		if err := roleMenuMap.DeleteWhere("role_id = ?", id); err != nil {
 			return err
 		}
-		adminUserRoleMap := model.NewAdminUserRoleMap()
-		adminUserRoleMap.SetDB(tx)
 		if err := adminUserRoleMap.DeleteWhere("role_id = ?", id); err != nil {
 			return err
 		}
 		deptRoleMap := model.NewDeptRoleMap()
 		deptRoleMap.SetDB(tx)
 		if err := deptRoleMap.DeleteWhere("role_id = ?", id); err != nil {
+			return err
+		}
+		if err := tx.Where("role_id = ?", id).Delete(&model.PositionRoleMap{}).Error; err != nil {
 			return err
 		}
 		// 删除角色自定义数据权限部门关联
@@ -346,6 +369,7 @@ func (s *RoleService) updateRoleDataScopeDept(roleId uint, dataScope uint8, dept
 	return nil
 }
 
+// existingDepartmentIDs 从传入的部门 ID 中筛出数据库中存在的部门。
 func existingDepartmentIDs(db *gorm.DB, deptIds []uint) ([]uint, error) {
 	if len(deptIds) == 0 {
 		return deptIds, nil

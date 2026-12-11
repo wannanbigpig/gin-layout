@@ -1,5 +1,27 @@
 BEGIN;
 
+-- 清理 AI 默认项再删除供应商配置。
+DROP TABLE IF EXISTS `ai_provider_default`;
+DROP TABLE IF EXISTS `ai_provider`;
+
+-- 先移除流转实例，再移除不可变版本及流程模板。
+DROP TABLE IF EXISTS `work_order_event`;
+DROP TABLE IF EXISTS `work_order_step`;
+DROP TABLE IF EXISTS `work_order`;
+DROP TABLE IF EXISTS `workflow_version`;
+DROP TABLE IF EXISTS `workflow`;
+
+-- 先删除依赖文章、岗位与部门成员关系的表
+DROP TABLE IF EXISTS `article_event`;
+DROP TABLE IF EXISTS `article_revision_department`;
+DROP TABLE IF EXISTS `article_revision`;
+DROP TABLE IF EXISTS `article`;
+DROP TABLE IF EXISTS `article_category`;
+DROP TABLE IF EXISTS `tag`;
+DROP TABLE IF EXISTS `admin_user_position_map`;
+DROP TABLE IF EXISTS `position_role_map`;
+DROP TABLE IF EXISTS `position`;
+
 -- 删除系统参数与字典相关表
 DROP TABLE IF EXISTS `sys_dict_item_i18n`;
 DROP TABLE IF EXISTS `sys_dict_type_i18n`;
@@ -14,6 +36,7 @@ DROP TABLE IF EXISTS `daily_request_stats`;
 DROP TABLE IF EXISTS `sms_deliveries`;
 DROP TABLE IF EXISTS `notification_preferences`;
 DROP TABLE IF EXISTS `user_todos`;
+DROP TABLE IF EXISTS `user_todo_groups`;
 DROP TABLE IF EXISTS `sys_messages`;
 DROP TABLE IF EXISTS `sys_export_records`;
 -- 删除任务中心相关表
@@ -60,11 +83,13 @@ DROP TABLE IF EXISTS `login_security_state`;
 DROP TABLE IF EXISTS `admin_login_logs`;
 -- 删除casbin规则表
 DROP TABLE IF EXISTS `casbin_rule`;
+DROP TABLE IF EXISTS `permission_policy_versions`;
 -- 删除文件上传表
 DROP TABLE IF EXISTS `upload_file_references`;
 DROP TABLE IF EXISTS `upload_file_folders`;
 DROP TABLE IF EXISTS `upload_files`;
 DROP TABLE IF EXISTS `upload_sessions`;
 DROP TABLE IF EXISTS `upload_file_objects`;
+DROP TABLE IF EXISTS `file_object_deletions`;
 
 COMMIT;

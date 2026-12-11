@@ -7,6 +7,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestParseAncestorIDs 验证解析父级路径时忽略根占位符 0 并保留祖先顺序。
 func TestParseAncestorIDs(t *testing.T) {
 	got := parseAncestorIDs("0,2,7")
 	if len(got) != 2 || got[0] != 2 || got[1] != 7 {
@@ -14,6 +15,7 @@ func TestParseAncestorIDs(t *testing.T) {
 	}
 }
 
+// TestIsRealRoleMenu 验证可授权节点只包含需要权限的按钮和叶子页面，排除展示目录、父页和登录可见菜单。
 func TestIsRealRoleMenu(t *testing.T) {
 	descendants := map[uint]struct{}{
 		7: {},
@@ -40,6 +42,7 @@ func TestIsRealRoleMenu(t *testing.T) {
 	}
 }
 
+// TestRoleMenuRuleSetNormalizeKeepsOnlyRealMenuIDs 验证保存角色菜单前过滤不可授权节点并去除重复 ID。
 func TestRoleMenuRuleSetNormalizeKeepsOnlyRealMenuIDs(t *testing.T) {
 	rules := &roleMenuRuleSet{
 		realMenuIDs: map[uint]struct{}{

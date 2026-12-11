@@ -7,6 +7,7 @@ import (
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	"github.com/wannanbigpig/gin-layout/internal/service"
+	"github.com/wannanbigpig/gin-layout/internal/service/notification"
 )
 
 func TestIsFinalExportAttempt(t *testing.T) {
@@ -140,11 +141,11 @@ func (s *stubExportLifecycle) CompletedRecordForTaskRun(context.Context, uint) (
 	return s.completedRecord, s.completedErr
 }
 
-func (s *stubExportLifecycle) MarkFailed(context.Context, uint, error, ...string) error {
+func (s *stubExportLifecycle) MarkFailed(context.Context, uint, uint8, error, ...string) error {
 	return nil
 }
 
-func (s *stubExportLifecycle) MarkPendingForRetry(context.Context, uint, error, ...string) error {
+func (s *stubExportLifecycle) MarkRetrying(context.Context, uint, error, ...string) error {
 	return nil
 }
 
@@ -156,4 +157,32 @@ type stubGeneratedFileCleaner struct {
 func (s *stubGeneratedFileCleaner) Destroy(id uint) error {
 	s.destroyedIDs = append(s.destroyedIDs, id)
 	return s.err
+}
+
+func TestRunningProgressNotificationStaysBelowCompletion(t *testing.T) {
+	var delivered notification.Event
+	notifier := notification.NewServiceWithDeps(notification.ServiceDeps{
+		BroadcastFn: func(event notification.Event) { delivered = event },
+		PublishFn:   func(context.Context, notification.Event) error { return nil },
+	})
+	for _, test := range []struct {
+		processed, total, expectedCount uint64
+		percent                         uint8
+	}{
+		{0, 0, 0, 0},
+		{25, 50, 25, 50},
+		{50, 50, 50, 99},
+		{55, 50, 50, 99},
+	} {
+		err := updateExportProgress(context.Background(), service.NewExportCenterService(), notifier,
+			1, model.ExportSceneFileList, "export", 0, test.processed, test.total, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delivered.Data["progress"] != test.percent ||
+			delivered.Data["processed_count"] != test.expectedCount ||
+			delivered.Data["total_count"] != test.total {
+			t.Fatalf("unexpected progress for %+v: %+v", test, delivered)
+		}
+	}
 }

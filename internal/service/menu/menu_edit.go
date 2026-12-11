@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
@@ -74,27 +76,27 @@ func (s *MenuService) Update(params *form.UpdateMenu, _ string) error {
 
 // menuMutation 菜单变更参数，用于封装新增/更新菜单的请求数据。
 type menuMutation struct {
-	Id              uint   // 菜单 ID，0 表示新增
-	Icon            string // 图标
-	TitleI18n       map[string]string
-	Code            string  // 权限标识
-	Path            string  // 路径
-	Name            string  // 路由名称
-	AnimateEnter    string  // 进入动画
-	AnimateLeave    string  // 离开动画
-	AnimateDuration float32 // 动画时长
-	IsShow          uint8   // 是否显示
-	IsAuth          uint8   // 是否鉴权
-	IsNewWindow     uint8   // 是否新窗口打开
-	Sort            uint    // 排序权重
-	Type            uint8   // 菜单类型（目录/菜单/按钮）
-	Pid             uint    // 父菜单 ID
-	Description     string  // 描述
-	ApiList         []uint  // 关联的 API ID 列表
-	ComponentKey    string  // 组件路径
-	Status          uint8   // 状态
-	Redirect        string  // 重定向路径
-	IsExternalLinks uint8   // 是否外链
+	Id              uint              // 菜单 ID，0 表示新增
+	Icon            string            // 图标
+	TitleI18n       map[string]string // 按语言覆盖菜单标题，zh-CN、en-US 至少填写一种
+	Code            string            // 权限标识
+	Path            string            // 路径
+	Name            string            // 路由名称
+	AnimateEnter    string            // 进入动画
+	AnimateLeave    string            // 离开动画
+	AnimateDuration float32           // 动画时长
+	IsShow          uint8             // 导航可见性，0=隐藏，1=显示
+	IsAuth          uint8             // 授权要求，0=登录可见的基础节点，1=需角色授权
+	IsNewWindow     uint8             // 打开方式，0=当前窗口，1=新窗口
+	Sort            uint              // 排序权重
+	Type            uint8             // 节点类型，1=目录，2=菜单，3=按钮
+	Pid             uint              // 上级菜单 ID，0=顶层节点
+	Description     string            // 描述
+	ApiList         []uint            // 关联的 API ID 列表
+	ComponentKey    string            // 组件路径
+	Status          uint8             // 菜单状态，0=禁用，1=启用
+	Redirect        string            // 重定向路径
+	IsExternalLinks uint8             // 链接类型，0=站内路由，1=外部链接
 }
 
 // menuEditContext 菜单编辑上下文，保存更新前的状态用于级联判断。
@@ -105,14 +107,7 @@ type menuEditContext struct {
 	excludeId      uint   // 排除的当前菜单 ID
 }
 
-// applyMenuMutation 执行菜单变更操作（新增/更新）。
-// 处理逻辑：
-// 1. 验证菜单是否存在（更新时）
-// 2. 构建树形层级（pids, level, full_path）
-// 3. 检查层级深度
-// 4. 填充菜单字段
-// 5. 验证 API 列表
-// 6. 事务保存：带行锁验证唯一字段、菜单数据、级联更新子菜单、更新子菜单数量、同步菜单权限
+// applyMenuMutation 记录更新开始时的菜单位置，规范化请求后交给权限事务保存。
 func (s *MenuService) applyMenuMutation(params *menuMutation) (*model.Menu, error) {
 	menu := model.NewMenu()
 	editContext := &menuEditContext{originPids: menuRootPid}
@@ -132,22 +127,19 @@ func (s *MenuService) applyMenuMutation(params *menuMutation) (*model.Menu, erro
 		editContext.excludeId = params.Id
 	}
 
-	// 1) 规范化标题输入
 	if err := s.normalizeMenuTitles(params); err != nil {
 		return nil, err
 	}
-	// 2) 构建树形层级并验证合法性
-	if err := s.resolveMenuHierarchy(menu, params); err != nil {
+
+	if err := s.executeEditTransaction(menu, params, editContext); err != nil {
 		return nil, err
 	}
-	// 3) 检查层级深度
-	if menu.Level > maxMenuLevel {
-		return nil, e.NewBusinessError(e.MaxMenuDepth)
-	}
+	return menu, nil
+}
 
-	// 4) 填充字段
+// applyMenuFields 把请求中的可编辑字段赋给已在事务内确认层级的菜单。
+func applyMenuFields(menu *model.Menu, params *menuMutation) {
 	menu.Icon = params.Icon
-	menu.Pid = params.Pid
 	menu.Code = params.Code
 	menu.Path = params.Path
 	menu.Name = params.Name
@@ -167,21 +159,6 @@ func (s *MenuService) applyMenuMutation(params *menuMutation) (*model.Menu, erro
 	if params.Type == model.BUTTON {
 		menu.FullPath = ""
 	}
-
-	// 5) 规范化关联 API 列表（仅保留有效且去重后的 ID）
-	if len(params.ApiList) > 0 {
-		apis, err := model.NewApi().FindByIds(params.ApiList)
-		if err != nil {
-			return nil, err
-		}
-		params.ApiList = lo.Map(apis, func(api model.Api, _ int) uint { return api.ID })
-	}
-
-	// 6) 持久化及事务后处理（唯一性校验在事务内执行，使用行锁防止并发冲突）
-	if err := s.executeEditTransaction(menu, params, editContext); err != nil {
-		return nil, err
-	}
-	return menu, nil
 }
 
 // normalizeMenuTitles 规范化菜单标题输入，要求中英至少一种语言非空。
@@ -189,10 +166,13 @@ func (s *MenuService) normalizeMenuTitles(params *menuMutation) error {
 	normalized := make(map[string]string, len(params.TitleI18n))
 	for locale, title := range params.TitleI18n {
 		normalizedLocale := i18n.NormalizeLocale(locale)
-		if !isSupportedMenuLocale(normalizedLocale) {
+		if normalizedLocale != i18n.LocaleZhCN && normalizedLocale != i18n.LocaleEnUS {
 			return e.NewBusinessError(e.InvalidParameter)
 		}
 		trimmedTitle := strings.TrimSpace(title)
+		if utf8.RuneCountInString(trimmedTitle) > 60 {
+			return e.NewBusinessError(e.InvalidParameter, "菜单标题不能超过60个字符")
+		}
 		if trimmedTitle == "" {
 			continue
 		}
@@ -208,17 +188,8 @@ func (s *MenuService) normalizeMenuTitles(params *menuMutation) error {
 	return nil
 }
 
-func isSupportedMenuLocale(locale string) bool {
-	return locale == i18n.LocaleZhCN || locale == i18n.LocaleEnUS
-}
-
-// resolveMenuHierarchy 统一处理菜单层级、父级合法性和 full_path 计算，避免主流程在多个小函数间跳转。
-// 处理逻辑：
-// 1. 判断是否需要更新父级信息（pid 变更或 path 变更）
-// 2. 验证父菜单是否存在且不是按钮类型
-// 3. 检测环路
-// 4. 计算新的 level、pids、full_path
-func (s *MenuService) resolveMenuHierarchy(menu *model.Menu, params *menuMutation) error {
+// resolveMenuHierarchy 在权限事务内根据当前父链校验环路，并计算菜单的层级与完整路径。
+func (s *MenuService) resolveMenuHierarchy(tx *gorm.DB, menu *model.Menu, params *menuMutation) error {
 	needRefreshByParent := (params.Pid > 0 && params.Pid != menu.Pid) ||
 		(params.Pid > 0 && params.Path != menu.Path)
 	if !needRefreshByParent {
@@ -233,8 +204,8 @@ func (s *MenuService) resolveMenuHierarchy(menu *model.Menu, params *menuMutatio
 	}
 
 	// 验证父菜单是否存在
-	parentMenu := model.NewMenu()
-	if err := parentMenu.GetById(params.Pid); err != nil {
+	var parentMenu model.Menu
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&parentMenu, params.Pid).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return e.NewBusinessError(e.ParentMenuNotExists)
 		}
@@ -288,16 +259,14 @@ func (s *MenuService) buildFullPath(path, parentPath string, menuType uint8) str
 	return parentPath + path
 }
 
-// validateUniqueFields 验证菜单唯一字段：code、name、full_path。
-// 使用行锁（FOR UPDATE）防止并发事务同时通过校验导致重复数据。
-// 必须在事务内调用，tx 为当前事务的数据库连接。
+// validateUniqueFields 按原顺序检查菜单的 code、name、full_path，写入时由唯一索引处理并发冲突。
 func (s *MenuService) validateUniqueFields(tx *gorm.DB, menu *model.Menu, params *menuMutation, excludeId uint) error {
 	checkModel := model.NewMenu()
 	checkModel.SetDB(tx)
 
 	// 验证 code 唯一性
 	if params.Code != "" {
-		codeExists, err := checkModel.ExistsWithLockExcludeId("code", params.Code, excludeId)
+		codeExists, err := checkModel.ExistsExcludeId("code", params.Code, excludeId)
 		if err != nil {
 			return err
 		}
@@ -308,7 +277,7 @@ func (s *MenuService) validateUniqueFields(tx *gorm.DB, menu *model.Menu, params
 
 	// 验证 name 唯一性
 	if params.Name != "" {
-		nameExists, err := checkModel.ExistsWithLockExcludeId("name", params.Name, excludeId)
+		nameExists, err := checkModel.ExistsExcludeId("name", params.Name, excludeId)
 		if err != nil {
 			return err
 		}
@@ -319,7 +288,7 @@ func (s *MenuService) validateUniqueFields(tx *gorm.DB, menu *model.Menu, params
 
 	// 验证 full_path 唯一性（按钮类型除外）
 	if params.Type != model.BUTTON && menu.Path != "" {
-		pathExists, err := checkModel.ExistsWithLockExcludeId("full_path", menu.FullPath, excludeId)
+		pathExists, err := checkModel.ExistsExcludeId("full_path", menu.FullPath, excludeId)
 		if err != nil {
 			return err
 		}
@@ -332,7 +301,7 @@ func (s *MenuService) validateUniqueFields(tx *gorm.DB, menu *model.Menu, params
 
 // executeEditTransaction 执行菜单编辑事务。
 // 处理逻辑：
-// 1. 带行锁验证唯一字段（code, name, full_path），防止并发插入导致重复
+// 1. 在权限事务内检查当前菜单层级和唯一字段
 // 2. 保存菜单数据
 // 3. 级联更新子菜单的 level、pids、full_path
 // 4. 更新原父菜单和新父菜单的子菜单数量
@@ -346,17 +315,56 @@ func (s *MenuService) executeEditTransaction(menu *model.Menu, params *menuMutat
 
 	coordinator := access.NewPermissionSyncCoordinator()
 	err = coordinator.RunAfterCommitWithCode(db, e.FAILURE, func(tx *gorm.DB) error {
-		// 带行锁验证唯一字段，防止并发插入导致重复数据
+		if params.Id > 0 {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(menu, params.Id).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return e.NewBusinessError(e.MenuNotFound)
+				}
+				return err
+			}
+			// 同一节点已被并发移动时拒绝旧请求，避免把它挂回原父节点。
+			if menu.Pid != editContext.originPid || menu.Pids != editContext.originPids || menu.FullPath != editContext.originFullPath {
+				return e.NewBusinessError(e.InvalidParameter, "菜单层级已变更，请刷新后重试")
+			}
+			if params.Type == model.BUTTON && menu.Type != model.BUTTON {
+				// 挂入子节点也持有权限版本行锁，事务内看到的子节点关系在提交前保持稳定。
+				var children []uint
+				if err := tx.Model(&model.Menu{}).
+					Where("pid = ?", menu.ID).Limit(1).Pluck("id", &children).Error; err != nil {
+					return err
+				}
+				if len(children) > 0 {
+					return e.NewBusinessError(e.ParentMenuTypeInvalid)
+				}
+			}
+		}
+		// 拿到权限版本锁后再读取目标父链，串行化交叉移动以及父节点改名。
+		if err := s.resolveMenuHierarchy(tx, menu, params); err != nil {
+			return err
+		}
+		if menu.Level > maxMenuLevel {
+			return e.NewBusinessError(e.MaxMenuDepth)
+		}
+		if utf8.RuneCountInString(menu.FullPath) > 255 {
+			return e.NewBusinessError(e.InvalidParameter, "菜单完整路径不能超过255个字符")
+		}
+		applyMenuFields(menu, params)
 		if err := s.validateUniqueFields(tx, menu, params, editContext.excludeId); err != nil {
 			return err
 		}
-		// 保存菜单数据
-		menu.SetDB(tx)
-		if err := menu.Save(); err != nil {
-			if businessErr := menuUniqueConstraintBusinessError(err); businessErr != nil {
+		var writeErr error
+		if params.Id == 0 {
+			writeErr = tx.Create(menu).Error
+		} else {
+			// 子节点数量由子节点的编辑事务维护，菜单编辑只写请求字段和层级。
+			writeErr = tx.Model(menu).Select("icon", "code", "path", "full_path", "is_show", "is_new_window", "sort", "type", "pid", "level", "pids",
+				"description", "is_auth", "is_external_links", "name", "component_key", "animate_enter", "animate_leave", "animate_duration", "status", "redirect").Updates(menu).Error
+		}
+		if writeErr != nil {
+			if businessErr := menuUniqueConstraintBusinessError(writeErr); businessErr != nil {
 				return businessErr
 			}
-			return err
+			return writeErr
 		}
 		if err := model.NewMenuI18n().UpsertMenuTitles(menu.ID, params.TitleI18n, tx); err != nil {
 			return err
@@ -369,7 +377,17 @@ func (s *MenuService) executeEditTransaction(menu *model.Menu, params *menuMutat
 			return err
 		}
 		// 更新菜单关联的 API 权限，并在同一事务内同步受影响用户策略。
-		if err := s.updateMenuPermissions(menu, params.ApiList, tx); err != nil {
+		apiIDs := params.ApiList
+		if len(apiIDs) > 0 {
+			apiModel := model.NewApi()
+			apiModel.SetDB(tx)
+			apis, err := apiModel.FindByIds(apiIDs)
+			if err != nil {
+				return err
+			}
+			apiIDs = lo.Map(apis, func(api model.Api, _ int) uint { return api.ID })
+		}
+		if err := s.updateMenuPermissions(menu, apiIDs, tx); err != nil {
 			return err
 		}
 		return coordinator.SyncUsersAffectedByMenus([]uint{menu.ID}, tx)
@@ -377,14 +395,15 @@ func (s *MenuService) executeEditTransaction(menu *model.Menu, params *menuMutat
 	return err
 }
 
+// menuUniqueConstraintBusinessError 识别菜单编码、名称和完整路径的唯一约束冲突，并转换为业务错误。
 func menuUniqueConstraintBusinessError(err error) error {
 	if err == nil {
 		return nil
 	}
 	const (
-		codeKey = "uniq_menu_code_active"
-		nameKey = "uniq_menu_name_active"
-		pathKey = "uniq_menu_full_path_active"
+		codeKey = "uniq_menu_code_active"      // 有效菜单权限标识的唯一索引
+		nameKey = "uniq_menu_name_active"      // 有效菜单路由名称的唯一索引
+		pathKey = "uniq_menu_full_path_active" // 有效菜单完整路径的唯一索引
 	)
 	message := err.Error()
 	var mysqlErr *mysqlDriver.MySQLError
@@ -462,9 +481,15 @@ func (s *MenuService) rebuildMenuDescendants(tx *gorm.DB, parent *model.Menu, ch
 		// 重建子菜单的 pids、level、full_path
 		child.Pids = s.buildPids(parent.Pids, parent.ID)
 		child.Level = parent.Level + 1
+		if child.Level > maxMenuLevel {
+			return e.NewBusinessError(e.MaxMenuDepth)
+		}
 		child.FullPath = s.buildFullPath(child.Path, parent.FullPath, child.Type)
 		if child.Type == model.BUTTON {
 			child.FullPath = ""
+		}
+		if utf8.RuneCountInString(child.FullPath) > 255 {
+			return e.NewBusinessError(e.InvalidParameter, "菜单完整路径不能超过255个字符")
 		}
 		// 批量更新数据库
 		if err := menuModel.UpdateById(child.ID, map[string]any{
@@ -472,6 +497,9 @@ func (s *MenuService) rebuildMenuDescendants(tx *gorm.DB, parent *model.Menu, ch
 			"level":     child.Level,
 			"full_path": child.FullPath,
 		}); err != nil {
+			if businessErr := menuUniqueConstraintBusinessError(err); businessErr != nil {
+				return businessErr
+			}
 			return err
 		}
 		// 递归处理下一级子菜单

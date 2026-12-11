@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -234,5 +235,38 @@ func TestCheckProductionCredentialsAllowsValidPasswords(t *testing.T) {
 
 	if err := checkProductionCredentials(); err != nil {
 		t.Fatalf("expected valid prod credentials to pass, got %v", err)
+	}
+}
+
+func TestStartupAndReloadRejectInvalidConfig(t *testing.T) {
+	previousV := V
+	t.Cleanup(func() { V = previousV })
+	original := GetConfig()
+	for _, tc := range []struct{ name, settings, field string }{
+		{"prefix", "mysql:\n  table_prefix: tenant_", "mysql.table_prefix"},
+		{"charset", "mysql:\n  charset: latin1", "mysql.charset"},
+		{"credentials", "app:\n  app_env: production\nmysql:\n  enable: true\n  password: root", "mysql.password"},
+		{"CORS credentials", "app:\n  cors_origins: ['*']\n  cors_credentials: true", "app.cors_origins"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "config.yaml")
+			raw := "jwt:\n  secret_key: a-32-character-secret-for-config-validation-only\n" + tc.settings + "\n"
+			if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			candidate, err := load(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateConfig(candidate); err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("startup validation: %v", err)
+			}
+			if err := reloadConfigFromWatcher(); err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("reload validation: %v", err)
+			}
+			if GetConfig() != original {
+				t.Fatal("invalid candidate replaced active config")
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// TestErrorCategoryTotalsIncludeCodesOutsideTopTen 验证展示前十个状态码时，各错误类别的总数仍计入其余状态码。
 func TestErrorCategoryTotalsIncludeCodesOutsideTopTen(t *testing.T) {
 	db := newDashboardTestDB(t)
 	now := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
@@ -25,5 +26,17 @@ func TestErrorCategoryTotalsIncludeCodesOutsideTopTen(t *testing.T) {
 	}
 	if got.Categories[0].Count != 12 || got.Categories[1].Count != 24 || got.Categories[2].Count != 36 || got.Total != 72 {
 		t.Fatalf("incomplete category totals: %+v", got)
+	}
+}
+
+func TestStatisticsRangeReportsTrendQueryFailure(t *testing.T) {
+	db := newDashboardTestDB(t)
+	now := time.Now()
+	insertDailyRequestStat(t, db, now, 3, 0)
+	if err := db.Exec("DROP TABLE admin_login_logs").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := buildStatisticsRange(db, now, now, now); err == nil || got != nil {
+		t.Fatalf("trend query failure returned data: %+v, %v", got, err)
 	}
 }

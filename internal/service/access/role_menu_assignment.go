@@ -18,8 +18,9 @@ func NewRoleMenuAssignmentService() *RoleMenuAssignmentService {
 	return &RoleMenuAssignmentService{}
 }
 
+// roleMenuRuleSet 保存可以作为实际授权节点写入角色的菜单 ID。
 type roleMenuRuleSet struct {
-	realMenuIDs map[uint]struct{}
+	realMenuIDs map[uint]struct{} // 可实际写入角色授权关系的菜单节点 ID
 }
 
 // NormalizeMenuIDs 过滤出应写入 role_menu_map 的真实授权菜单。
@@ -45,6 +46,7 @@ func (s *RoleMenuAssignmentService) AllAssignableMenuIDs(tx ...*gorm.DB) ([]uint
 	return ids, nil
 }
 
+// loadRuleSet 从菜单树提取角色可直接授权的节点，供校验和保存时复用。
 func (s *RoleMenuAssignmentService) loadRuleSet(tx ...*gorm.DB) (*roleMenuRuleSet, error) {
 	menuModel := model.NewMenu()
 	if t := FirstTx(tx); t != nil {
@@ -75,6 +77,7 @@ func (s *RoleMenuAssignmentService) loadRuleSet(tx ...*gorm.DB) (*roleMenuRuleSe
 	return &roleMenuRuleSet{realMenuIDs: realMenuIDs}, nil
 }
 
+// normalize 筛出可直接授权的菜单 ID 并去重。
 func (r *roleMenuRuleSet) normalize(menuIDs []uint) []uint {
 	if len(menuIDs) == 0 {
 		return []uint{}
@@ -94,6 +97,7 @@ func (r *roleMenuRuleSet) normalize(menuIDs []uint) []uint {
 	return result
 }
 
+// isRealRoleMenu 判断节点是否为可直接授权的按钮或没有可授权后代的菜单。
 func isRealRoleMenu(info model.RolePermissionMenuInfo, assignableDescendants map[uint]struct{}) bool {
 	if info.Status != global.Yes || info.IsAuth != global.Yes {
 		return false
@@ -109,6 +113,7 @@ func isRealRoleMenu(info model.RolePermissionMenuInfo, assignableDescendants map
 	}
 }
 
+// parseAncestorIDs 从菜单的祖先路径中解析有效的祖先 ID。
 func parseAncestorIDs(pids string) []uint {
 	if pids == "" || pids == "0" {
 		return nil

@@ -210,11 +210,11 @@ create_tarball() {
                 echo "正式构建产物已存在，禁止覆盖：${tarball_name}" >&2
                 return 1
             fi
-            zip -rq "${tarball_name}" dist
+            zip -rq "${tarball_name}" "dist/${os}_${arch}" || return 1
         else
             echo -e "${YELLOW}警告：zip 命令不可用，使用 tar.gz 格式${NC}" >&2
             if [ "$RELEASE_BUILD" = true ] && [ -e "${tarball_name%.zip}.tar.gz" ]; then return 1; fi
-            COPYFILE_DISABLE=1 tar -czf "${tarball_name%.zip}.tar.gz" -C dist .
+            COPYFILE_DISABLE=1 tar -czf "${tarball_name%.zip}.tar.gz" -C dist "./${os}_${arch}" || return 1
             tarball_name="${tarball_name%.zip}.tar.gz"
         fi
     else
@@ -222,7 +222,7 @@ create_tarball() {
             echo "正式构建产物已存在，禁止覆盖：${tarball_name}" >&2
             return 1
         fi
-        COPYFILE_DISABLE=1 tar -czf "${tarball_name}" -C dist .
+        COPYFILE_DISABLE=1 tar -czf "${tarball_name}" -C dist "./${os}_${arch}" || return 1
     fi
 
     cd ..
@@ -230,35 +230,39 @@ create_tarball() {
     echo "TARBALL:${tarball_name}"
 }
 
-# 验证压缩包
+# 校验归档可完整读取，并包含本平台运行所需的二进制和资源。
 verify_tarball() {
     local tarball="$1"
+    local os="$2"
+    local arch="$3"
+    local entries prefix binary required
 
     echo "验证压缩包..."
-
-    # Windows zip 文件验证
+    if [[ ! -s "$tarball" ]]; then
+        echo "压缩包缺失或为空：${tarball}" >&2
+        return 1
+    fi
     if [[ "$tarball" == *.zip ]]; then
-        if command -v unzip &> /dev/null; then
-            unzip -l "${tarball}" | grep -q "\._" && {
-                echo -e "${RED}错误：压缩包中包含 macOS 资源分叉文件！${NC}"
-                return 1
-            }
-        fi
+        unzip -tq "$tarball" >/dev/null || return 1
+        entries=$(unzip -Z1 "$tarball") || return 1
+        prefix="dist/${os}_${arch}"
     else
-        if tar -tzf "${tarball}" | grep -q "\._"; then
-            echo -e "${RED}错误：压缩包中包含 macOS 资源分叉文件！${NC}"
+        entries=$(tar -tzf "$tarball") || return 1
+        prefix="./${os}_${arch}"
+    fi
+    if grep -Eq '(^|/)\._[^/]*' <<< "$entries"; then
+        echo "压缩包中包含 macOS 资源分叉文件" >&2
+        return 1
+    fi
+    binary="$PROJECT_NAME"
+    if [[ "$os" == windows ]]; then binary+=".exe"; fi
+    for required in "$binary" config.yaml.example rbac_model.conf build-info.json CHANGELOG.md docs/{COMPATIBILITY.md,release.json,openapi.yaml,error_codes.json,api-documentation.json} "docs/upgrades/${VERSION}.md" data/migrations/*.sql; do
+        if ! grep -Fxq "$prefix/$required" <<< "$entries"; then
+            echo "压缩包缺少 ${required}" >&2
             return 1
         fi
-    fi
-
-    local file_count
-    if [[ "$tarball" == *.zip ]]; then
-        file_count=$(unzip -l "${tarball}" | tail -1 | awk '{print $2}')
-    else
-        file_count=$(tar -tzf "${tarball}" | wc -l | tr -d ' ')
-    fi
-    echo "验证通过：共 ${file_count} 个文件"
-    return 0
+    done
+    echo "压缩包通过验证：${tarball}"
 }
 
 # 构建单个平台
@@ -290,7 +294,7 @@ build_platform() {
     # 清理平台临时目录
     rm -rf "${platform_dist}"
 
-    if ! verify_tarball "${BUILD_DIR}/${tarball}"; then
+    if ! verify_tarball "${BUILD_DIR}/${tarball}" "$os" "$arch"; then
         return 1
     fi
 

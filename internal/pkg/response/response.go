@@ -15,11 +15,11 @@ import (
 
 // Result API响应结果结构
 type Result struct {
-	Code      int    `json:"code"`
-	Msg       string `json:"msg"`
-	Data      any    `json:"data"`
-	Cost      string `json:"cost"`
-	RequestId string `json:"request_id"`
+	Code      int    `json:"code"`       // 业务结果码，0=成功，非零=失败
+	Msg       string `json:"msg"`        // 按请求语言解析或由业务显式指定的响应文案
+	Data      any    `json:"data"`       // 响应业务对象，空值写为 {}，数组或标量放入 result 字段
+	Cost      string `json:"cost"`       // 从请求开始到写出响应的耗时，包含单位
+	RequestId string `json:"request_id"` // 用于关联本次请求和审计日志的请求 ID
 }
 
 // NewResult 创建新的响应结果
@@ -35,11 +35,11 @@ func NewResult() *Result {
 
 // Response 响应处理器
 type Response struct {
-	httpCode    int
-	httpCodeSet bool // true 表示通过 SetHttpCode 显式设置，SetCode 不再覆盖
-	result      *Result
-	msgKey      string
-	msgArgs     []any
+	httpCode    int     // 写出响应时的 HTTP 状态码
+	httpCodeSet bool    // true 表示通过 SetHttpCode 显式设置，SetCode 不再覆盖
+	result      *Result // 待写入客户端的统一响应
+	msgKey      string  // 按请求语言解析响应文案的键
+	msgArgs     []any   // 代入响应文案的参数
 }
 
 // Resp 创建响应处理器实例
@@ -107,15 +107,16 @@ func (r *Response) SetHttpCode(code int) *Response {
 
 // defaultRes 默认响应数据结构
 type defaultRes struct {
-	Result any `json:"result"`
+	Result any `json:"result"` // 统一响应中承载数组或标量的字段
 }
 
-// WithData 设置返回data数据
+// WithData 将业务数据放入响应对象，空值（含带类型的 nil）返回空对象。
 func (r *Response) WithData(data any) *Response {
 	if isNilData(data) {
 		r.result.Data = emptyObject()
 		return r
 	}
+	// 统一响应的 data 始终是对象，数组和标量沿用 result 字段封装。
 	if !isObjectData(data) {
 		r.result.Data = &defaultRes{Result: data}
 		return r
@@ -145,7 +146,7 @@ func (r *Response) json(c *gin.Context) {
 	if c == nil {
 		return
 	}
-	// 如果消息为空，使用错误码对应的默认消息
+	// 显式消息优先，其次按请求语言解析文案 key，最后回退到业务码的默认文案。
 	if r.result.Msg == "" {
 		language := config.GetConfig().Language
 		if locale, exists := c.Get(global.ContextKeyLocale); exists {
@@ -202,10 +203,12 @@ func Fail(c *gin.Context, code int, message string, data ...any) {
 	Resp().Fail(c, code, message)
 }
 
+// emptyObject 返回统一响应中表示空数据的对象。
 func emptyObject() map[string]any {
 	return map[string]any{}
 }
 
+// isNilData 判断响应数据是否为空，包括接口中保存的有类型空值。
 func isNilData(data any) bool {
 	if data == nil {
 		return true
@@ -220,6 +223,7 @@ func isNilData(data any) bool {
 	}
 }
 
+// isObjectData 判断数据解引用后能否直接作为 JSON 对象返回。
 func isObjectData(data any) bool {
 	value := reflect.ValueOf(data)
 

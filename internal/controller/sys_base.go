@@ -19,7 +19,7 @@ import (
 
 // Api 控制器基类
 type Api struct {
-	errors.Error
+	errors.Error // 控制器共用的业务错误处理方法。
 }
 
 // Success 业务成功响应
@@ -109,5 +109,5 @@ func (api Api) GetCurrentAdminUserDetail(c *gin.Context) (*resources.AdminUserRe
 	if uid == 0 {
 		return nil, errors.NewBusinessError(errors.NotLogin)
 	}
-	return admin.NewAdminUserService().GetUserInfo(uid)
+	return admin.NewAdminUserService().GetCurrentUserInfo(uid)
 }

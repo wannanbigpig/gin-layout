@@ -11,7 +11,7 @@ import (
 
 // RoleController 角色控制器
 type RoleController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
 // NewRoleController 创建角色控制器实例

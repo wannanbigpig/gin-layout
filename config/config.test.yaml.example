@@ -5,17 +5,13 @@
 # tests/ 只读取该文件（或环境变量 GOTEST_CONFIG / TEST_CONFIG），
 # 不会回退业务 config.yaml，避免测试写库污染业务环境。
 #
-# 请指向可重建的专用测试库，不要指向生产库。
-# 首次准备：
-#   go run main.go -c ./config.test.yaml command migrate up
-#   go run main.go -c ./config.test.yaml command init-system -y --backup-confirmed --confirm-database go_layout_test
+# 请填写专用测试 MySQL 实例的连接信息。
+# 测试用户须能创建、迁移、读写和删除 go_layout_test_* 临时库。
+# 每个接口测试进程会自动准备临时库，并为启用的 Redis 连接分配隔离实例。
 app:
   app_env: local
   debug: true
   language: zh_CN
-  # 测试过程会关闭限流；此处仅保证结构完整
-  rate_limit_enabled: false
-  login_rate_limit_enabled: false
 
 jwt:
   ttl: 7200
@@ -42,7 +38,7 @@ mysql:
   username: root
   password: root1234
   charset: utf8mb4
-  table_prefix: ""
+  table_prefix: "" # 业务表名固定，不同部署需使用独立数据库
   max_idle_conns: 10
   max_open_conns: 100
   max_lifetime: 3600s

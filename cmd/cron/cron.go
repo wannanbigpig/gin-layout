@@ -18,6 +18,7 @@ import (
 )
 
 var (
+	// Cmd 启动定时调度进程，按任务定义执行或投递任务。
 	Cmd = bootstrapx.WrapCommand(&cobra.Command{
 		Use:     "cron",
 		Short:   "Starting a scheduled task",
@@ -28,6 +29,7 @@ var (
 	}, bootstrapx.Requirements{Data: true, Cache: true})
 )
 
+// cronShutdownTimeout 为调度器退出时等待在途任务设置最长时间。
 const cronShutdownTimeout = 10 * time.Second
 
 // Start 启动定时任务服务
@@ -38,10 +40,10 @@ func Start() error {
 	}
 	cronCtx, cancelCron := context.WithCancel(context.Background())
 	defer cancelCron()
-	startRuntimeDefinitionSync(cronCtx, crontab)
 
-	// 启动定时器
+	// 先启动调度器，使首次载入任务时可以读取每个已登记条目的实际下次调度时间。
 	crontab.Start()
+	startRuntimeDefinitionSync(cronCtx, crontab)
 
 	log.Logger.Info("Cron service started successfully")
 
@@ -57,6 +59,7 @@ func Start() error {
 	return nil
 }
 
+// stopScheduler 取消调度上下文，停止触发新任务并等待在途任务结束。
 func stopScheduler(crontab *cron.Cron, cancel context.CancelFunc, timeout time.Duration) error {
 	if cancel != nil {
 		cancel()
@@ -68,6 +71,7 @@ func stopScheduler(crontab *cron.Cron, cancel context.CancelFunc, timeout time.D
 	return waitForCronStop(stopCtx, timeout)
 }
 
+// waitForCronStop 等待调度器完成停机，超出指定时限时返回错误。
 func waitForCronStop(stopCtx context.Context, timeout time.Duration) error {
 	if stopCtx == nil {
 		return nil
@@ -86,6 +90,7 @@ func waitForCronStop(stopCtx context.Context, timeout time.Duration) error {
 	}
 }
 
+// newScheduler 创建支持秒级表达式并能捕获任务 panic 的调度器。
 func newScheduler() (*cron.Cron, error) {
 	logger := &cronLogger{}
 	scheduler := cron.New(
@@ -122,20 +127,10 @@ type cronLogger struct{}
 
 // Info 记录信息日志
 func (cl *cronLogger) Info(msg string, keysAndValues ...interface{}) {
-	if len(keysAndValues) > 0 {
-		log.Logger.Info(fmt.Sprintf(msg, keysAndValues...))
-	} else {
-		log.Logger.Info(msg)
-	}
+	log.Logger.Sugar().Infow(msg, keysAndValues...)
 }
 
-// Error 记录错误日志
+// Error 将 cron 报告的错误和键值字段写入应用日志。
 func (cl *cronLogger) Error(err error, msg string, keysAndValues ...interface{}) {
-	errorMsg := err.Error()
-	if len(keysAndValues) > 0 {
-		errorMsg += " " + fmt.Sprintf(msg, keysAndValues...)
-	} else if msg != "" {
-		errorMsg += " " + msg
-	}
-	log.Logger.Error(errorMsg, zap.Error(err))
+	log.Logger.With(zap.Error(err)).Sugar().Errorw(msg, keysAndValues...)
 }

@@ -13,19 +13,21 @@ import (
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/query_builder"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
+// TestMyExportRecordsAreOwnerScopedAndHideDiagnostics 个人导出列表和详情按发起人隔离，只展示公开标识和用户可见字段。
 func TestMyExportRecordsAreOwnerScopedAndHideDiagnostics(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
-	first, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{Scene: model.ExportSceneRequestLog, TaskRunID: 101, TriggerUserID: 9, Queue: "export", Format: "csv"})
+	first, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{Scene: model.ExportSceneRequestLog, TaskRunID: 101, TriggerUserID: 9, Queue: "export", Format: model.ExportFormatCSV})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{Scene: model.ExportSceneFileList, TaskRunID: 102, TriggerUserID: 10, Queue: "export", Format: "csv"})
+	second, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{Scene: model.ExportSceneFileList, TaskRunID: 102, TriggerUserID: 10, Queue: "export", Format: model.ExportFormatCSV})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,16 +64,17 @@ func TestMyExportRecordsAreOwnerScopedAndHideDiagnostics(t *testing.T) {
 	}
 }
 
+// TestMyExportSummaryCountsAllStatusesForOwner 按发起人分别统计八种导出状态，无导出记录时计数为零。
 func TestMyExportSummaryCountsAllStatusesForOwner(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
-	statuses := []string{
+	statuses := []uint8{
 		model.TaskRunStatusPending, model.TaskRunStatusRunning, model.TaskRunStatusRetrying,
-		model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusCanceled,
+		model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusCanceled, model.TaskRunStatusTimeout, model.TaskRunStatusInterrupted,
 	}
 	for index, status := range statuses {
 		record, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{
-			Scene: model.ExportSceneRequestLog, TaskRunID: uint(index + 1), TriggerUserID: 9, Queue: "export", Format: "csv",
+			Scene: model.ExportSceneRequestLog, TaskRunID: uint(index + 1), TriggerUserID: 9, Queue: "export", Format: model.ExportFormatCSV,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -81,7 +84,7 @@ func TestMyExportSummaryCountsAllStatusesForOwner(t *testing.T) {
 		}
 	}
 	if _, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{
-		Scene: model.ExportSceneFileList, TaskRunID: 100, TriggerUserID: 10, Queue: "export", Format: "csv",
+		Scene: model.ExportSceneFileList, TaskRunID: 100, TriggerUserID: 10, Queue: "export", Format: model.ExportFormatCSV,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +92,7 @@ func TestMyExportSummaryCountsAllStatusesForOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.Total != 6 || summary.Pending != 1 || summary.Running != 1 || summary.Retrying != 1 || summary.Success != 1 || summary.Failed != 1 || summary.Canceled != 1 {
+	if summary.Total != 8 || summary.Timeout != 1 || summary.Interrupted != 1 || summary.Pending != 1 || summary.Running != 1 || summary.Retrying != 1 || summary.Success != 1 || summary.Failed != 1 || summary.Canceled != 1 {
 		t.Fatalf("unexpected owner summary: %#v", summary)
 	}
 	empty, err := svc.MySummary(context.Background(), 11)
@@ -98,6 +101,7 @@ func TestMyExportSummaryCountsAllStatusesForOwner(t *testing.T) {
 	}
 }
 
+// TestMyExportListSortsAcrossPagesAndKeepsOwnerScope 在本人可见记录中排序后再分页，其他用户的记录不影响结果。
 func TestMyExportListSortsAcrossPagesAndKeepsOwnerScope(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -120,7 +124,7 @@ func TestMyExportListSortsAcrossPagesAndKeepsOwnerScope(t *testing.T) {
 	publicIDs := make(map[string]string, len(entries))
 	for index, item := range entries {
 		record, err := svc.CreateRecord(ctx, ExportRecordCreateInput{
-			Scene: model.ExportSceneRequestLog, TaskRunID: uint(index + 1), TriggerUserID: item.owner, Queue: "export", Format: "csv",
+			Scene: model.ExportSceneRequestLog, TaskRunID: uint(index + 1), TriggerUserID: item.owner, Queue: "export", Format: model.ExportFormatCSV,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -137,18 +141,19 @@ func TestMyExportListSortsAcrossPagesAndKeepsOwnerScope(t *testing.T) {
 		}
 	}
 	checks := []struct {
-		name, sortBy, sortOrder string
-		page                    int
-		want                    []string
+		name              string
+		sortBy, sortOrder uint8
+		page              int
+		want              []string
 	}{
 		{name: "default", page: 1, want: []string{"c", "b"}},
-		{name: "created ascending", sortBy: "created_at", sortOrder: "asc", page: 1, want: []string{"a", "b"}},
-		{name: "finished ascending keeps empty last", sortBy: "finished_at", sortOrder: "asc", page: 1, want: []string{"c", "a"}},
-		{name: "finished descending", sortBy: "finished_at", sortOrder: "desc", page: 1, want: []string{"a", "c"}},
-		{name: "size ascending keeps missing file last", sortBy: "file_size", sortOrder: "asc", page: 1, want: []string{"a", "c"}},
-		{name: "size descending", sortBy: "file_size", sortOrder: "desc", page: 1, want: []string{"c", "a"}},
-		{name: "size second page", sortBy: "file_size", sortOrder: "asc", page: 2, want: []string{"b"}},
-		{name: "unsupported field falls back", sortBy: "file_size; DROP TABLE sys_export_records", sortOrder: "asc", page: 1, want: []string{"a", "b"}},
+		{name: "created ascending", sortBy: form.ExportSortCreatedAt, sortOrder: query_builder.SortAscending, page: 1, want: []string{"a", "b"}},
+		{name: "finished ascending keeps empty last", sortBy: form.ExportSortFinishedAt, sortOrder: query_builder.SortAscending, page: 1, want: []string{"c", "a"}},
+		{name: "finished descending", sortBy: form.ExportSortFinishedAt, sortOrder: query_builder.SortDescending, page: 1, want: []string{"a", "c"}},
+		{name: "size ascending keeps missing file last", sortBy: form.ExportSortFileSize, sortOrder: query_builder.SortAscending, page: 1, want: []string{"a", "c"}},
+		{name: "size descending", sortBy: form.ExportSortFileSize, sortOrder: query_builder.SortDescending, page: 1, want: []string{"c", "a"}},
+		{name: "size second page", sortBy: form.ExportSortFileSize, sortOrder: query_builder.SortAscending, page: 2, want: []string{"b"}},
+		{name: "unsupported field falls back", sortBy: 99, sortOrder: query_builder.SortAscending, page: 1, want: []string{"a", "b"}},
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
@@ -171,6 +176,7 @@ func TestMyExportListSortsAcrossPagesAndKeepsOwnerScope(t *testing.T) {
 	}
 }
 
+// TestExportCenterServiceCreateListDetailAndSuccess 从创建、执行到成功完成，导出列表与详情反映进度、文件信息和下载状态。
 func TestExportCenterServiceCreateListDetailAndSuccess(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -180,7 +186,7 @@ func TestExportCenterServiceCreateListDetailAndSuccess(t *testing.T) {
 		TaskRunID:     101,
 		TriggerUserID: 9,
 		Queue:         "export",
-		Format:        "csv",
+		Format:        model.ExportFormatCSV,
 	})
 	if err != nil {
 		t.Fatalf("create record failed: %v", err)
@@ -189,10 +195,10 @@ func TestExportCenterServiceCreateListDetailAndSuccess(t *testing.T) {
 		t.Fatalf("unexpected initial record: %#v", record)
 	}
 
-	if err := svc.MarkRunningWithTotal(context.Background(), 101, 4); err != nil {
+	if err := svc.MarkRunningWithTotal(context.Background(), 101, 4, ""); err != nil {
 		t.Fatalf("mark running failed: %v", err)
 	}
-	if err := svc.UpdateProgress(context.Background(), 101, 2, 4); err != nil {
+	if err := svc.UpdateProgress(context.Background(), 101, 2, 4, ""); err != nil {
 		t.Fatalf("update progress failed: %v", err)
 	}
 
@@ -259,7 +265,7 @@ func TestExportCenterServiceCreateListDetailAndSuccess(t *testing.T) {
 	if detail.TaskCode != exportTaskCodeRequestLog {
 		t.Fatalf("unexpected task code: got=%s want=%s", detail.TaskCode, exportTaskCodeRequestLog)
 	}
-	if detail.StatusName != "导出成功" || detail.Stage != "download_ready" || detail.StageName != "可下载" {
+	if detail.StatusName != "导出成功" || detail.Stage != model.ExportStageDownloadReady || detail.StageName != "可下载" {
 		t.Fatalf("unexpected status semantics: %#v", detail)
 	}
 	if !detail.HasFile || !detail.DownloadReady {
@@ -273,12 +279,9 @@ func TestExportCenterServiceCreateListDetailAndSuccess(t *testing.T) {
 	}
 }
 
-func TestExportCenterDetailPreservesDatabaseFailureAfterTableProbe(t *testing.T) {
+// TestExportCenterDetailPreservesDatabaseFailure 查询导出详情遇到数据库故障时向上返回技术错误。
+func TestExportCenterDetailPreservesDatabaseFailure(t *testing.T) {
 	db := newExportCenterTestDB(t)
-	ResetExportRecordsTableCacheForTest()
-	if err := ensureExportRecordTable(db); err != nil {
-		t.Fatalf("probe export table: %v", err)
-	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +300,7 @@ func TestExportCenterDetailPreservesDatabaseFailureAfterTableProbe(t *testing.T)
 	}
 }
 
+// TestExportCenterServiceMarkFailed 导出失败后记录原因和结束时间，详情反映失败进度并关闭下载。
 func TestExportCenterServiceMarkFailed(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -306,12 +310,12 @@ func TestExportCenterServiceMarkFailed(t *testing.T) {
 		TaskRunID:     202,
 		TriggerUserID: 8,
 		Queue:         "export",
-		Format:        "csv",
+		Format:        model.ExportFormatCSV,
 	}); err != nil {
 		t.Fatalf("create record failed: %v", err)
 	}
 
-	if err := svc.MarkFailed(context.Background(), 202, errors.New("publish failed")); err != nil {
+	if err := svc.MarkFailed(context.Background(), 202, model.TaskRunStatusFailed, errors.New("publish failed")); err != nil {
 		t.Fatalf("mark failed failed: %v", err)
 	}
 
@@ -334,7 +338,7 @@ func TestExportCenterServiceMarkFailed(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected detail type: %T", detailAny)
 	}
-	if detail.StatusName != "导出失败" || detail.Stage != "failed" || detail.StageName != "失败" {
+	if detail.StatusName != "导出失败" || detail.Stage != model.ExportStageFailed || detail.StageName != "失败" {
 		t.Fatalf("unexpected failed semantics: %#v", detail)
 	}
 	if detail.FailReason != "publish failed" || detail.ErrorMessage != "publish failed" {
@@ -348,12 +352,13 @@ func TestExportCenterServiceMarkFailed(t *testing.T) {
 	}
 }
 
+// TestExportCenterServiceExpiredFileIsNotDownloadable 成功导出的文件过期后，详情关闭下载并隐藏个人下载标识。
 func TestExportCenterServiceExpiredFileIsNotDownloadable(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
 
 	if _, err := svc.CreateRecord(context.Background(), ExportRecordCreateInput{
-		Scene: model.ExportSceneRequestLog, TaskRunID: 210, Queue: "export", Format: "csv",
+		Scene: model.ExportSceneRequestLog, TaskRunID: 210, Queue: "export", Format: model.ExportFormatCSV,
 	}); err != nil {
 		t.Fatalf("create record failed: %v", err)
 	}
@@ -371,7 +376,7 @@ func TestExportCenterServiceExpiredFileIsNotDownloadable(t *testing.T) {
 	if !detail.FileExpired || detail.DownloadReady || detail.DownloadURL != "" {
 		t.Fatalf("expired file must not be downloadable: %#v", detail)
 	}
-	if detail.Stage != "expired" || detail.StageName != "已过期" || detail.FileExpiresAt == nil {
+	if detail.Stage != model.ExportStageExpired || detail.StageName != "已过期" || detail.FileExpiresAt == nil {
 		t.Fatalf("unexpected expired file semantics: %#v", detail)
 	}
 	personal := resources.NewMyExportRecordResource(&model.SysExportRecord{
@@ -384,6 +389,7 @@ func TestExportCenterServiceExpiredFileIsNotDownloadable(t *testing.T) {
 	}
 }
 
+// TestExportCenterServiceCommitSuccessOnlyFirstFileWins 多次提交导出结果时，仅第一次提交的文件成为最终产物。
 func TestExportCenterServiceCommitSuccessOnlyFirstFileWins(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -392,7 +398,7 @@ func TestExportCenterServiceCommitSuccessOnlyFirstFileWins(t *testing.T) {
 		Scene:     model.ExportSceneRequestLog,
 		TaskRunID: 211,
 		Queue:     "export",
-		Format:    "csv",
+		Format:    model.ExportFormatCSV,
 	}); err != nil {
 		t.Fatalf("create record failed: %v", err)
 	}
@@ -414,6 +420,7 @@ func TestExportCenterServiceCommitSuccessOnlyFirstFileWins(t *testing.T) {
 	}
 }
 
+// TestExportCenterServiceClaimExecutionPreventsConcurrentOwners 同一导出任务只允许一个执行者占用，重试可按任务状态重新认领。
 func TestExportCenterServiceClaimExecutionPreventsConcurrentOwners(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -422,7 +429,7 @@ func TestExportCenterServiceClaimExecutionPreventsConcurrentOwners(t *testing.T)
 		Scene:     model.ExportSceneRequestLog,
 		TaskRunID: 213,
 		Queue:     "export",
-		Format:    "csv",
+		Format:    model.ExportFormatCSV,
 	}); err != nil {
 		t.Fatalf("create record failed: %v", err)
 	}
@@ -438,7 +445,7 @@ func TestExportCenterServiceClaimExecutionPreventsConcurrentOwners(t *testing.T)
 	if err != nil || !claimed {
 		t.Fatalf("Asynq retry should take over running state: claimed=%v err=%v", claimed, err)
 	}
-	if err := svc.MarkPendingForRetry(context.Background(), 213, errors.New("temporary failure")); err != nil {
+	if err := svc.MarkRetrying(context.Background(), 213, errors.New("temporary failure")); err != nil {
 		t.Fatalf("release for retry failed: %v", err)
 	}
 	_, claimed, err = svc.ClaimExecution(context.Background(), 213, "task-b")
@@ -447,6 +454,7 @@ func TestExportCenterServiceClaimExecutionPreventsConcurrentOwners(t *testing.T)
 	}
 }
 
+// TestExportCenterServiceLateFailureAndProgressDoNotDowngradeSuccess 导出成功后，迟到的失败通知与进度更新不能覆盖已完成的结果。
 func TestExportCenterServiceLateFailureAndProgressDoNotDowngradeSuccess(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -455,7 +463,7 @@ func TestExportCenterServiceLateFailureAndProgressDoNotDowngradeSuccess(t *testi
 		Scene:     model.ExportSceneRequestLog,
 		TaskRunID: 212,
 		Queue:     "export",
-		Format:    "csv",
+		Format:    model.ExportFormatCSV,
 	}); err != nil {
 		t.Fatalf("create record failed: %v", err)
 	}
@@ -464,10 +472,10 @@ func TestExportCenterServiceLateFailureAndProgressDoNotDowngradeSuccess(t *testi
 	if _, committed, err := svc.CommitSuccess(context.Background(), 212, ExportRecordSuccessInput{File: file, FileName: "winner.csv"}); err != nil || !committed {
 		t.Fatalf("commit success failed: committed=%v err=%v", committed, err)
 	}
-	if err := svc.MarkFailed(context.Background(), 212, errors.New("late worker failure")); err != nil {
+	if err := svc.MarkFailed(context.Background(), 212, model.TaskRunStatusFailed, errors.New("late worker failure")); err != nil {
 		t.Fatalf("late failure should be ignored: %v", err)
 	}
-	if err := svc.UpdateProgress(context.Background(), 212, 1, 10); !errors.Is(err, ErrExportRecordFinalized) {
+	if err := svc.UpdateProgress(context.Background(), 212, 1, 10, ""); !errors.Is(err, ErrExportRecordFinalized) {
 		t.Fatalf("late progress should stop with finalized error, got %v", err)
 	}
 
@@ -480,6 +488,7 @@ func TestExportCenterServiceLateFailureAndProgressDoNotDowngradeSuccess(t *testi
 	}
 }
 
+// TestExportCenterServiceCreateRecordForTaskAndCancel 请求日志导出任务可创建导出记录，取消后保存取消状态及原因。
 func TestExportCenterServiceCreateRecordForTaskAndCancel(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -510,25 +519,27 @@ func TestExportCenterServiceCreateRecordForTaskAndCancel(t *testing.T) {
 	}
 }
 
+// TestResolveExportSceneFileList 文件列表导出任务映射到文件资源场景和 CSV 格式。
 func TestResolveExportSceneFileList(t *testing.T) {
 	scene, format, ok := resolveExportScene("export:file-list")
 	if !ok {
 		t.Fatalf("expected export:file-list task code to resolve")
 	}
 	if scene != model.ExportSceneFileList {
-		t.Fatalf("unexpected scene: got=%s want=%s", scene, model.ExportSceneFileList)
+		t.Fatalf("unexpected scene: got=%d want=%d", scene, model.ExportSceneFileList)
 	}
-	if format != "csv" {
-		t.Fatalf("unexpected format: got=%s want=csv", format)
+	if format != model.ExportFormatCSV {
+		t.Fatalf("unexpected format: got=%d want=%d", format, model.ExportFormatCSV)
 	}
 }
 
+// TestResolveExportSceneNameMap 核对请求日志、文件资源以及未知导出场景的展示名称。
 func TestResolveExportSceneNameMap(t *testing.T) {
-	cases := map[string]string{
+	cases := map[uint8]string{
 		model.ExportSceneRequestLog: "请求日志",
 		model.ExportSceneFileList:   "文件资源",
-		"":                          "",
-		"unknown":                   "",
+		0:                           "",
+		255:                         "",
 	}
 	for scene, expected := range cases {
 		if got := resolveExportSceneName(scene); got != expected {
@@ -537,6 +548,7 @@ func TestResolveExportSceneNameMap(t *testing.T) {
 	}
 }
 
+// TestExportCenterServiceListExposesQueuedStageAndTaskCode 个人列表展示排队阶段、公开标识和零进度，内部资源保留任务代码。
 func TestExportCenterServiceListExposesQueuedStageAndTaskCode(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -546,7 +558,7 @@ func TestExportCenterServiceListExposesQueuedStageAndTaskCode(t *testing.T) {
 		TaskRunID:     404,
 		TriggerUserID: 3,
 		Queue:         "export",
-		Format:        "csv",
+		Format:        model.ExportFormatCSV,
 	})
 	if err != nil {
 		t.Fatalf("create record failed: %v", err)
@@ -577,7 +589,7 @@ func TestExportCenterServiceListExposesQueuedStageAndTaskCode(t *testing.T) {
 	if item.Status != model.TaskRunStatusPending {
 		t.Fatalf("unexpected queued status: %#v", item)
 	}
-	if item.Stage != "queued" {
+	if item.Stage != model.ExportStageQueued {
 		t.Fatalf("unexpected queued stage: %#v", item)
 	}
 	if item.TotalCount != 0 || item.ProcessedCount != 0 {
@@ -612,6 +624,7 @@ func TestExportCenterServiceListExposesQueuedStageAndTaskCode(t *testing.T) {
 	}
 }
 
+// TestExportCenterServiceReassignTaskRunKeepsSameRecord 导出重试关联新的任务运行 ID，复用原导出记录并重置执行状态。
 func TestExportCenterServiceReassignTaskRunKeepsSameRecord(t *testing.T) {
 	db := newExportCenterTestDB(t)
 	svc := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: db})
@@ -621,19 +634,19 @@ func TestExportCenterServiceReassignTaskRunKeepsSameRecord(t *testing.T) {
 		TaskRunID:     101,
 		TriggerUserID: 9,
 		Queue:         "export",
-		Format:        "csv",
+		Format:        model.ExportFormatCSV,
 	})
 	if err != nil {
 		t.Fatalf("create record failed: %v", err)
 	}
 	// 模拟首次 run 失败，写入失败态。
-	if err := svc.MarkRunningWithTotal(context.Background(), 101, 4); err != nil {
+	if err := svc.MarkRunningWithTotal(context.Background(), 101, 4, ""); err != nil {
 		t.Fatalf("mark running: %v", err)
 	}
-	if err := svc.UpdateProgress(context.Background(), 101, 2, 4); err != nil {
+	if err := svc.UpdateProgress(context.Background(), 101, 2, 4, ""); err != nil {
 		t.Fatalf("update progress: %v", err)
 	}
-	if err := svc.MarkFailed(context.Background(), 101, errors.New("boom")); err != nil {
+	if err := svc.MarkFailed(context.Background(), 101, model.TaskRunStatusFailed, errors.New("boom")); err != nil {
 		t.Fatalf("mark failed: %v", err)
 	}
 
@@ -693,17 +706,13 @@ func TestExportCenterServiceReassignTaskRunKeepsSameRecord(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected personal list item type: %T", listNew.Data[0])
 	}
-	if personal.PublicID != record.PublicID || personal.Status != model.TaskRunStatusPending || personal.Stage != "queued" || personal.Progress != exportProgressPending || personal.TotalCount != 0 || personal.ProcessedCount != 0 {
+	if personal.PublicID != record.PublicID || personal.Status != model.TaskRunStatusPending || personal.Stage != model.ExportStageQueued || personal.Progress != exportProgressPending || personal.TotalCount != 0 || personal.ProcessedCount != 0 {
 		t.Fatalf("unexpected personal retry state: %#v", personal)
 	}
 }
 
 func newExportCenterTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-
-	// 重置 sys_export_records 表探测缓存：包级 sync.Once 会跨用例残留，
-	// 这里每次创建测试 db 时显式清空，避免不同测试用例的 in-memory sqlite 相互影响。
-	ResetExportRecordsTableCacheForTest()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -713,10 +722,10 @@ func newExportCenterTestDB(t *testing.T) *gorm.DB {
 		`CREATE TABLE sys_export_records (
 			id integer primary key autoincrement,
 			public_id text unique,
-			scene text,
+			scene integer,
 			task_run_id integer,
 			trigger_user_id integer,
-			status text,
+			status integer,
 			queue text,
 			execution_token text,
 			progress integer,
@@ -727,7 +736,7 @@ func newExportCenterTestDB(t *testing.T) *gorm.DB {
 			file_name text,
 			file_size integer,
 			file_expires_at datetime,
-			format text,
+			format integer,
 			error_message text,
 			started_at datetime,
 			finished_at datetime,
@@ -741,4 +750,25 @@ func newExportCenterTestDB(t *testing.T) *gorm.DB {
 		}
 	}
 	return db
+}
+
+// TestExportCenterDatabaseFailureDoesNotPoisonAnotherDatabase 一个数据库缺少导出表时返回错误，切换到表结构完整的数据库后仍能创建记录。
+func TestExportCenterDatabaseFailureDoesNotPoisonAnotherDatabase(t *testing.T) {
+	broken := newExportCenterTestDB(t)
+	if err := broken.Migrator().DropTable(&model.SysExportRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	input := ExportRecordCreateInput{
+		Scene:         model.ExportSceneRequestLog,
+		TaskRunID:     99,
+		TriggerUserID: 1,
+		Format:        model.ExportFormatCSV,
+	}
+	if _, err := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: broken}).CreateRecord(context.Background(), input); err == nil {
+		t.Fatal("missing export table must return a database error")
+	}
+	healthy := newExportCenterTestDB(t)
+	if _, err := NewExportCenterServiceWithDeps(ExportCenterServiceDeps{DB: healthy}).CreateRecord(context.Background(), input); err != nil {
+		t.Fatalf("a failed database must not poison a later database: %v", err)
+	}
 }

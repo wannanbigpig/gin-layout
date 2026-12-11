@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	// Cmd 汇集数据库迁移、权限同步、代码生成等一次性维护命令。
 	Cmd = &cobra.Command{
 		Use:     "command",
 		Short:   "The control head runs the command",
@@ -23,6 +24,7 @@ var (
 	}
 )
 
+// init 将维护命令挂载到 command 子命令下。
 func init() {
 	registerSubCommands()
 }

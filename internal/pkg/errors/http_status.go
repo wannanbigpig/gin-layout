@@ -26,6 +26,7 @@ var codeHTTPStatus = map[int]int{
 	NotLogin:                  http.StatusUnauthorized,        // 401 - Token 缺失/过期/会话失效
 	FilePrivateAuthNeeded:     http.StatusUnauthorized,        // 401 - 私有文件访问需要有效登录态，供客户端续期重试
 	AuthorizationErr:          http.StatusForbidden,           // 403 - 已登录但无权限
+	ArticleVersionConflict:    http.StatusConflict,            // 409 - 编辑器持有的文章版本已过期
 	NotFound:                  http.StatusNotFound,            // 404 - 资源不存在
 	ServerErr:                 http.StatusInternalServerError, // 500 - 服务器内部错误
 	ServiceDependencyNotReady: http.StatusServiceUnavailable,  // 503 - 依赖未就绪
@@ -35,7 +36,6 @@ var codeHTTPStatus = map[int]int{
 
 	// ---- 登录凭证类（前端 401 credential 分流契约依赖，不可删） ----
 	UserPasswordWrong:    http.StatusUnauthorized, // 401 - 登录凭证失败（对外泛化为“账号或密码错误”）
-	UserDoesNotExist:     http.StatusUnauthorized, // 401 - 登录凭证失败（对外不暴露账号存在性）
 	LoginAccountLocked:   http.StatusUnauthorized, // 401 - 登录账号被锁定
 	RefreshTokenInvalid:  http.StatusUnauthorized, // 401 - Refresh Token 无效或已过期
 	SMSCredentialInvalid: http.StatusUnauthorized, // 401 - 短信登录凭证失败

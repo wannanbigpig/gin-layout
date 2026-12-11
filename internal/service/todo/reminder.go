@@ -15,47 +15,51 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/service/notification"
 )
 
+// reminderPageSize 是定时扫描待办提醒时每批读取的待办数。
 const reminderPageSize = 200
 
 // ReminderOptions 控制一次待办提醒扫描的时间窗口。
 type ReminderOptions struct {
-	LeadTime      time.Duration
-	CatchupWindow time.Duration
-	SMSEnabled    bool
+	LeadTime      time.Duration // 扫描窗口向未来延伸的时长
+	CatchupWindow time.Duration // 允许补发逾期提醒的时间范围
+	SMSEnabled    bool          // 本轮扫描是否处理短信通道
 }
 
 // ReminderResult 描述一次扫描结果，便于 cron 运行记录和测试核对。
 type ReminderResult struct {
-	Scanned     int
-	Handled     int
-	SMSQueued   int
-	SMSAccepted int
-	SMSFailed   int
-	SMSUnknown  int
+	Scanned     int // 本轮扫描的待办数量
+	Handled     int // 本轮有效渠道均已处理的待办数，包含此前已投递的周期
+	SMSQueued   int // 已排队等待短信投递的数量
+	SMSAccepted int // 已获供应商确认受理的数量
+	SMSFailed   int // 本轮发送失败的短信提醒数
+	SMSUnknown  int // 供应商可能已受理、无法确认结果的数量
 }
 
+// ReminderDeps 为待办提醒提供数据库、时钟、通知通道及短信配额能力。
 type ReminderDeps struct {
-	DB                  *gorm.DB
-	Now                 func() time.Time
-	NotificationFactory func(*gorm.DB) *notification.Service
-	SMSRuntimeFactory   reminderSMSRuntimeFactory
-	SMSBudgetReserve    reminderSMSBudgetReserve
+	DB                  *gorm.DB                             // 注入的待办提醒数据库连接
+	Now                 func() time.Time                     // 提供扫描和计算到期时间的当前时刻
+	NotificationFactory func(*gorm.DB) *notification.Service // 创建持久化站内提醒的通知服务
+	SMSRuntimeFactory   reminderSMSRuntimeFactory            // 创建短信发送所需的供应商及配额配置
+	SMSBudgetReserve    reminderSMSBudgetReserve             // 在短信发送前预占可用额度
 }
 
 // ReminderService 将待办的时间状态转换为站内通知。通知唯一键是最终幂等边界，
 // 因此重复扫描或多个 cron 实例异常并发时不会重复投递实时事件。
 type ReminderService struct {
-	db                  *gorm.DB
-	now                 func() time.Time
-	notificationFactory func(*gorm.DB) *notification.Service
-	smsRuntimeFactory   reminderSMSRuntimeFactory
-	smsBudgetReserve    reminderSMSBudgetReserve
+	db                  *gorm.DB                             // 读写待办与提醒投递状态的数据库连接
+	now                 func() time.Time                     // 取得本次提醒处理的当前时间
+	notificationFactory func(*gorm.DB) *notification.Service // 创建发送站内提醒的通知服务
+	smsRuntimeFactory   reminderSMSRuntimeFactory            // 加载当前短信发送器及运行配置
+	smsBudgetReserve    reminderSMSBudgetReserve             // 为本次发送预留短信额度
 }
 
+// NewReminderService 创建使用默认通知和短信依赖的待办提醒服务。
 func NewReminderService() *ReminderService {
 	return NewReminderServiceWithDeps(ReminderDeps{})
 }
 
+// NewReminderServiceWithDeps 根据注入的数据库、通知和发送依赖创建待办提醒服务。
 func NewReminderServiceWithDeps(deps ReminderDeps) *ReminderService {
 	notificationFactory := deps.NotificationFactory
 	if notificationFactory == nil {
@@ -81,6 +85,7 @@ func NewReminderServiceWithDeps(deps ReminderDeps) *ReminderService {
 	}
 }
 
+// Run 扫描提醒窗口内的待办，处理到期提醒及短信投递并汇总结果。
 func (s *ReminderService) Run(ctx context.Context, options ReminderOptions) (ReminderResult, error) {
 	result := ReminderResult{}
 	if options.LeadTime < 0 || options.CatchupWindow < 0 {
@@ -106,7 +111,7 @@ func (s *ReminderService) Run(ctx context.Context, options ReminderOptions) (Rem
 		items := make([]*model.UserTodo, 0, reminderPageSize)
 		err := db.Model(&model.UserTodo{}).
 			Where("user_todos.id > ? AND user_todos.deleted_at = 0", lastID).
-			Where("user_todos.status IN ?", []string{model.TodoStatusPending, model.TodoStatusProcessing}).
+			Where("user_todos.status IN ?", []any{model.TodoStatusPending, model.TodoStatusProcessing}).
 			Where("user_todos.due_at IS NOT NULL AND user_todos.due_at >= ? AND user_todos.due_at <= ?", windowStart, windowEnd).
 			Where("EXISTS (SELECT 1 FROM admin_user WHERE admin_user.id = user_todos.assignee_id AND admin_user.status = ? AND admin_user.deleted_at = 0)", model.AdminUserStatusEnabled).
 			Order("user_todos.id ASC").
@@ -163,19 +168,21 @@ func (s *ReminderService) Run(ctx context.Context, options ReminderOptions) (Rem
 	return result, nil
 }
 
+// reminderDeliveryState 标记同一待办已送达或已登记的提醒渠道。
 type reminderDeliveryState struct {
-	inApp bool
-	sms   bool
+	inApp bool // 当前提醒周期是否已存在站内消息，软删除仍算已投递
+	sms   bool // 当前提醒周期是否已有短信投递记录，包括失败或结果未知的尝试
 }
 
+// reminderCandidate 保存待办提醒收件人及各渠道启用和投递状态。
 type reminderCandidate struct {
-	userID       uint
-	inAppEnabled bool
-	smsEnabled   bool
-	delivered    reminderDeliveryState
+	userID       uint                  // 接收该待办提醒的管理员 ID
+	inAppEnabled bool                  // 本轮按收件人的站内提醒偏好决定是否处理此渠道
+	smsEnabled   bool                  // 本轮启用短信、用户已开启短信提醒且账号有手机号时为 true
+	delivered    reminderDeliveryState // 当前提醒周期中各渠道已有的投递记录
 }
 
-// 批量预查偏好和周期投递记录；只有缺少已开启渠道的待办才进入逐条事务。
+// loadReminderCandidates 批量预查偏好和周期投递记录；只有缺少已开启渠道的待办才进入逐条事务。
 // 消息软删除和短信失败/未知等状态均保留幂等身份，不能再次生成同周期投递。
 func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time, smsEnabled bool) (map[uint]*reminderCandidate, error) {
 	preferencesByUser := make(map[uint]reminderSMSPreference)
@@ -234,7 +241,7 @@ func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time,
 			smsEnabled:   smsEnabled && preference.SMSEnabled && phoneAvailable[item.AssigneeID],
 		}
 		candidates[item.ID] = candidate
-		cycle := fmt.Sprintf("v1:%d:%d:%s", item.ID, item.DueAt.Time.Unix(), todoReminderType(item.DueAt.Time, now))
+		cycle := fmt.Sprintf("v1:%d:%d:%d", item.ID, item.DueAt.Time.Unix(), todoReminderType(item.DueAt.Time, now))
 		if candidate.inAppEnabled {
 			key := "tdr:" + cycle
 			messageKeys = append(messageKeys, key)
@@ -248,7 +255,11 @@ func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time,
 	}
 	if len(messageKeys) > 0 {
 		var messages []model.SysMessage
-		if err := db.Select("user_id", "batch_id").Where("user_id IN ? AND batch_id IN ?", userIDs, messageKeys).Find(&messages).Error; err != nil {
+		// 已删除的收件消息仍是投递凭据，避免每次扫描重复尝试同一提醒。
+		if err := db.Unscoped().
+			Select("user_id", "batch_id").
+			Where("user_id IN ? AND batch_id IN ?", userIDs, messageKeys).
+			Find(&messages).Error; err != nil {
 			return nil, err
 		}
 		for _, message := range messages {
@@ -271,10 +282,12 @@ func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time,
 	return candidates, nil
 }
 
+// notify 根据待办及当前时间处理一次提醒，返回处理及短信排队情况。
 func (s *ReminderService) notify(ctx context.Context, db *gorm.DB, item *model.UserTodo, now time.Time, smsEnabled bool) (bool, bool, error) {
 	return s.notifyWithDeliveryState(ctx, db, item, now, smsEnabled, reminderDeliveryState{})
 }
 
+// notifyWithDeliveryState 结合已投递状态及用户偏好，在事务内按需生成站内提醒和短信发件记录。
 func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.DB, item *model.UserTodo, now time.Time, smsEnabled bool, delivered reminderDeliveryState) (bool, bool, error) {
 	if item == nil || item.DueAt == nil {
 		return false, false, nil
@@ -287,7 +300,7 @@ func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.
 		current := model.NewUserTodo()
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("user_todos.id = ? AND user_todos.deleted_at = 0", item.ID).
-			Where("user_todos.status IN ?", []string{model.TodoStatusPending, model.TodoStatusProcessing}).
+			Where("user_todos.status IN ?", []any{model.TodoStatusPending, model.TodoStatusProcessing}).
 			Where("user_todos.due_at = ?", item.DueAt.Time).
 			Where("EXISTS (SELECT 1 FROM admin_user WHERE admin_user.id = user_todos.assignee_id AND admin_user.status = ? AND admin_user.deleted_at = 0)", model.AdminUserStatusEnabled).
 			First(current).Error
@@ -334,19 +347,17 @@ func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.
 	return true, smsQueued, nil
 }
 
+// buildReminderMessage 根据截止时间生成即将到期或逾期待办的站内提醒内容。
 func buildReminderMessage(item *model.UserTodo, now time.Time) notification.CreateMessageInput {
 	dueAt := item.DueAt.Time
-	topic := model.MessageTopicTodoDueSoon
+	topic := todoReminderType(dueAt, now)
 	title := "待办即将到期"
 	content := fmt.Sprintf("待办「%s」将在 %s 后到期，截止时间：%s。", item.Title, formatLeadTime(dueAt.Sub(now)), dueAt.Format("2006-01-02 15:04"))
-	reminderType := "due_soon"
-	if !dueAt.After(now) {
-		topic = model.MessageTopicTodoOverdue
+	if topic == model.MessageTopicTodoOverdue {
 		title = "待办已逾期"
 		content = fmt.Sprintf("待办「%s」已逾期，截止时间：%s。", item.Title, dueAt.Format("2006-01-02 15:04"))
-		reminderType = "overdue"
 	}
-	batchID := fmt.Sprintf("tdr:v1:%d:%d:%s", item.ID, dueAt.Unix(), reminderType)
+	batchID := fmt.Sprintf("tdr:v1:%d:%d:%d", item.ID, dueAt.Unix(), topic)
 	actionURL := strings.TrimSpace(item.ActionURL)
 	normalizedActionURL, err := notification.NormalizeActionURL(actionURL)
 	if err != nil || normalizedActionURL == "" {
@@ -367,11 +378,12 @@ func buildReminderMessage(item *model.UserTodo, now time.Time) notification.Crea
 			"todo_id":       item.ID,
 			"source_type":   item.SourceType,
 			"due_at":        dueAt.Format("2006-01-02 15:04:05"),
-			"reminder_type": reminderType,
+			"reminder_type": topic,
 		},
 	}
 }
 
+// formatLeadTime 将距截止时间的时长格式化为提醒文案中的分钟、小时等表达。
 func formatLeadTime(duration time.Duration) string {
 	minutes := int(math.Ceil(duration.Minutes()))
 	if minutes < 1 {

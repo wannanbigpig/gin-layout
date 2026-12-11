@@ -56,9 +56,14 @@ func TestAuditLogHandlerReturnsSkipRetryForInvalidPayload(t *testing.T) {
 
 func TestAuditLogHandlerPersistsSnapshot(t *testing.T) {
 	called := false
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	deps := AuditLogHandlerDeps{
-		Persist: func(snapshot *auditsvc.AuditLogSnapshot) error {
+		Persist: func(persistCtx context.Context, snapshot *auditsvc.AuditLogSnapshot) error {
 			called = true
+			if persistCtx != ctx {
+				t.Fatal("persistence must receive the queue handler context")
+			}
 			if snapshot == nil || snapshot.RequestID != "req-2" {
 				t.Fatalf("unexpected snapshot: %#v", snapshot)
 			}
@@ -85,7 +90,7 @@ func TestAuditLogHandlerPersistsSnapshot(t *testing.T) {
 		t.Fatalf("Payload returned error: %v", err)
 	}
 
-	if err := handler(context.Background(), raw); err != nil {
+	if err := handler(ctx, raw); err != nil {
 		t.Fatalf("Handle returned error: %v", err)
 	}
 	if !called {
@@ -108,18 +113,6 @@ func TestRegisterAllIncludesFileListExportHandler(t *testing.T) {
 
 	if findHandler(registry, TypeExportFileList) == nil {
 		t.Fatalf("handler for %s not found", TypeExportFileList)
-	}
-}
-
-func TestExportRequestLogQueueMatchesExportQueue(t *testing.T) {
-	if ExportRequestLogQueue != ExportQueueName {
-		t.Fatalf("unexpected export request log queue: got=%s want=%s", ExportRequestLogQueue, ExportQueueName)
-	}
-}
-
-func TestExportFileListQueueMatchesExportQueue(t *testing.T) {
-	if ExportFileListQueue != ExportQueueName {
-		t.Fatalf("unexpected export file list queue: got=%s want=%s", ExportFileListQueue, ExportQueueName)
 	}
 }
 
@@ -187,13 +180,13 @@ func newJobsTestDB(t *testing.T) *gorm.DB {
 			created_at datetime,
 			updated_at datetime,
 			task_code text,
-			kind text,
-			source text,
+			kind integer,
+			source integer,
 			source_id text,
 			queue text,
 			trigger_user_id integer,
 			trigger_account text,
-			status text,
+			status integer,
 			attempt integer,
 			max_retry integer,
 			retry_of_run_id integer,
@@ -203,15 +196,16 @@ func newJobsTestDB(t *testing.T) *gorm.DB {
 			error_message text,
 			started_at datetime,
 			finished_at datetime,
+			cancel_requested_at datetime,
 			duration_ms real,
-			detail_record_mode text
+			detail_record_mode integer
 		)`,
 		`CREATE TABLE task_run_events (
 			id integer primary key autoincrement,
 			created_at datetime,
 			updated_at datetime,
 			run_id integer,
-			event_type text,
+			event_type integer,
 			message text,
 			meta text
 		)`,
@@ -219,10 +213,10 @@ func newJobsTestDB(t *testing.T) *gorm.DB {
 			id integer primary key autoincrement,
 			created_at datetime,
 			updated_at datetime,
-			scene text,
+			scene integer,
 			task_run_id integer,
 			trigger_user_id integer,
-			status text,
+			status integer,
 			queue text,
 			progress integer,
 			total_count integer,
@@ -231,7 +225,7 @@ func newJobsTestDB(t *testing.T) *gorm.DB {
 			file_uuid text,
 			file_name text,
 			file_size integer,
-			format text,
+			format integer,
 			error_message text,
 			started_at datetime,
 			finished_at datetime

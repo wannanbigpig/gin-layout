@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// TestBuildMenuDiffIncludesTypeDisplay 验证目录改为菜单时，审计差异包含变更前后的中文类型名称。
 func TestBuildMenuDiffIncludesTypeDisplay(t *testing.T) {
 	raw := buildMenuDiff(
 		map[string]any{"type": uint8(1)},

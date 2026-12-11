@@ -10,29 +10,24 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// retryChainSummary 汇总任务重试链上的执行状态和最近一次重试信息。
 type retryChainSummary struct {
-	MaxSeq            int
-	SuccessCount      int64
-	ActiveCount       int64
-	LatestRetryRunID  uint
-	LatestRetryStatus string
+	MaxSeq            int   // 该链已分配的最大人工重试序号
+	SuccessCount      int64 // 链中已成功的运行数，有成功记录时不再发起人工重试
+	ActiveCount       int64 // 链中待执行、执行中、重试中或取消中的运行数
+	LatestRetryRunID  uint  // 最近一次人工重试对应的运行 ID
+	LatestRetryStatus uint8 // 最近人工重试状态，0=无记录，1=待执行，2=执行中，3=成功，4=失败，5=已取消，6=重试中，7=超时，8=中断，9=取消中
 }
 
+// loadTaskRetryChainSummary 按根运行 ID 汇总重试链状态，供人工重试资格判断使用。
 var loadTaskRetryChainSummary = loadTaskRetryChainSummaryFromDB
 
+// exportManualRetryLimit 限制同一导出任务链可手动重试的次数。
 const exportManualRetryLimit = 3
 
-func isTaskRunRetryableStatus(status string) bool {
-	switch status {
-	case model.TaskRunStatusFailed, model.TaskRunStatusTimeout, model.TaskRunStatusInterrupted:
-		return true
-	default:
-		return false
-	}
-}
-
+// manualRetryLimit 确定手动重试次数上限，导出任务采用专门的上限。
 func manualRetryLimit(run *model.TaskRun) int {
-	if run != nil && isExportTaskCode(run.TaskCode) {
+	if run != nil && IsExportTaskCode(run.TaskCode) {
 		return exportManualRetryLimit
 	}
 	if run != nil && run.MaxRetry > 0 {
@@ -41,6 +36,7 @@ func manualRetryLimit(run *model.TaskRun) int {
 	return 1
 }
 
+// retryRootRunID 获取重试链的根运行 ID，首次运行以自身为根。
 func retryRootRunID(run *model.TaskRun) uint {
 	if run == nil {
 		return 0
@@ -51,11 +47,15 @@ func retryRootRunID(run *model.TaskRun) uint {
 	return run.ID
 }
 
+// evaluateTaskRunRetryState 综合运行状态、任务策略和整条重试链判断能否重试并给出原因。
 func evaluateTaskRunRetryState(run *model.TaskRun, definition *model.TaskDefinition, summary retryChainSummary) (bool, string) {
 	if run == nil || run.ID == 0 {
 		return false, "执行记录不存在"
 	}
-	if !isTaskRunRetryableStatus(run.Status) {
+	if run.Status == model.TaskRunStatusCanceling {
+		return false, "任务正在取消，请等待处理器退出"
+	}
+	if !model.IsFailedTaskStatus(run.Status) {
 		return false, "仅失败、超时或中断任务允许重试"
 	}
 	if definition == nil {
@@ -88,6 +88,7 @@ func evaluateTaskRunRetryState(run *model.TaskRun, definition *model.TaskDefinit
 	return true, ""
 }
 
+// loadTaskRetryChainSummaryFromDB 从数据库汇总指定重试链的执行情况。
 func loadTaskRetryChainSummaryFromDB(ctx context.Context, db *gorm.DB, rootRunID uint) (retryChainSummary, error) {
 	if rootRunID == 0 {
 		return retryChainSummary{}, nil
@@ -109,17 +110,19 @@ func loadTaskRetryChainSummaryFromDB(ctx context.Context, db *gorm.DB, rootRunID
 		Select(
 			`COALESCE(MAX(retry_seq), 0) AS max_seq,
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS success_count,
-			COALESCE(SUM(CASE WHEN status IN (?, ?, ?) THEN 1 ELSE 0 END), 0) AS active_count`,
+			COALESCE(SUM(CASE WHEN status IN (?, ?, ?, ?) THEN 1 ELSE 0 END), 0) AS active_count`,
 			model.TaskRunStatusSuccess,
 			model.TaskRunStatusPending,
 			model.TaskRunStatusRunning,
 			model.TaskRunStatusRetrying,
+			model.TaskRunStatusCanceling,
 		).
 		Where("retry_root_run_id = ?", rootRunID).
 		Scan(&summary).Error
 	return summary, err
 }
 
+// loadTaskRetryChainSummaries 批量查询多个根运行的重试情况，并按根运行 ID 分组。
 func loadTaskRetryChainSummaries(ctx context.Context, db *gorm.DB, rootRunIDs []uint) (map[uint]retryChainSummary, error) {
 	result := make(map[uint]retryChainSummary, len(rootRunIDs))
 	if len(rootRunIDs) == 0 {
@@ -136,13 +139,14 @@ func loadTaskRetryChainSummaries(ctx context.Context, db *gorm.DB, rootRunIDs []
 		}
 	}
 
+	// 按人工重试链汇总最大序号、活动运行数和最近运行。
 	type row struct {
-		RetryRootRunID    uint
-		MaxSeq            int
-		SuccessCount      int64
-		ActiveCount       int64
-		LatestRetryRunID  uint
-		LatestRetryStatus string
+		RetryRootRunID    uint  // 人工重试链最初的运行 ID
+		MaxSeq            int   // 该链的最大人工重试序号
+		SuccessCount      int64 // 该链中已经成功的运行数
+		ActiveCount       int64 // 该链中待执行、执行中、重试中或取消中的运行数
+		LatestRetryRunID  uint  // 最近一次人工重试的运行 ID
+		LatestRetryStatus uint8 // 最近重试状态，0=无记录，1=待执行，2=执行中，3=成功，4=失败，5=已取消，6=重试中，7=超时，8=中断，9=取消中
 	}
 	rows := make([]row, 0, len(rootRunIDs))
 	err := db.WithContext(ctx).
@@ -151,11 +155,12 @@ func loadTaskRetryChainSummaries(ctx context.Context, db *gorm.DB, rootRunIDs []
 			`retry_root_run_id,
 			COALESCE(MAX(retry_seq), 0) AS max_seq,
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS success_count,
-			COALESCE(SUM(CASE WHEN status IN (?, ?, ?) THEN 1 ELSE 0 END), 0) AS active_count`,
+			COALESCE(SUM(CASE WHEN status IN (?, ?, ?, ?) THEN 1 ELSE 0 END), 0) AS active_count`,
 			model.TaskRunStatusSuccess,
 			model.TaskRunStatusPending,
 			model.TaskRunStatusRunning,
 			model.TaskRunStatusRetrying,
+			model.TaskRunStatusCanceling,
 		).
 		Where("retry_root_run_id IN ?", rootRunIDs).
 		Group("retry_root_run_id").

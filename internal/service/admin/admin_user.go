@@ -28,14 +28,18 @@ import (
 
 // AdminUserService 授权服务。
 type AdminUserService struct {
-	service.Base
+	service.Base // 当前请求上下文及操作管理员身份
 }
 
 const (
+	// menuQuerySuperAdmin 按启用状态筛选超级管理员可见的菜单。
 	menuQuerySuperAdmin = "status = ?"
-	menuQueryNoAuth     = "status = ? AND is_auth = ?"
-	menuQueryWithAuth   = "status = ? AND (is_auth = ? OR (is_auth = ? AND id IN (?)))"
-	maxAvatarSize       = 2 * 1024 * 1024
+	// menuQueryNoAuth 在没有已授权节点时筛选启用的免角色授权菜单。
+	menuQueryNoAuth = "status = ? AND is_auth = ?"
+	// menuQueryWithAuth 同时保留启用的基础菜单和已获授权的菜单节点。
+	menuQueryWithAuth = "status = ? AND (is_auth = ? OR (is_auth = ? AND id IN (?)))"
+	// maxAvatarSize 是管理员头像允许的最大文件大小，单位为字节。
+	maxAvatarSize = 2 * 1024 * 1024
 )
 
 // NewAdminUserService 创建管理员用户服务实例。
@@ -43,6 +47,7 @@ func NewAdminUserService() *AdminUserService {
 	return &AdminUserService{}
 }
 
+// handleMutationError 保留已知业务错误，并将其他写入错误记录后转换为指定业务码。
 func (s *AdminUserService) handleMutationError(err error, fallbackCode int) error {
 	if err == nil {
 		return nil
@@ -57,25 +62,36 @@ func (s *AdminUserService) handleMutationError(err error, fallbackCode int) erro
 	return e.NewBusinessError(fallbackCode)
 }
 
+// prepareUserTokenRevocationFunc 在调用方事务内撤销该管理员的数据库会话，返回提交后同步所需的信息。
 var prepareUserTokenRevocationFunc = func(tx *gorm.DB, userID uint, revokedCode uint8, revokedReason string) (*auth.PreparedUserTokenRevocation, error) {
 	return auth.NewLoginService().PrepareUserTokenRevocation(tx, userID, revokedCode, revokedReason)
 }
 
+// completeUserTokenRevocationFunc 在事务提交后同步已撤销令牌的黑名单，并通知在线连接退出。
 var completeUserTokenRevocationFunc = func(prepared *auth.PreparedUserTokenRevocation) error {
 	return auth.NewLoginService().CompleteUserTokenRevocation(prepared)
 }
 
+// adminDataScopeFilter 为管理员查询生成当前操作者可见的数据范围条件。
 type adminDataScopeFilter interface {
+	// Build 根据管理员的数据范围和查询字段生成 SQL 筛选条件及绑定参数。
 	Build(ctx context.Context, input access.DataScopeInput, deptCol, ownerCol string) (string, []any)
+	// ResolveDepartmentScope 返回管理员是否可访问全部部门，以及受限时允许访问的部门 ID。
 	ResolveDepartmentScope(ctx context.Context, input access.DataScopeInput) (bool, []uint, error)
 }
 
+// newAdminDataScopeFilter 创建查询管理员可访问数据范围的过滤器。
 var newAdminDataScopeFilter = func() adminDataScopeFilter {
 	return access.NewDataScopeFilter()
 }
 
+// prepareUserTokenRevocation 在当前事务内标记管理员的活跃会话为已撤销，收集提交后同步黑名单所需的数据。
 func (s *AdminUserService) prepareUserTokenRevocation(tx *gorm.DB, item *userTokenRevocation) error {
-	prepared, err := prepareUserTokenRevocationFunc(tx, item.userID, item.revokedCode, item.revokedReason)
+	prepare := prepareUserTokenRevocationFunc
+	if item.accountLockedBeforeSnapshot {
+		prepare = auth.NewLoginService().PrepareUserTokenRevocationAfterAccountLock
+	}
+	prepared, err := prepare(tx, item.userID, item.revokedCode, item.revokedReason)
 	if err != nil {
 		log.Logger.Error("撤销用户token失败", zap.Error(err), zap.Uint("user_id", item.userID))
 		return err
@@ -84,22 +100,22 @@ func (s *AdminUserService) prepareUserTokenRevocation(tx *gorm.DB, item *userTok
 	return nil
 }
 
+// userTokenRevocation 保存待撤销会话的账号、原因及事务提交后需要同步的数据。
 type userTokenRevocation struct {
-	userID        uint
-	revokedCode   uint8
-	revokedReason string
-	prepared      *auth.PreparedUserTokenRevocation
+	userID                      uint                              // 需要撤销会话的管理员 ID
+	revokedCode                 uint8                             // 撤销原因，1=主动退出，2=强制下线，3=令牌刷新，4=禁用账号或设备，5=其他，6=本人变更登录凭据，7=管理员改密码
+	revokedReason               string                            // 记录在登录日志中的撤销说明
+	accountLockedBeforeSnapshot bool                              // 账号主键锁早于读取快照时可使用普通读枚举会话 ID
+	prepared                    *auth.PreparedUserTokenRevocation // 事务内准备的撤销信息，提交后据此同步黑名单
 }
 
-func (s *AdminUserService) revokeUserTokensAfterCommit(items []userTokenRevocation) error {
-	var errs []error
+// revokeUserTokensAfterCommit 同步已提交的会话撤销结果。数据库状态始终用于最终鉴权。
+func (s *AdminUserService) revokeUserTokensAfterCommit(items []userTokenRevocation) {
 	for _, item := range items {
 		if err := completeUserTokenRevocationFunc(item.prepared); err != nil {
-			log.Logger.Error("同步用户token撤销状态失败", zap.Error(err), zap.Uint("user_id", item.userID))
-			errs = append(errs, err)
+			log.Logger.Warn("同步已撤销会话的黑名单缓存失败", zap.Error(err), zap.Uint("user_id", item.userID))
 		}
 	}
-	return errors.Join(errs...)
 }
 
 // GetUserInfo 获取用户信息。
@@ -114,6 +130,23 @@ func (s *AdminUserService) GetUserInfo(id uint) (*resources.AdminUserResources, 
 	}
 
 	return resources.NewAdminUserTransformer().ToStruct(adminUsersModel), nil
+}
+
+// GetCurrentUserInfo 附加当前用户有效角色，授权编辑仍读取原有直接角色列表。
+func (s *AdminUserService) GetCurrentUserInfo(id uint) (*resources.AdminUserResources, error) {
+	info, err := s.GetUserInfo(id)
+	if err != nil {
+		return nil, err
+	}
+	superAdmin := id == global.SuperAdminId || info.IsSuperAdmin == global.Yes
+	roles, err := access.NewUserPermissionSyncService().CurrentRoleInfo(id, superAdmin)
+	if err != nil {
+		return nil, err
+	}
+	info.EffectiveRoleIDs = roles.IDs
+	info.CanBindDirectRoles = &roles.CanBindDirectRoles
+	info.CanBindDepartmentRoles = &roles.CanBindDepartmentRoles
+	return info, nil
 }
 
 // GetManagedUserInfo 在当前操作人的数据权限内获取管理员详情。
@@ -132,6 +165,7 @@ func (s *AdminUserService) GetUserMenuInfo(id uint, locale string) (any, error) 
 	return s.getUserMenuInfoWithModels(id, locale, adminUsersModel, menuModel, menuI18nModel)
 }
 
+// getUserMenuInfoWithModels 根据管理员身份和权限查询可见菜单，并按请求语言组装菜单信息。
 func (s *AdminUserService) getUserMenuInfoWithModels(id uint, locale string, adminUsersModel *model.AdminUser, menuModel *model.Menu, menuI18nModel *model.MenuI18n) (any, error) {
 	err := adminUsersModel.GetById(id)
 	if err != nil {
@@ -203,7 +237,49 @@ func (s *AdminUserService) List(params *form.AdminUserList) (*resources.Collecti
 		log.Logger.Error("查询管理员列表失败", zap.Error(err))
 		return nil, err
 	}
-	return resources.NewAdminUserTransformer().ToCollection(params.Page, params.PerPage, total, collection), nil
+	ids := make([]uint, 0, len(collection))
+	for _, user := range collection {
+		ids = append(ids, user.ID)
+	}
+	positions, err := s.listPositionSummaries(ids)
+	if err != nil {
+		return nil, err
+	}
+	return resources.NewAdminUserTransformer().ToCollectionWithPositions(params.Page, params.PerPage, total, collection, positions), nil
+}
+
+// listPositionSummaries 按当前页批量加载。查看多部门账号时，仍按每条任岗所属部门过滤。
+func (s *AdminUserService) listPositionSummaries(ids []uint) (map[uint][]resources.AdminPositionSummary, error) {
+	result := make(map[uint][]resources.AdminPositionSummary, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	for _, id := range ids {
+		result[id] = []resources.AdminPositionSummary{}
+	}
+	db, err := model.GetDB()
+	if err != nil {
+		return nil, err
+	}
+	q := db.WithContext(s.context()).Table("admin_user_position_map AS ap").
+		Select("ap.uid, ap.dept_id, d.name AS dept_name, ap.position_id, p.name AS position_name, p.status").
+		Joins("JOIN department AS d ON d.id = ap.dept_id AND d.deleted_at = 0").
+		Joins("JOIN `position` AS p ON p.id = ap.position_id AND p.deleted_at = 0").
+		Where("ap.uid IN ?", ids)
+	if cond, args := newAdminDataScopeFilter().Build(s.context(), s.dataScopeInput(), "ap.dept_id", "ap.uid"); cond != "" {
+		q = q.Where(cond, args...)
+	}
+	var rows []struct {
+		UID                            uint // 任岗的管理员 ID
+		resources.AdminPositionSummary      // 该管理员的一项任岗摘要
+	}
+	if err := q.Order("ap.uid, d.sort DESC, d.id, p.sort DESC, p.id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.UID] = append(result[row.UID], row.AdminPositionSummary)
+	}
+	return result, nil
 }
 
 // adminUserListOptions 返回管理员列表查询选项。
@@ -253,6 +329,7 @@ func (s *AdminUserService) buildDataScopeCondition() (string, []any) {
 	return wrapAdminUserDeptScopeCondition(cond), filterArgs
 }
 
+// dataScopeInput 从当前操作人和认证信息构造数据范围查询条件所需的身份参数。
 func (s *AdminUserService) dataScopeInput() access.DataScopeInput {
 	uid := s.GetAdminUserId()
 	isSuperAdmin := uid == global.SuperAdminId
@@ -262,6 +339,11 @@ func (s *AdminUserService) dataScopeInput() access.DataScopeInput {
 		}
 	}
 	return access.DataScopeInput{UID: uid, IsSuperAdmin: isSuperAdmin}
+}
+
+// requirePositionWriteScope 在授权事务中检查整账号更新覆盖的任职部门。
+func (s *AdminUserService) requirePositionWriteScope(tx *gorm.DB, id uint, replacement *[]uint) error {
+	return access.NewDataScopeFilter().AuthorizePositionAccountWrite(s.context(), tx, s.dataScopeInput(), id, replacement)
 }
 
 // requireDepartmentsInDataScope 确保写入的部门都属于当前操作人的合并数据范围。
@@ -311,6 +393,7 @@ func (s *AdminUserService) requireUserInDataScope(id uint) error {
 	return nil
 }
 
+// adminUserInDataScope 查询指定的未删除管理员是否落在操作人的数据范围内。
 func adminUserInDataScope(db *gorm.DB, id uint, condition string, args []any) (bool, error) {
 	var allowed bool
 	query := db.Table(model.NewAdminUsers().TableName()).
@@ -325,6 +408,7 @@ func adminUserInDataScope(db *gorm.DB, id uint, condition string, args []any) (b
 	return allowed, nil
 }
 
+// wrapAdminUserDeptScopeCondition 将部门范围条件改为管理员与部门关联表上的存在性查询。
 func wrapAdminUserDeptScopeCondition(cond string) string {
 	deptPredicate := "admin_user_department_map.dept_id IN (?)"
 	deptExists := fmt.Sprintf(
@@ -350,6 +434,17 @@ func (s *AdminUserService) Options(keyword string) ([]resources.AdminUserOptionR
 	conditionStr, args := query_builder.New().
 		AddKeywordLike(keyword, "username", "nickname").
 		Build()
+	cond, scopeArgs, err := access.NewDataScopeFilter().PositionOnlyCondition(s.context(), s.dataScopeInput(), "admin_user_department_map.dept_id", "admin_user.id")
+	if err != nil {
+		return nil, err
+	}
+	if cond != "" {
+		if conditionStr != "" {
+			conditionStr = "(" + conditionStr + ") AND "
+		}
+		conditionStr += wrapAdminUserDeptScopeCondition(cond)
+		args = append(args, scopeArgs...)
+	}
 	_, collection, err := model.ListPageE(model.NewAdminUsers(), 1, adminUserOptionsLimit, conditionStr, args, model.ListOptionalParams{
 		SelectFields: []string{"id", "username", "nickname"},
 		OrderBy:      "id asc",
@@ -386,8 +481,8 @@ type adminUserEditParams struct {
 	PhoneNumber                          *string // 手机号
 	CountryCode                          *string // 国家代码
 	Email                                *string // 邮箱
-	Status                               *uint8  // 状态
-	IsSuperAdmin                         *uint8  // 是否超级管理员
+	Status                               *uint8  // 账号状态，0=禁用，1=启用；更新时 nil 表示保留原值
+	IsSuperAdmin                         *uint8  // 管理员身份，0=普通管理员，1=超级管理员；更新时 nil 表示保留原值
 	Avatar                               *string // 头像
 	DeptIds                              *[]uint // 关联的部门 ID 列表
 	allowDefaultSuperAdminPasswordChange bool    // 仅允许默认超级管理员通过个人资料入口修改自己的密码
@@ -415,7 +510,7 @@ func (s *AdminUserService) UploadAvatar(ctx context.Context, uid uint, fileHeade
 	commonService := service.NewCommonService()
 	commonService.SetAdminUserId(uid)
 
-	// 为解决同一个系统隐藏目录下同名文件冲突 (uniq_folder_name_deleted 唯一索引)
+	// 为解决同一个系统隐藏目录下同名文件冲突 (uniq_folder_name_active 唯一索引)
 	// 在上传前强行将文件名改为基于 uid 和时间戳的唯一名。
 	ext := filepath.Ext(fileHeader.Filename)
 	fileHeader.Filename = fmt.Sprintf("avatar_%d_%d%s", uid, time.Now().UnixNano(), ext)
@@ -429,6 +524,7 @@ func (s *AdminUserService) UploadAvatar(ctx context.Context, uid uint, fileHeade
 	return fileInfo, nil
 }
 
+// validateAvatarFile 根据文件大小及实际图片类型校验上传的管理员头像。
 func validateAvatarFile(fileHeader *multipart.FileHeader) error {
 	if fileHeader == nil {
 		return e.NewBusinessError(e.InvalidParameter, "头像文件不能为空")

@@ -139,6 +139,7 @@ go run main.go -c ./config.yaml command migrate up
 
 - `api-route`
   - 扫描声明式路由树并重建 `api` 路由表
+  - 补齐文件资源下的「显示隐藏目录」按钮权限 `file:showHidden`，由管理员在角色权限中按需授予
   - `api.is_auth` 是安全策略的兼容投影，只能由该同步链路更新；接口权限编辑仅维护名称、描述和排序
 - `rebuild-user-permissions`
   - 按数据库关系重建用户最终 API 权限
@@ -264,14 +265,13 @@ func BuiltinTaskDefinitions(cfg *config.Conf) []model.TaskDefinition {
 
 | Code | Kind | Queue / Cron | 默认状态 | 说明 |
 | --- | --- | --- | --- | --- |
-| `audit:request_log.write` | `async` | `audit` | 启用 | 请求审计日志异步落库 |
-| `export:request-log` | `async` | `export` | 启用 | 请求日志导出为 CSV |
-| `export:file-list` | `async` | `export` | 启用 | 文件资源列表导出为 CSV |
-| `cron:demo` | `cron` | `0/5 * * * * *` | 受 `task.cron_demo_enabled` 控制 | 开发演示任务 |
-| `cron:reset-system-data` | `cron` | `0 0 2 * * *` | 默认禁用 | 高风险系统重建任务，仅 `app.enable_reset_system_cron=true` 时默认启用 |
-| `cron:file-access-flush` | `cron` | `0 * * * * *` | 启用 | 将文件访问时间从 Redis 批量落库 |
-| `cron:clean-expired-files` | `cron` | `0 0 3 * * *` | 启用 | 清理过期临时导出/上传文件 |
-| `cron:clean-audit-logs` | `cron` | `0 0 4 * * *` | 启用 | 清理超过保留天数的请求日志与登录日志 |
+| `audit:request_log.write` | 1 (async) | `audit` | 启用 | 请求审计日志异步落库 |
+| `export:request-log` | 1 (async) | `export` | 启用 | 请求日志导出为 CSV |
+| `export:file-list` | 1 (async) | `export` | 启用 | 文件资源列表导出为 CSV |
+| `cron:demo` | 2 (cron) | `0/5 * * * * *` | 受 `task.cron_demo_enabled` 控制 | 开发演示任务 |
+| `cron:file-access-flush` | 2 (cron) | `0 * * * * *` | 启用 | 将文件访问时间从 Redis 批量落库 |
+| `cron:clean-expired-files` | 2 (cron) | `0 0 3 * * *` | 启用 | 清理过期临时导出/上传文件 |
+| `cron:clean-audit-logs` | 2 (cron) | `0 0 4 * * *` | 启用 | 清理超过保留天数的请求日志与登录日志 |
 
 ### 可用方法
 
@@ -320,7 +320,7 @@ schedule.Call("heartbeat", heartbeat).
 
 1. 在业务层准备好任务函数。
 2. 在 [registry.go](/Users/liuml/data/go/src/go-layout/internal/cron/registry.go) 注册 handler。
-3. 在 `BuiltinTaskDefinitions` 中新增 `kind=cron` 的任务定义。
+3. 在 `BuiltinTaskDefinitions` 中新增 `kind=model.TaskKindCron` 的任务定义。
 4. 运行 `go run main.go -c ./config.yaml command task scan-cron` 检查内置定义与 DB 镜像。
 5. 运行 `go run main.go -c ./config.yaml command task sync-definitions` 同步新增定义。
 6. 在后台确认 `status/cron_spec`，cron 进程会通过通知刷新；通知异常时由周期 reconcile 兜底。
@@ -578,7 +578,6 @@ server, mux, err := asynqx.NewServer(cfg, registry)
 
 用 `cron`：
 
-- 每天凌晨重置系统数据
 - 每小时清理缓存
 - 每 5 分钟同步统计
 

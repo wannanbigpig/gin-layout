@@ -47,10 +47,10 @@ end
 
 // RedisDriver 基于 Redis + Lua 的分布式令牌桶驱动，内嵌 MemoryDriver 作为高可用熔断降级。
 type RedisDriver struct {
-	client   redis.Cmdable
-	script   *redis.Script
-	fallback *MemoryDriver
-	timeout  time.Duration
+	client   redis.Cmdable // 执行跨实例限流脚本的客户端
+	script   *redis.Script // 用一次原子操作完成令牌补充与扣减
+	fallback *MemoryDriver // Redis 不可用时接管判断的本地令牌桶
+	timeout  time.Duration // 单次 Redis 限流判断的等待上限
 }
 
 // NewRedisDriver 创建 Redis 分布式限流驱动。

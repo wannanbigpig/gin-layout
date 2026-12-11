@@ -1,6 +1,46 @@
 package config
 
-import "reflect"
+import (
+	"maps"
+	"reflect"
+
+	"github.com/wannanbigpig/gin-layout/config/autoload"
+)
+
+// QueueBroker 保存当前 Asynq 实际使用的 Redis 连接参数。
+type QueueBroker struct {
+	autoload.QueueRedisConfig      // Asynq 连接队列 Redis 所需的地址、凭据与库号。
+	Enabled                   bool // 所选 Redis 连接是否启用。
+}
+
+// QueueBroker 返回当前队列实际使用的 Redis 配置，热更新后优先使用已启动客户端的配置。
+func (c *Conf) QueueBroker() QueueBroker {
+	if c.activeQueueBroker != nil {
+		return *c.activeQueueBroker
+	}
+	if !c.Queue.UseDefaultRedis {
+		return QueueBroker{QueueRedisConfig: c.Queue.Redis, Enabled: true}
+	}
+	return QueueBroker{
+		QueueRedisConfig: autoload.QueueRedisConfig{
+			Host: c.Redis.Host, Port: c.Redis.Port, Password: c.Redis.Password, Database: c.Redis.Database,
+		},
+		Enabled: c.Redis.Enable,
+	}
+}
+
+// queueWithActiveWorkers 保留已创建的发布器和 worker 的启动参数。审计策略沿用新配置。
+func queueWithActiveWorkers(next, active autoload.QueueConfig) autoload.QueueConfig {
+	next.Enable = active.Enable
+	next.UseDefaultRedis = active.UseDefaultRedis
+	next.Redis = active.Redis
+	next.Namespace = active.Namespace
+	next.Concurrency = active.Concurrency
+	next.StrictPriority = active.StrictPriority
+	next.ConsumeCronFallback = active.ConsumeCronFallback
+	next.Queues = maps.Clone(active.Queues)
+	return next
+}
 
 // BuildConfigDiff 生成配置差异摘要。
 func BuildConfigDiff(oldConfig, newConfig *Conf) ConfigDiff {
@@ -10,7 +50,22 @@ func BuildConfigDiff(oldConfig, newConfig *Conf) ConfigDiff {
 	}
 
 	diff.LoggerChanged = !reflect.DeepEqual(oldConfig.Logger, newConfig.Logger)
-	diff.MysqlChanged = !reflect.DeepEqual(oldConfig.Mysql, newConfig.Mysql)
+	oldMysql, newMysql := oldConfig.Mysql, newConfig.Mysql
+	for _, field := range []struct {
+		name    string
+		changed bool
+	}{
+		{"mysql.enable", oldMysql.Enable != newMysql.Enable},
+		{"mysql.host", oldMysql.Host != newMysql.Host},
+		{"mysql.port", oldMysql.Port != newMysql.Port},
+		{"mysql.database", oldMysql.Database != newMysql.Database},
+	} {
+		if field.changed {
+			diff.MysqlSourceChanged = true
+			diff.RestartRequiredFields = append(diff.RestartRequiredFields, field.name)
+		}
+	}
+	diff.MysqlChanged = !diff.MysqlSourceChanged && oldMysql != newMysql
 	diff.RedisChanged = !reflect.DeepEqual(oldConfig.Redis, newConfig.Redis)
 	diff.JWTChanged = !reflect.DeepEqual(oldConfig.Jwt, newConfig.Jwt)
 	diff.JWTSecretChanged = oldConfig.Jwt.SecretKey != newConfig.Jwt.SecretKey
@@ -33,8 +88,12 @@ func BuildConfigDiff(oldConfig, newConfig *Conf) ConfigDiff {
 	if diff.LoggerChanged {
 		diff.ChangedFields = append(diff.ChangedFields, "logger.*")
 	}
-	if diff.MysqlChanged {
+	if diff.MysqlChanged || diff.MysqlSourceChanged {
 		diff.ChangedFields = append(diff.ChangedFields, "mysql.*")
+	}
+	if oldConfig.MongoDB != newConfig.MongoDB {
+		diff.ChangedFields = append(diff.ChangedFields, "mongodb.*")
+		diff.RestartRequiredFields = append(diff.RestartRequiredFields, "mongodb.*")
 	}
 	if diff.RedisChanged {
 		diff.ChangedFields = append(diff.ChangedFields, "redis.*")
@@ -42,6 +101,11 @@ func BuildConfigDiff(oldConfig, newConfig *Conf) ConfigDiff {
 	if oldConfig.Cache.Driver != newConfig.Cache.Driver {
 		diff.ChangedFields = append(diff.ChangedFields, "cache.driver")
 		diff.RestartRequiredFields = append(diff.RestartRequiredFields, "cache.driver")
+	}
+	if !reflect.DeepEqual(queueWithActiveWorkers(newConfig.Queue, oldConfig.Queue), newConfig.Queue) ||
+		(oldConfig.Queue.Enable && oldConfig.QueueBroker() != newConfig.QueueBroker()) {
+		diff.ChangedFields = append(diff.ChangedFields, "queue.broker/worker")
+		diff.RestartRequiredFields = append(diff.RestartRequiredFields, "queue.broker/worker")
 	}
 	if diff.JWTChanged {
 		diff.ChangedFields = append(diff.ChangedFields, "jwt.*")
@@ -64,16 +128,6 @@ func BuildConfigDiff(oldConfig, newConfig *Conf) ConfigDiff {
 		diff.ChangedFields = append(diff.ChangedFields, "app.trusted_proxies")
 		diff.RestartRequiredFields = append(diff.RestartRequiredFields, "app.trusted_proxies")
 	}
-	rateLimitChanged := oldConfig.RateLimitDriver != newConfig.RateLimitDriver ||
-		oldConfig.RateLimitEnabled != newConfig.RateLimitEnabled ||
-		oldConfig.RateLimitRPS != newConfig.RateLimitRPS ||
-		oldConfig.RateLimitBurst != newConfig.RateLimitBurst ||
-		oldConfig.LoginRateLimitEnabled != newConfig.LoginRateLimitEnabled ||
-		oldConfig.LoginRateLimitRPS != newConfig.LoginRateLimitRPS ||
-		oldConfig.LoginRateLimitBurst != newConfig.LoginRateLimitBurst
-	if rateLimitChanged {
-		diff.ChangedFields = append(diff.ChangedFields, "rate_limit.*")
-	}
 	if oldConfig.Language != newConfig.Language {
 		diff.RestartRequiredFields = append(diff.RestartRequiredFields, "app.language")
 	}
@@ -94,7 +148,16 @@ func BuildAppliedConfig(oldConfig, newConfig *Conf, diff ConfigDiff) *Conf {
 	applied := *newConfig
 	applied.Cache.Driver = oldConfig.Cache.Driver
 	applied.AppConfig = cloneAppConfig(newConfig.AppConfig)
-	applied.Queue = cloneQueueConfig(newConfig.Queue)
+	applied.Queue = queueWithActiveWorkers(newConfig.Queue, oldConfig.Queue)
+	if oldConfig.Queue.Enable {
+		broker := oldConfig.QueueBroker()
+		applied.activeQueueBroker = &broker
+	}
+	applied.MongoDB = oldConfig.MongoDB
+	if diff.MysqlSourceChanged {
+		// 新目标的凭据也须等到一起切换，避免用新库的账号访问旧库。
+		applied.Mysql = oldConfig.Mysql
+	}
 
 	if diff.JWTSecretChanged {
 		applied.Jwt.SecretKey = oldConfig.Jwt.SecretKey

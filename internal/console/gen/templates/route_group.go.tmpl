@@ -11,7 +11,7 @@ func {{.ModuleSnake}}Group(deps *ControllerDeps) RouteGroupDef {
 			GET("detail", "{{.MenuTitle}}详情", deps.{{.ControllerName}}.Detail),
 			POST("create", "新增{{.MenuTitle}}", deps.{{.ControllerName}}.Create),
 			POST("update", "更新{{.MenuTitle}}", deps.{{.ControllerName}}.Update),
-			POST("delete", "删除{{.MenuTitle}}", deps.{{.ControllerName}}.Delete),
+			POST("delete", "删除{{.MenuTitle}}", deps.{{.ControllerName}}.Delete){{if .PhysicalDelete}}.WithDesc("物理删除记录，删除后不可恢复"){{end}},
 		},
 	}
 }

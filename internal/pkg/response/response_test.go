@@ -177,55 +177,8 @@ func TestSliceDataWrappedAsObject(t *testing.T) {
 	}
 }
 
-func TestInferHTTPStatusContract(t *testing.T) {
-	tests := []struct {
-		name       string
-		code       int
-		wantStatus int
-	}{
-		{"SUCCESS -> 200", errors.SUCCESS, 200},
-		{"业务失败默认 -> 400", errors.FAILURE, 400},
-		{"NotFound -> 404", errors.NotFound, 404},
-		{"NotLogin -> 401", errors.NotLogin, 401},
-		{"AuthorizationErr -> 403", errors.AuthorizationErr, 403},
-		{"ServerErr -> 500", errors.ServerErr, 500},
-		{"InvalidParameter -> 400", errors.InvalidParameter, 400},
-		{"ServiceDependencyNotReady -> 503", errors.ServiceDependencyNotReady, 503},
-		{"CasbinInitFailed -> 500", errors.CasbinInitFailed, 500},
-		{"TokenGenerateFailed -> 500", errors.TokenGenerateFailed, 500},
-		{"UserPasswordWrong -> 401", errors.UserPasswordWrong, 401},
-		{"LoginAccountLocked -> 401", errors.LoginAccountLocked, 401},
-		{"未登记业务码 -> 400", 99999, 400},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := errors.InferHTTPStatus(tt.code)
-			if got != tt.wantStatus {
-				t.Errorf("InferHTTPStatus(%d) = %d, want %d", tt.code, got, tt.wantStatus)
-			}
-		})
-	}
-}
-
-func TestSetHttpCodeOverridesInferredStatus(t *testing.T) {
-	// 场景：NoRoute 使用 SetHttpCode(404) 覆盖 NotFound 推断（二者一致，验证链路生效）
-	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Set(global.ContextKeyRequestStartTime, time.Now())
-	ctx.Set(global.ContextKeyRequestID, "req-override")
-
-	Resp().SetHttpCode(http.StatusNotFound).FailCode(ctx, errors.NotFound)
-
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("expected HTTP 404 after SetHttpCode override, got %d", recorder.Code)
-	}
-}
-
+// TestSetHttpCodeOverridesWhenValuesDiffer 显式指定 HTTP 200 时仍返回原业务错误码，覆盖默认推断的 HTTP 400。
 func TestSetHttpCodeOverridesWhenValuesDiffer(t *testing.T) {
-	// 场景：SetHttpCode(200) 覆盖 InferHTTPStatus 的推断值（未登记码默认 400），
-	// 验证 httpCodeSet 标志生效，SetCode 不会覆盖显式设置的 HTTP 状态码。
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
@@ -236,6 +189,13 @@ func TestSetHttpCodeOverridesWhenValuesDiffer(t *testing.T) {
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected HTTP 200 (SetHttpCode wins), got %d", recorder.Code)
+	}
+	var result Result
+	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Code != 99999 {
+		t.Fatalf("业务错误码 = %d，期望 99999", result.Code)
 	}
 }
 

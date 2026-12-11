@@ -12,20 +12,21 @@ import (
 
 // ChangeDiffItem 表示单个字段变更。
 type ChangeDiffItem struct {
-	Field         string `json:"field"`
-	Label         string `json:"label,omitempty"`
-	Before        any    `json:"before,omitempty"`
-	After         any    `json:"after,omitempty"`
-	BeforeDisplay string `json:"before_display,omitempty"`
-	AfterDisplay  string `json:"after_display,omitempty"`
+	Field         string `json:"field"`                    // 发生变化的业务字段名
+	Label         string `json:"label,omitempty"`          // 审计界面展示的字段名
+	Before        any    `json:"before,omitempty"`         // 变更前的值，敏感字段按规则脱敏
+	After         any    `json:"after,omitempty"`          // 变更后的值，敏感字段按规则脱敏
+	BeforeDisplay string `json:"before_display,omitempty"` // 变更前的展示文案，例如状态对应的名称
+	AfterDisplay  string `json:"after_display,omitempty"`  // 变更后的展示文案
 }
 
 // FieldRule 描述字段 diff 规则。
 type FieldRule struct {
-	Field       string
-	Label       string
-	ValueLabels map[string]string
-	Formatter   func(value any) string
+	Field       string                 // 用于从前后快照中取值的字段名
+	Label       string                 // 字段的展示名称，空值时使用 Field
+	ValueLabels map[string]string      // 按字段值的字符串形式查找展示文案
+	Formatter   func(value any) string // 自定义展示转换，优先于 ValueLabels
+	StrictType  bool                   // 联合类型字段区分文本与数字，如字典值 "0" 和 0
 }
 
 // BuildFieldDiff 按字段规则构建 before/after 差异。
@@ -43,7 +44,7 @@ func BuildFieldDiff(before, after map[string]any, rules []FieldRule) []ChangeDif
 		if !hasBefore && !hasAfter {
 			continue
 		}
-		if valuesEqual(beforeValue, afterValue) {
+		if (!rule.StrictType || reflect.TypeOf(beforeValue) == reflect.TypeOf(afterValue)) && valuesEqual(beforeValue, afterValue) {
 			continue
 		}
 
@@ -88,6 +89,7 @@ func Marshal(items []ChangeDiffItem) string {
 	return string(raw)
 }
 
+// formatDisplayValue 使用字段格式化函数或值标签生成审计变更的展示文本。
 func formatDisplayValue(rule FieldRule, value any) string {
 	if rule.Formatter != nil {
 		return strings.TrimSpace(rule.Formatter(value))
@@ -102,6 +104,7 @@ func formatDisplayValue(rule FieldRule, value any) string {
 	return strings.TrimSpace(rule.ValueLabels[key])
 }
 
+// valueLabelKey 将字段值转换为查询审计展示标签时使用的键。
 func valueLabelKey(value any) string {
 	switch v := value.(type) {
 	case nil:
@@ -139,6 +142,7 @@ func valueLabelKey(value any) string {
 	}
 }
 
+// valuesEqual 比较变更前后的字段值，兼容不同表示形式的等价值。
 func valuesEqual(before, after any) bool {
 	if reflect.DeepEqual(before, after) {
 		return true

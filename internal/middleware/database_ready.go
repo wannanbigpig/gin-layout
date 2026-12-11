@@ -20,6 +20,7 @@ func OptionalDatabaseReadyGuard() gin.HandlerFunc {
 	return databaseReadyGuard(true)
 }
 
+// databaseReadyGuard 构造数据库就绪检查中间件，可按调用方设置跳过无用户身份的请求。
 func databaseReadyGuard(skipWhenNoUID bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if skipWhenNoUID && c.GetUint(global.ContextKeyUID) == 0 {

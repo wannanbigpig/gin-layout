@@ -4,16 +4,15 @@ tmp_dir = "tmp"
 
 [build]
   args_bin = []
-  bin = "./tmp/worker -c ./config.yaml worker"
+  bin = "./tmp/worker"
   cmd = "go build -o ./tmp/worker"
-  env = ["GO_ENV=development"]
   delay = 0
   exclude_dir = ["assets", "tmp", "vendor", "testdata", "logs", "tests"]
   exclude_file = []
   exclude_regex = ["_test.go"]
   exclude_unchanged = false
   follow_symlink = false
-  full_bin = ""
+  full_bin = "exec env GO_ENV=development ./tmp/worker -c ./config.yaml worker"
   include_dir = []
   include_ext = ["go", "tpl", "tmpl", "html"]
   include_file = []

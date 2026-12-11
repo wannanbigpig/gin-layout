@@ -25,19 +25,25 @@ import (
 )
 
 const (
-	SMSConfigKey       = "sms.config"
+	// SMSConfigKey 是系统配置表中保存短信设置的配置键。
+	SMSConfigKey = "sms.config"
+	// smsConfigManageTab 将短信设置交由专属配置页管理。
 	smsConfigManageTab = "sms"
+	// smsEncryptedPrefix 标识数据库中采用 v1 格式加密的短信凭据。
 	smsEncryptedPrefix = "enc:v1:"
 )
 
+// SMSConfigService 管理短信配置的读写、敏感凭据保留及测试发送。
 type SMSConfigService struct {
-	registry *sms.Registry
+	registry *sms.Registry // 识别短信供应商配置和敏感字段的注册表
 }
 
+// NewSMSConfigService 使用默认供应商注册表创建短信配置服务。
 func NewSMSConfigService() *SMSConfigService {
 	return &SMSConfigService{registry: sms.DefaultRegistry()}
 }
 
+// providerRegistry 取得当前服务使用的短信供应商注册表，未指定时使用默认注册表。
 func (s *SMSConfigService) providerRegistry() *sms.Registry {
 	if s != nil && s.registry != nil {
 		return s.registry
@@ -45,16 +51,17 @@ func (s *SMSConfigService) providerRegistry() *sms.Registry {
 	return sms.DefaultRegistry()
 }
 
+// Get 读取短信配置，根据参数决定是否隐藏供应商凭据。
 func (s *SMSConfigService) Get(maskSensitive bool) (sms.Config, error) {
 	return s.get(maskSensitive, false)
 }
 
-// GetStrict refuses a legacy fallback when the primary SMS config read fails.
-// Account-change verification must not be disabled by a transient database error.
+// GetStrict 读取短信主配置，读取失败时直接返回错误，避免账号变更验证意外采用降级策略。
 func (s *SMSConfigService) GetStrict(maskSensitive bool) (sms.Config, error) {
 	return s.get(maskSensitive, true)
 }
 
+// get 读取短信配置专表，按读取选项处理凭据并兼容历史配置。
 func (s *SMSConfigService) get(maskSensitive, strict bool) (sms.Config, error) {
 	settings := sms.DefaultConfig()
 
@@ -113,6 +120,7 @@ func (s *SMSConfigService) get(maskSensitive, strict bool) (sms.Config, error) {
 	return settings, nil
 }
 
+// getLegacySysConfig 从历史系统配置项读取短信设置。
 func (s *SMSConfigService) getLegacySysConfig() (sms.Config, error) {
 	settings := sms.DefaultConfig()
 	value, err := storageSysConfigValue(SMSConfigKey)
@@ -128,6 +136,7 @@ func (s *SMSConfigService) getLegacySysConfig() (sms.Config, error) {
 	return settings, nil
 }
 
+// Save 校验并保存短信配置，将供应商凭据加密，并返回脱敏的审计差异。
 func (s *SMSConfigService) Save(next sms.Config) (string, error) {
 	next.ApplyDefaults()
 	current, err := s.Get(false)
@@ -208,6 +217,7 @@ func (s *SMSConfigService) Save(next sms.Config) (string, error) {
 	return auditdiff.Marshal(items), nil
 }
 
+// LoginEnabled 判断短信已启用且当前配置可构建短信登录调度器。
 func (s *SMSConfigService) LoginEnabled() bool {
 	settings, err := s.Get(false)
 	if err != nil || !settings.Enabled {
@@ -224,6 +234,7 @@ func (s *SMSConfigService) Test(ctx context.Context, actorID uint, countryCode, 
 	}
 	draft.ApplyDefaults()
 	registry := s.providerRegistry()
+	// 只有注册的敏感字段带有掩码才读取已存密钥，将原值补回这次测试的草稿。
 	hasMask, err := hasMaskedSMSProviderSecret(draft, registry)
 	if err != nil {
 		return newSMSConfigInputError("当前短信测试配置格式不正确", err)
@@ -241,6 +252,7 @@ func (s *SMSConfigService) Test(ctx context.Context, actorID uint, countryCode, 
 	if err != nil {
 		return err
 	}
+	// 配额需要跨实例生效；Redis 不可用时终止测试，避免绕过发送限制。
 	client := data.RedisInitializedClient()
 	if client == nil || !data.RedisInitializedReady() {
 		return e.NewDependencyNotReadyError()
@@ -249,6 +261,7 @@ func (s *SMSConfigService) Test(ctx context.Context, actorID uint, countryCode, 
 	if err != nil {
 		return err
 	}
+	// 用号码摘要计数，避免把手机号写入 Redis 键。先占配额再调用供应商，超时也保留这次计数。
 	phoneKey := smsConfigHMAC(secret, normalizeSMSPhone(countryCode, phone))
 	if err := reserveSMSTestQuota(ctx, client, actorID, phoneKey, draft.OTP.GlobalDailyLimit); err != nil {
 		return err
@@ -262,6 +275,7 @@ func (s *SMSConfigService) Test(ctx context.Context, actorID uint, countryCode, 
 	return nil
 }
 
+// buildSMSTestDispatcher 校验待测试的短信设置，并据此构建发送测试短信的调度器。
 func buildSMSTestDispatcher(settings sms.Config, registries ...*sms.Registry) (*sms.Dispatcher, error) {
 	if !settings.Enabled {
 		return nil, newSMSConfigInputError("请先在当前测试配置中启用短信", errors.New("draft SMS configuration is disabled"))
@@ -283,6 +297,7 @@ func buildSMSTestDispatcher(settings sms.Config, registries ...*sms.Registry) (*
 	return dispatcher, nil
 }
 
+// newSMSConfigInputError 创建带原始原因的短信配置参数错误。
 func newSMSConfigInputError(message string, cause error) *e.BusinessError {
 	businessErr := e.NewBusinessError(e.InvalidParameter, message)
 	if cause != nil {
@@ -291,7 +306,9 @@ func newSMSConfigInputError(message string, cause error) *e.BusinessError {
 	return businessErr
 }
 
+// reserveSMSTestQuota 在 Redis 中原子检查手机号冷却期及操作者、目标号码和全局日配额。
 func reserveSMSTestQuota(ctx context.Context, client *redis.Client, actorID uint, phoneKey string, globalLimit int) error {
+	// 脚本原子预留各维度额度，1=预留成功，0=号码冷却中，-1=任一日额度已满。
 	const script = `
 if redis.call('EXISTS',KEYS[1])==1 then return 0 end
 local actor=tonumber(redis.call('GET',KEYS[2]) or '0')
@@ -314,12 +331,14 @@ return 1`
 	return nil
 }
 
+// smsConfigHMAC 使用 HMAC-SHA256 为给定值生成带密钥的摘要。
 func smsConfigHMAC(secret, value string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(value))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// upsertSMSSysConfig 在指定事务内新增或更新系统配置中的短信设置。
 func upsertSMSSysConfig(tx *gorm.DB, value string) error {
 	configModel := model.NewSysConfig()
 	configModel.SetDB(tx)
@@ -349,8 +368,10 @@ func upsertSMSSysConfig(tx *gorm.DB, value string) error {
 	}, tx)
 }
 
+// smsProviderSecretTransform 定义配置中供应商敏感字段的转换操作。
 type smsProviderSecretTransform func(provider, field, value string) (string, error)
 
+// transformSMSProviderSecrets 遍历注册表声明的敏感字段，按传入规则转换并回写其值。
 func transformSMSProviderSecrets(settings *sms.Config, registry *sms.Registry, transform smsProviderSecretTransform) error {
 	if settings == nil || transform == nil {
 		return nil
@@ -397,6 +418,7 @@ func transformSMSProviderSecrets(settings *sms.Config, registry *sms.Registry, t
 	return nil
 }
 
+// smsProviderSecretValue 读取指定短信供应商的单个敏感字段值。
 func smsProviderSecretValue(settings sms.Config, provider, field string) (string, error) {
 	raw, ok := settings.Providers[provider]
 	if !ok {
@@ -417,6 +439,7 @@ func smsProviderSecretValue(settings sms.Config, provider, field string) (string
 	return value, nil
 }
 
+// mergeSMSProviderSecrets 用现有凭据替换提交配置中的掩码，保留新提交的真实值。
 func mergeSMSProviderSecrets(next *sms.Config, current sms.Config, registry *sms.Registry) error {
 	return transformSMSProviderSecrets(next, registry, func(provider, field, value string) (string, error) {
 		if value != sms.MaskPlaceholder {
@@ -426,6 +449,7 @@ func mergeSMSProviderSecrets(next *sms.Config, current sms.Config, registry *sms
 	})
 }
 
+// smsProviderSecretSnapshot 按供应商和字段名提取当前凭据值，供配置差异核对。
 func smsProviderSecretSnapshot(settings sms.Config, registry *sms.Registry) (map[string]string, error) {
 	result := make(map[string]string)
 	if registry == nil {
@@ -447,6 +471,7 @@ func smsProviderSecretSnapshot(settings sms.Config, registry *sms.Registry) (map
 	return result, nil
 }
 
+// equalStringMaps 比较两组字符串映射的内容是否一致。
 func equalStringMaps(left, right map[string]string) bool {
 	if len(left) != len(right) {
 		return false
@@ -459,6 +484,7 @@ func equalStringMaps(left, right map[string]string) bool {
 	return true
 }
 
+// hasMaskedSMSProviderSecret 检查供应商敏感字段中是否仍含有掩码占位符。
 func hasMaskedSMSProviderSecret(settings sms.Config, registry *sms.Registry) (bool, error) {
 	values, err := smsProviderSecretSnapshot(settings, registry)
 	if err != nil {
@@ -472,18 +498,22 @@ func hasMaskedSMSProviderSecret(settings sms.Config, registry *sms.Registry) (bo
 	return false, nil
 }
 
+// clearSMSProviderSecrets 清空已注册供应商的敏感字段。
 func clearSMSProviderSecrets(settings *sms.Config, registry *sms.Registry) error {
 	return transformSMSProviderSecrets(settings, registry, func(_, _, _ string) (string, error) { return "", nil })
 }
 
+// normalizeSMSPhone 合并国际区号和手机号，并统一使用一个前导加号。
 func normalizeSMSPhone(countryCode, phone string) string {
 	return "+" + strings.TrimPrefix(strings.TrimSpace(countryCode), "+") + strings.TrimSpace(phone)
 }
 
+// smsCredentialSecretKey 派生用于加解密短信供应商凭据的专用密钥。
 func smsCredentialSecretKey() (string, error) {
 	return credential.DeriveKey(credential.PurposeSMSProvider)
 }
 
+// encryptSMSSecrets 将已注册供应商的敏感配置加密后写回短信设置。
 func encryptSMSSecrets(settings *sms.Config, registries ...*sms.Registry) error {
 	registry := sms.DefaultRegistry()
 	if len(registries) > 0 && registries[0] != nil {
@@ -505,6 +535,7 @@ func encryptSMSSecrets(settings *sms.Config, registries ...*sms.Registry) error 
 	})
 }
 
+// decryptStoredSMSSecret 解密已保存的短信供应商凭据，拒绝不支持的凭据格式。
 func decryptStoredSMSSecret(_, _, secret string) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", nil

@@ -15,9 +15,10 @@ import (
 
 // ExportCenterController 统一导出中心控制器。
 type ExportCenterController struct {
-	controller.Api
+	controller.Api // 复用管理接口的响应和身份读取方法。
 }
 
+// NewExportCenterController 创建处理个人导出记录查询的控制器。
 func NewExportCenterController() *ExportCenterController {
 	return &ExportCenterController{}
 }

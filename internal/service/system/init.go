@@ -1,32 +1,30 @@
 package system
 
 import (
-	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/data"
-	taskcron "github.com/wannanbigpig/gin-layout/internal/cron"
+	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
+	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/i18n"
 	"github.com/wannanbigpig/gin-layout/internal/routers"
 	"github.com/wannanbigpig/gin-layout/internal/service/access"
+	"github.com/wannanbigpig/gin-layout/internal/service/menu"
 	"github.com/wannanbigpig/gin-layout/internal/validator"
+	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 	"github.com/wannanbigpig/gin-layout/pkg/utils"
 )
 
-func init() {
-	_ = taskcron.RegisterHandler(taskcron.HandlerCronResetSystemData, func(ctx context.Context, payload map[string]any) error {
-		_ = ctx
-		_ = payload
-		return ReinitializeSystemData()
-	})
-}
-
 const (
+	// defaultSort 是初始化系统 API 元数据时采用的默认排序值。
 	defaultSort = 100
 )
 
@@ -53,7 +51,7 @@ func InitApiRoutes() error {
 	}
 
 	// 构建API数据
-	apiData, err := buildApiData(engine.Routes(), catalog.MetaMap())
+	apiData, err := buildApiData(engine.Routes(), catalog.Routes())
 	if err != nil {
 		return fmt.Errorf("构建 API 路由数据失败: %w", err)
 	}
@@ -62,10 +60,81 @@ func InitApiRoutes() error {
 	if err := saveApiData(apiData); err != nil {
 		return fmt.Errorf("保存API数据失败: %w", err)
 	}
+	if err := ensureFileShowHiddenPermission(); err != nil {
+		return fmt.Errorf("登记隐藏目录按钮权限失败: %w", err)
+	}
+	if err := ensureArticlePublishImmediatelyPermission(); err != nil {
+		return fmt.Errorf("登记文章立即发布按钮权限失败: %w", err)
+	}
+	if err := ensureWorkOrderTransferPermission(); err != nil {
+		return fmt.Errorf("登记工单移交按钮权限失败: %w", err)
+	}
 	if err := access.NewPermissionSyncCoordinator().SyncAll(); err != nil {
 		return fmt.Errorf("同步权限策略闭环失败: %w", err)
 	}
 	return nil
+}
+
+// ensureFileShowHiddenPermission 为文件资源菜单补齐隐藏目录权限。文件接口自行检查该权限。
+func ensureFileShowHiddenPermission() error {
+	params := form.NewCreateMenuForm()
+	params.Code = global.FileShowHiddenPermission
+	params.TitleI18n = map[string]string{i18n.LocaleZhCN: "显示隐藏目录", i18n.LocaleEnUS: "Show hidden folders"}
+	params.Icon = "ant-design:eye-outlined"
+	params.Sort = 65
+	return ensureDefaultButtonPermission(model.Menu{FullPath: "/system/file", Type: model.MENU}, params)
+}
+
+// ensureArticlePublishImmediatelyPermission 在文章管理下补齐立即发布按钮，API 绑定由默认映射同步。
+func ensureArticlePublishImmediatelyPermission() error {
+	params := form.NewCreateMenuForm()
+	params.Code = "article:publishImmediately"
+	params.TitleI18n = map[string]string{i18n.LocaleZhCN: "立即发布", i18n.LocaleEnUS: "Publish immediately"}
+	params.Icon = "ep:promotion"
+	params.Sort = 65
+	return ensureDefaultButtonPermission(model.Menu{Code: "article", Type: model.MENU}, params)
+}
+
+// ensureWorkOrderTransferPermission 在工单中心补齐独立的移交按钮权限。
+func ensureWorkOrderTransferPermission() error {
+	params := form.NewCreateMenuForm()
+	params.Code = "workOrder:transfer"
+	params.TitleI18n = map[string]string{i18n.LocaleZhCN: "移交工单", i18n.LocaleEnUS: "Transfer work order"}
+	params.Icon = "ep:switch"
+	params.Sort = 110
+	return ensureDefaultButtonPermission(model.Menu{Code: "workOrder", Type: model.MENU}, params)
+}
+
+// ensureDefaultButtonPermission 只补齐缺少的按钮节点，保留现有设置和角色授权。
+func ensureDefaultButtonPermission(parentFilter model.Menu, params *form.CreateMenu) error {
+	menuModel := model.NewMenu()
+	buttons, err := menuModel.FindIdsByCodes([]string{params.Code})
+	if err != nil || len(buttons) != 0 {
+		return err
+	}
+	db, err := menuModel.GetDB()
+	if err != nil {
+		return err
+	}
+	var parent model.Menu
+	err = db.Where(&parentFilter).Take(&parent).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	params.Pid = parent.ID
+	params.Type = model.BUTTON
+	params.Status = global.Yes
+	params.IsAuth = global.Yes
+	params.IsShow = global.Yes
+	err = menu.NewMenuService().Create(params, i18n.LocaleZhCN)
+	var businessErr *e.BusinessError
+	if errors.As(err, &businessErr) && businessErr.GetCode() == e.MenuCodeExists {
+		return nil
+	}
+	return err
 }
 
 // RebuildUserPermissions 按数据库关系全量重建用户最终 API 权限。
@@ -79,26 +148,39 @@ func RebuildUserPermissions() error {
 	return access.NewPermissionSyncCoordinator().SyncAll()
 }
 
-// buildApiData 构建API数据
-func buildApiData(routes []gin.RouteInfo, apiMap routers.RouteMetaMap) ([]map[string]any, error) {
+// buildApiData 为每条路由声明生成一条 API 记录，并核对所有实际注册的方法。
+func buildApiData(routes []gin.RouteInfo, declared []routers.CompiledRoute) ([]map[string]any, error) {
+	type endpoint struct{ method, path string }
+	registered := make(map[endpoint]int, len(routes))
+	for i, route := range routes {
+		registered[endpoint{route.Method, route.Path}] = i
+	}
 	date := time.Now().Format(time.DateTime)
-	apiData := make([]map[string]any, 0, len(routes))
-
-	for _, route := range routes {
-		code := utils.MD5(route.Method + "_" + route.Path)
-		meta, ok := apiMap[code]
-		if !ok {
-			return nil, fmt.Errorf("missing route metadata for %s %s", route.Method, route.Path)
+	apiData := make([]map[string]any, len(routes))
+	for _, meta := range declared {
+		// 保留 Gin 原有的入库顺序；ANY 只占用首个实际方法的位置，共用一个权限 ID。
+		first := len(routes)
+		for _, method := range meta.HTTPMethods() {
+			key := endpoint{method, meta.Path}
+			i, ok := registered[key]
+			if !ok {
+				return nil, fmt.Errorf("missing registered route for %s %s", method, meta.Path)
+			}
+			first = min(first, i)
+			delete(registered, key)
 		}
-
-		apiData = append(apiData, map[string]any{
-			"code":             code,
+		if first == len(routes) {
+			return nil, fmt.Errorf("invalid route method %q for %s", meta.Method, meta.Path)
+		}
+		handler := routes[first].Handler
+		apiData[first] = map[string]any{
+			"code":             utils.MD5(meta.Method + "_" + meta.Path),
 			"name":             meta.Title,
 			"name_i18n":        i18n.MarshalLocaleMap(meta.TitleI18n),
-			"route":            route.Path,
-			"method":           route.Method,
-			"func":             extractHandlerName(route.Handler),
-			"func_path":        route.Handler,
+			"route":            meta.Path,
+			"method":           meta.Method,
+			"func":             extractHandlerName(handler),
+			"func_path":        handler,
 			"is_auth":          int(meta.Auth),
 			"description":      meta.Desc,
 			"description_i18n": i18n.MarshalLocaleMap(meta.DescI18n),
@@ -107,10 +189,12 @@ func buildApiData(routes []gin.RouteInfo, apiMap routers.RouteMetaMap) ([]map[st
 			"created_at":       date,
 			"updated_at":       date,
 			"group_code":       meta.GroupCode,
-		})
+		}
 	}
-
-	return apiData, nil
+	for key := range registered {
+		return nil, fmt.Errorf("missing route metadata for %s %s", key.method, key.path)
+	}
+	return slices.DeleteFunc(apiData, func(row map[string]any) bool { return row == nil }), nil
 }
 
 // extractHandlerName 提取处理器名称

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -48,7 +49,7 @@ func TestCorsHandlerReflectsOriginWhenCredentialsEnabled(t *testing.T) {
 
 	restoreConfig := config.ReplaceConfigForTesting(&config.Conf{
 		AppConfig: autoload.AppConfig{
-			CorsOrigins:     []string{"*"},
+			CorsOrigins:     []string{"http://localhost:3000"},
 			CorsCredentials: true,
 		},
 	})
@@ -75,6 +76,38 @@ func TestCorsHandlerReflectsOriginWhenCredentialsEnabled(t *testing.T) {
 	}
 	if got := recorder.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
 		t.Fatalf("expected credentials header true, got %q", got)
+	}
+}
+
+func TestCorsHandlerVariesResponsesByOrigin(t *testing.T) {
+	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.CorsOrigins = []string{"https://admin.example.com"}
+		cfg.CorsCredentials = true
+	})
+	t.Cleanup(restore)
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) { c.Header("Vary", "Accept-Encoding") }, CorsHandler())
+	engine.GET("/demo", func(c *gin.Context) { c.Status(http.StatusOK) })
+	for _, tc := range []struct {
+		name, method, origin string
+		status               int
+	}{
+		{"same-origin", http.MethodGet, "", http.StatusOK},
+		{"allowed", http.MethodGet, "https://admin.example.com", http.StatusOK},
+		{"denied", http.MethodGet, "https://other.example.com", http.StatusForbidden},
+		{"preflight", http.MethodOptions, "https://admin.example.com", http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/demo", nil)
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, req)
+			if vary := response.Header().Values("Vary"); response.Code != tc.status || len(vary) != 2 || vary[0] != "Accept-Encoding" || vary[1] != "Origin" {
+				t.Fatalf("status=%d Vary=%v", response.Code, vary)
+			}
+		})
 	}
 }
 
@@ -186,5 +219,60 @@ func TestGetExposeHeadersSupportsWildcard(t *testing.T) {
 
 	if got := getExposeHeaders(cfg); got != "*" {
 		t.Fatalf("expected wildcard expose headers, got %q", got)
+	}
+}
+
+func TestCorsHandlerExposesRateLimitHeaders(t *testing.T) {
+	const origin = "https://app.example.com"
+	for _, tc := range []struct {
+		name        string
+		credentials bool
+		expose      []string
+		wantExpose  string
+	}{
+		{
+			name: "credentialed default", credentials: true,
+			wantExpose: "*, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
+		},
+		{
+			name: "credentialed wildcard", credentials: true, expose: []string{"*"},
+			wantExpose: "*, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
+		},
+		{
+			name: "custom list", expose: []string{"X-Request-ID", "x-ratelimit-remaining"},
+			wantExpose: "X-Request-ID, x-ratelimit-remaining, X-RateLimit-Limit, X-RateLimit-Reset, Retry-After",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(config.ReplaceConfigForTesting(&config.Conf{
+				AppConfig: autoload.AppConfig{
+					CorsOrigins:       []string{origin},
+					CorsCredentials:   tc.credentials,
+					CorsExposeHeaders: tc.expose,
+				},
+			}))
+			engine := gin.New()
+			engine.Use(CorsHandler(), RateLimit(1, time.Minute))
+			engine.GET("/demo", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+			for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+				req := httptest.NewRequest(http.MethodGet, "/demo", nil)
+				req.Header.Set("Origin", origin)
+				if tc.credentials {
+					req.AddCookie(&http.Cookie{Name: "session", Value: "example"})
+				}
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, req)
+				if w.Code != status {
+					t.Fatalf("expected status %d, got %d", status, w.Code)
+				}
+				if actual := w.Result().Header.Get("Access-Control-Expose-Headers"); actual != tc.wantExpose {
+					t.Fatalf("HTTP %d expose headers = %q, want %q", status, actual, tc.wantExpose)
+				}
+				if status == http.StatusTooManyRequests && w.Result().Header.Get("Retry-After") == "" {
+					t.Fatal("429 should also carry the Retry-After value")
+				}
+			}
+		})
 	}
 }

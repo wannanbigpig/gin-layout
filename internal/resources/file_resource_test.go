@@ -6,6 +6,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 )
 
+// TestFileReferenceTransformerAddsDisplayNames 验证管理员头像的文件引用对外显示中文来源和字段名。
 func TestFileReferenceTransformerAddsDisplayNames(t *testing.T) {
 	result := NewFileReferenceTransformer().ToStruct(&model.UploadFileReference{
 		FileID:     1,
@@ -21,6 +22,7 @@ func TestFileReferenceTransformerAddsDisplayNames(t *testing.T) {
 	}
 }
 
+// TestFileReferenceTransformerFallsBackToRawNames 验证自定义引用缺少展示名时返回原始来源和字段名。
 func TestFileReferenceTransformerFallsBackToRawNames(t *testing.T) {
 	result := NewFileReferenceTransformer().ToStruct(&model.UploadFileReference{
 		OwnerType:  "custom_owner",
@@ -34,11 +36,12 @@ func TestFileReferenceTransformerFallsBackToRawNames(t *testing.T) {
 	}
 }
 
+// TestFileResourceTransformerAddsStatusDisplayNames 验证已上传图片返回状态和来源文案，以及原图和缩略图地址。
 func TestFileResourceTransformerAddsStatusDisplayNames(t *testing.T) {
 	result := NewFileResourceTransformer().ToStruct(&model.UploadFiles{
 		UUID:          "1234567890abcdef1234567890abcdef",
 		OriginName:    "avatar.png",
-		FileType:      "image",
+		FileType:      model.FileTypeImage,
 		MimeType:      "image/png",
 		StorageStatus: model.StorageStatusStored,
 		UploadSource:  model.UploadSourceBackend,
@@ -61,20 +64,14 @@ func TestFileResourceTransformerAddsStatusDisplayNames(t *testing.T) {
 	}
 }
 
+// TestFileResourceTransformerLeavesThumbnailURLBlankForNonImage 验证 PDF 文件的缩略图地址为空。
 func TestFileResourceTransformerLeavesThumbnailURLBlankForNonImage(t *testing.T) {
 	result := NewFileResourceTransformer().ToStruct(&model.UploadFiles{
 		UUID:     "abcdef1234567890abcdef1234567890",
-		FileType: "pdf",
+		FileType: model.FileTypePDF,
 		MimeType: "application/pdf",
 	})
 	if result.ThumbnailURL != "" {
 		t.Fatalf("expected thumbnail_url empty for non-image, got %q", result.ThumbnailURL)
-	}
-}
-
-func TestFileUploadBatchFailureCarriesCodeAndMessage(t *testing.T) {
-	result := &FileUploadBatchFailure{ClientID: "c1", Code: 11006, Message: "failed"}
-	if result.ClientID != "c1" || result.Code != 11006 || result.Message != "failed" {
-		t.Fatalf("unexpected batch failure payload: %#v", result)
 	}
 }

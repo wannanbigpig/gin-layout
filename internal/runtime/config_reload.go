@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 )
 
+// registerOnce 确保日志、数据源和权限执行器的配置重载处理器只注册一次。
 var registerOnce sync.Once
 
 // RegisterConfigReloadHandlers 注册一次可预备、整体提交的运行时更新。
@@ -22,6 +23,7 @@ func RegisterConfigReloadHandlers() {
 	})
 }
 
+// prepareRuntimeReload 为日志、连接和权限执行器准备新实例，并返回提交、放弃及收尾操作。
 func prepareRuntimeReload(oldConfig, newConfig *config.Conf, diff config.ConfigDiff) (config.ConfigReloadChange, error) {
 	var loggerChange config.ConfigReloadChange
 	var err error
@@ -46,6 +48,7 @@ func prepareRuntimeReload(oldConfig, newConfig *config.Conf, diff config.ConfigD
 	}
 	var commitEnforcer func()
 	if diff.MysqlChanged {
+		// 用候选连接先加载权限策略，避免发布一个能连库却无法鉴权的运行配置。
 		commitEnforcer, err = casbinx.PrepareEnforcerReload(preparedData.MysqlDB())
 		if err != nil {
 			abort()
@@ -73,6 +76,7 @@ func prepareRuntimeReload(oldConfig, newConfig *config.Conf, diff config.ConfigD
 	}, nil
 }
 
+// logWarnings 记录已变更的配置字段，并提示哪些字段需要重启才能生效。
 func logWarnings(diff config.ConfigDiff) {
 	if len(diff.ChangedFields) > 0 {
 		log.Logger.Info("Applied config changes", zap.Strings("fields", diff.ChangedFields))

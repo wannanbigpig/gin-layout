@@ -2,11 +2,12 @@ package model
 
 // DeptRoleMap 部门角色关联表
 type DeptRoleMap struct {
-	BaseModel
-	DeptId uint `json:"dept_id"` // 菜单ID
-	RoleId uint `json:"role_id"` // RoleID
+	BaseModel      // 记录主键、创建及更新时间
+	DeptId    uint `json:"dept_id"` // 菜单ID
+	RoleId    uint `json:"role_id"` // 关联角色 ID，对应 role.id
 }
 
+// NewDeptRoleMap 创建部门直接角色关联模型，并将通用模型方法绑定到该实例。
 func NewDeptRoleMap() *DeptRoleMap {
 	return BindModel(&DeptRoleMap{})
 }
@@ -16,10 +17,12 @@ func (m *DeptRoleMap) TableName() string {
 	return "department_role_map"
 }
 
+// DeleteByDeptId 删除指定部门的全部直接角色关联。
 func (m *DeptRoleMap) DeleteByDeptId(deptId uint) error {
 	return m.DeleteWhere("dept_id = ?", deptId)
 }
 
+// CreateBatch 批量保存部门直接绑定的角色。
 func (m *DeptRoleMap) CreateBatch(mappings []*DeptRoleMap) error {
 	db, err := m.GetDB()
 	if err != nil {
@@ -70,9 +73,10 @@ func (m *DeptRoleMap) DeptRoleMapByDeptIds(deptIds []uint) (map[uint][]uint, err
 	if err != nil {
 		return nil, err
 	}
+	// row 只读取部门与其直接绑定角色的关联 ID，供批量查询分组。
 	type row struct {
-		DeptId uint
-		RoleId uint
+		DeptId uint // 直接绑定关系所涉及的部门 ID
+		RoleId uint // 直接绑定关系所涉及的角色 ID
 	}
 	var rows []row
 	if err := db.Table(m.TableName()).Select("dept_id,role_id").Where("dept_id IN ?", deptIds).Scan(&rows).Error; err != nil {

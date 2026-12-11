@@ -10,10 +10,10 @@ import (
 // DynamicSubscription 管理一个需要随 Redis client 或频道命名空间变化而重建的订阅。
 // 实例应只由单个 goroutine 驱动；调用方负责定时调用 Refresh。
 type DynamicSubscription struct {
-	client   *redis.Client
-	channels []string
-	pubsub   *redis.PubSub
-	messages <-chan *redis.Message
+	client   *redis.Client         // 当前建立订阅使用的 Redis 客户端
+	channels []string              // 当前订阅的频道，变更时重新订阅
+	pubsub   *redis.PubSub         // 负责当前频道订阅的连接
+	messages <-chan *redis.Message // 交给调用方读取的当前订阅通道
 }
 
 // Refresh 返回当前订阅消息通道。client 或频道变化时会先关闭旧订阅再重建。

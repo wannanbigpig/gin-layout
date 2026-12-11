@@ -34,6 +34,7 @@ type LoggerConfig struct {
 	DivisionSize DivisionSize `mapstructure:"division_size"`
 }
 
+// Logger 提供日志输出位置、文件轮转和保留期限的默认配置。
 var Logger = LoggerConfig{
 	Output:          "file", // 默认输出到文件
 	DefaultDivision: "time", // 默认按时间切割

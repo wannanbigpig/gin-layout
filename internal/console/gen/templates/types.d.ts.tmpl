@@ -1,3 +1,8 @@
+{{- if .HasJSON}}
+/** JSON 接口值，数组和对象直接传输。 */
+export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue }
+
+{{end -}}
 /** {{.MenuTitle}}实体 */
 export interface {{.ModelName}} {
   id: number
@@ -47,19 +52,14 @@ export type {{.ModelName}}Detail = {{.ModelName}}
 export interface {{.ModelName}}CreateParams {
 {{- range .FormFields}}
 {{- if .IsForm}}
-  {{.JsonTag}}{{- if not (eq .BindingTag "required") }}?{{- end}}: {{tsType .GoType}}
+  {{.JsonTag}}{{- if not .Required }}?{{- end}}: {{tsType .GoType}}
 {{- end}}
 {{- end}}
 }
 
 /** {{.MenuTitle}}更新参数 */
-export interface {{.ModelName}}UpdateParams {
+export interface {{.ModelName}}UpdateParams extends {{.ModelName}}CreateParams {
   id: number
-{{- range .FormFields}}
-{{- if .IsForm}}
-  {{.JsonTag}}?: {{tsType .GoType}}
-{{- end}}
-{{- end}}
 }
 
 {{- if .HasOptions}}

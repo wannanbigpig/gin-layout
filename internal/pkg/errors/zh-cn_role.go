@@ -1,5 +1,6 @@
 package errors
 
+// init 注册角色模块的中文错误提示。
 func init() {
 	mergeZhCNText(map[int]string{
 		RoleNotFound:     "角色不存在",

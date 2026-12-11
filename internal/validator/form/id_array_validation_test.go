@@ -71,3 +71,25 @@ func TestIDArraysAllowPositiveValues(t *testing.T) {
 		t.Fatalf("expected positive api_list to pass, got %v", err)
 	}
 }
+
+func TestRoleBindingsAllowExplicitEmptyArrayButRequireField(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		id         string
+		newPayload func() any
+	}{
+		{"user", "user_id", func() any { return NewBindRole() }},
+		{"department", "dept_id", func() any { return NewDeptBindRole() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := bindJSONBody(t, `{"`+tc.id+`":1,"role_ids":[]}`, tc.newPayload()); err != nil {
+				t.Fatalf("explicit empty role_ids must clear bindings: %v", err)
+			}
+			for _, body := range []string{`{"` + tc.id + `":1}`, `{"` + tc.id + `":1,"role_ids":null}`} {
+				if err := bindJSONBody(t, body, tc.newPayload()); err == nil {
+					t.Fatalf("omitted/null role_ids must not clear bindings: %s", body)
+				}
+			}
+		})
+	}
+}

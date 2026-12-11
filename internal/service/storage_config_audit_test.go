@@ -13,6 +13,7 @@ import (
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 )
 
+// TestStorageSettingsAuditDiffRedactsChangedSecrets 存储配置审计只记录发生变化的字段，并隐去变更前后的密钥值。
 func TestStorageSettingsAuditDiffRedactsChangedSecrets(t *testing.T) {
 	before := StorageSettings{ActiveDriver: "local"}
 	before.Config.AliyunOSS.AccessKeySecret = "old-private-key"
@@ -31,6 +32,7 @@ func TestStorageSettingsAuditDiffRedactsChangedSecrets(t *testing.T) {
 	}
 }
 
+// TestStorageSettingsDoNotFallBackOnDatabaseFailure 数据库未初始化时，读取存储配置直接返回该错误。
 func TestStorageSettingsDoNotFallBackOnDatabaseFailure(t *testing.T) {
 	_, err := NewStorageConfigService().Get(false)
 	if !errors.Is(err, model.ErrDBUninitialized) {
@@ -38,6 +40,7 @@ func TestStorageSettingsDoNotFallBackOnDatabaseFailure(t *testing.T) {
 	}
 }
 
+// TestStorageSecretEncryptedAtRestAndDecryptsForRuntime 存储配置的凭证在持久化时加密，供运行时解密使用。
 func TestStorageSecretEncryptedAtRestAndDecryptsForRuntime(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
 		cfg.Security.CredentialEncryptionKey = "storage-test-master-key-for-tests-32"
@@ -67,6 +70,7 @@ func TestStorageSecretEncryptedAtRestAndDecryptsForRuntime(t *testing.T) {
 	}
 }
 
+// TestStorageSecretMaskReusesStoredPlaintextAndEmptyDraftClears 回填的掩码保留原密钥，显式空值清除密钥，生成脱敏副本时保留原配置。
 func TestStorageSecretMaskReusesStoredPlaintextAndEmptyDraftClears(t *testing.T) {
 	current := filestorage.DefaultConfig()
 	current.AliyunOSS.AccessKeySecret = "stored-secret"
@@ -92,6 +96,7 @@ func TestStorageSecretMaskReusesStoredPlaintextAndEmptyDraftClears(t *testing.T)
 	}
 }
 
+// TestStorageSecretRequiresCredentialEncryptionKey 缺少存储凭证加密密钥时返回依赖未就绪，并提示所需配置项。
 func TestStorageSecretRequiresCredentialEncryptionKey(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
 		cfg.Security.CredentialEncryptionKey = ""
@@ -110,6 +115,7 @@ func TestStorageSecretRequiresCredentialEncryptionKey(t *testing.T) {
 	}
 }
 
+// TestCustomStorageProviderSensitiveFieldUsesRegisteredLifecycle 自定义存储驱动注册的敏感字段支持加密、解密、掩码回填和显式清空。
 func TestCustomStorageProviderSensitiveFieldUsesRegisteredLifecycle(t *testing.T) {
 	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) {
 		cfg.Security.CredentialEncryptionKey = "custom-storage-provider-key-for-tests"

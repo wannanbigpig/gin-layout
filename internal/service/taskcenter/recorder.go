@@ -2,71 +2,116 @@ package taskcenter
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
+	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
+	baseservice "github.com/wannanbigpig/gin-layout/internal/service"
 )
 
 const (
-	maxPayloadBytes = 64 * 1024
-	maxErrorBytes   = 8 * 1024
-	finishTimeout   = 3 * time.Second
+	maxPayloadBytes = 1<<24 - 1 // task_runs.payload 为 MEDIUMTEXT，存储完整重试载荷。
+	// maxErrorBytes 限制持久化的任务错误说明长度，单位为字节。
+	maxErrorBytes = 8 * 1024
+	// FinishTimeout 限制任务结束状态落库的等待时间。
+	FinishTimeout = 3 * time.Second
 )
+
+// ErrTaskCanceled 表示手动取消已经持久化，队列重投时无需再次执行。
+var ErrTaskCanceled = errors.New("task run canceled")
 
 // ErrTaskRunStatusChanged 当任务执行记录的状态已被其他操作（如取消）修改时返回此错误。
 var ErrTaskRunStatusChanged = errors.New("task run status has already been changed")
 
+// errTaskRunFinishNotClaimed 表示正常收尾未取得写入资格，需要在新事务中检查是否有取消请求。
+var errTaskRunFinishNotClaimed = errors.New("task run finish was not claimed")
+
+// IsMySQLDeadlock 判断 MySQL 是否已因死锁回滚整笔事务。
+func IsMySQLDeadlock(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1213
+}
+
+// WithRunLookupTransaction 为任务认领、手动 cron 开始登记或失败收尾开启事务。
+// MySQL 使用 READ COMMITTED，让锁定读继续保护已有记录，同时避免空查持有索引间隙锁。
+// 调用方应传入连接池，由本函数开启独立事务。
+func WithRunLookupTransaction(db *gorm.DB, write func(tx *gorm.DB) error) error {
+	if db.Dialector.Name() == "mysql" {
+		return db.Transaction(write, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	}
+	return db.Transaction(write)
+}
+
 // RunStart 描述一次任务开始执行时的上下文。
 type RunStart struct {
-	TaskCode       string
-	Kind           string
-	Source         string
-	SourceID       string
-	Queue          string
-	CronSpec       string
-	Attempt        int
-	MaxRetry       int
-	RetryOfRunID   uint
-	RetryRootRunID uint
-	RetrySeq       int
-	Payload        []byte
-	TriggerUserID  uint
-	TriggerAccount string
-	TriggerConfirm string
-	TriggerReason  string
+	TaskCode          string // 该次执行所属的任务定义编码
+	Kind              uint8  // 任务种类，1=异步任务（默认），2=定时任务，可由管理员手动触发
+	Source            uint8  // 触发来源，1=队列投递（默认），2=定时调度，3=手动触发或人工重试
+	SourceID          string // 队列入口使用任务 ID，定时调度使用任务名；同一周期任务的多次运行可共用该名称
+	Queue             string // 任务投递的队列名称
+	CronSpec          string // 对应定时任务的 cron 表达式
+	Attempt           int    // 队列消费使用自动重试次数加 1，普通首次入队或周期调度可为 0
+	MaxRetry          int    // 自动重试次数上限
+	RetryOfRunID      uint   // 触发本次人工重试的上一次运行 ID
+	RetryRootRunID    uint   // 该人工重试链最初的运行 ID
+	RetrySeq          int    // 本次人工重试在链内的序号
+	Payload           []byte // 任务收到的原始载荷
+	TriggerUserID     uint   // 发起本次执行的管理员 ID
+	TriggerAccount    string // 人工触发该次执行的管理员账号
+	TriggerConfirm    string // 触发者提供的确认内容，写入任务事件元数据
+	TriggerReason     string // 人工触发的原因，写入任务事件元数据
+	CheckExportStatus bool   // 从业务页面提交新导出时，在登记事务内检查定义是否启用
 }
 
 // RunFinish 描述一次任务执行结束时的结果。
 type RunFinish struct {
-	Status            string
-	Error             error
-	NextRunAt         *time.Time
-	CanceledBy        uint
-	CanceledByAccount string
-	CancelReason      string
+	Status            uint8               // 本次执行结果，0=按 Error 推导，3=成功，4=失败，5=已取消，6=等待重试，7=超时，8=中断
+	Error             error               // 执行错误；未显式指定 Status 时用于推导结束状态
+	FinishedAt        time.Time           // 任务实际结束时间，零值使用本次收尾时间；补写结果时沿用原结束时间计算耗时和统计窗口
+	RecordDeadline    time.Time           // 收尾记账重试共用的截止时间，零值使用单次写入限时
+	NextRunAt         *time.Time          // 已安排的下次尝试时间
+	CanceledBy        uint                // 发起取消操作的管理员 ID
+	CanceledByAccount string              // 发起取消的管理员账号
+	CancelReason      string              // 发起人填写的取消原因
+	QueueHandler      *QueueHandlerResult // 仅异步处理器实际返回或退出时提供，Asynq 失败回调不设置
+}
+
+// QueueHandlerResult 保存实际的异步处理结果，独立于 Asynq 提前触发的超时或取消回调。
+type QueueHandlerResult struct {
+	Err        error // 实际处理器返回的错误，nil 表示业务成功
+	CancelOnly bool  // 仅确认取消，非取消时由 Asynq 错误回调负责收尾
 }
 
 // Recorder 持久化任务执行记录。
 type Recorder interface {
+	// Enqueue 登记等待调度的任务执行并返回执行记录。
 	Enqueue(ctx context.Context, input RunStart) (*model.TaskRun, error)
+	// Start 登记任务开始执行，返回供后续记录结果使用的运行记录。
 	Start(ctx context.Context, input RunStart) (*model.TaskRun, error)
+	// Finish 根据执行结果完成任务记录，保存结束状态及运行信息。
 	Finish(ctx context.Context, run *model.TaskRun, input RunFinish) error
 }
 
+// recorder 将任务执行、事件和统计记录写入任务中心。
 type recorder struct {
-	db *gorm.DB
+	db *gorm.DB // 任务运行记录的数据库连接
 }
 
 var (
-	factoryMu       sync.RWMutex
+	// factoryMu 保护默认执行记录器工厂的读取、替换和恢复。
+	factoryMu sync.RWMutex
+	// recorderFactory 创建任务中心使用的默认执行记录器。
 	recorderFactory = func() Recorder {
 		return NewRecorder()
 	}
@@ -105,14 +150,18 @@ func SetRecorderForTesting(next Recorder) func() {
 	}
 }
 
+// Start 为周期调度创建新的运行记录，队列投递及人工重试可沿用已有排队记录。
 func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, error) {
+	if len(input.Payload) > maxPayloadBytes {
+		return nil, errors.New("task payload exceeds MEDIUMTEXT size limit")
+	}
 	if strings.TrimSpace(input.TaskCode) == "" {
 		return nil, errors.New("task code is required")
 	}
-	if input.Kind == "" {
+	if input.Kind == 0 {
 		input.Kind = model.TaskKindAsync
 	}
-	if input.Source == "" {
+	if input.Source == 0 {
 		input.Source = model.TaskSourceQueue
 	}
 
@@ -136,18 +185,46 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 	run.RetryOfRunID = input.RetryOfRunID
 	run.RetryRootRunID = input.RetryRootRunID
 	run.RetrySeq = input.RetrySeq
-	run.Payload = truncateBytes(input.Payload, maxPayloadBytes)
+	run.Payload = string(input.Payload)
 	run.StartedAt = &now
 
-	err = db.Transaction(func(tx *gorm.DB) error {
-		// 复用同 source_id 的排队/重试记录，或收尾失败后遗留的旧尝试，避免自动重试分裂记录。
-		if input.SourceID != "" {
+	// 周期调度的 source_id 是固定任务名，每次触发独立执行；仅其他来源需要加锁查找可复用的投递。
+	periodicCron := input.Kind == model.TaskKindCron && input.Source == model.TaskSourceCron
+	var readyToCommit bool
+	start := func(tx *gorm.DB, lookup DeliveryRunLookup) error {
+		if input.SourceID != "" && !periodicCron {
 			var existing model.TaskRun
-			findErr := tx.Where("task_code = ? AND source_id = ?", input.TaskCode, input.SourceID).
-				Where("status IN ? OR (status = ? AND attempt < ?)", []string{model.TaskRunStatusPending, model.TaskRunStatusRetrying}, model.TaskRunStatusRunning, input.Attempt).
-				Order("id DESC").First(&existing).Error
+			statuses := []any{model.TaskRunStatusPending, model.TaskRunStatusRetrying}
+			query := tx.Where("task_code = ? AND source_id = ?", input.TaskCode, input.SourceID)
+			exportDelivery := input.Source == model.TaskSourceQueue && input.Attempt > 0 && IsExportTaskCode(input.TaskCode)
+			if input.Source == model.TaskSourceQueue {
+				statuses = append(statuses, model.TaskRunStatusCanceled, model.TaskRunStatusCanceling)
+				if exportDelivery {
+					// 回调可能先于本次领取完成。队列重投复用已提交的文件，迟到执行不得重开终态。
+					statuses = append(statuses, model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusTimeout, model.TaskRunStatusInterrupted)
+				}
+				if input.Queue != "" {
+					// Asynq 的自定义任务 ID 仅在队列内唯一。兼容未记录队列的历史任务。
+					query = query.Where("queue = ? OR queue = '' OR queue IS NULL", input.Queue)
+				}
+			}
+			claimCondition := "status IN ? OR (status = ? AND attempt < ?)"
+			if input.Source == model.TaskSourceQueue {
+				// 取消信号可能已使队列安排重投。即使原处理器随后成功或失败，也不能重新执行。
+				claimCondition += " OR cancel_requested_at IS NOT NULL"
+			}
+			findErr := lookup.Find(query.Where(claimCondition, statuses, model.TaskRunStatusRunning, input.Attempt), &existing)
 			if findErr == nil {
+				if existing.Status == model.TaskRunStatusCanceled || existing.Status == model.TaskRunStatusCanceling || existing.CancelRequestedAt != nil {
+					return ErrTaskCanceled
+				}
 				run = &existing
+				if run.Status == model.TaskRunStatusSuccess {
+					return nil
+				}
+				if model.IsFailedTaskStatus(run.Status) || (exportDelivery && run.Status == model.TaskRunStatusRetrying && input.Attempt <= run.Attempt) {
+					return ErrTaskRunStatusChanged
+				}
 				retryOfRunID := input.RetryOfRunID
 				if retryOfRunID == 0 {
 					retryOfRunID = existing.RetryOfRunID
@@ -161,7 +238,7 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 					retrySeq = existing.RetrySeq
 				}
 				source := input.Source
-				if strings.TrimSpace(existing.Source) != "" {
+				if existing.Source != 0 {
 					source = existing.Source
 				}
 				eventInput := input
@@ -180,25 +257,27 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 				run.RetryRootRunID = retryRootRunID
 				run.RetrySeq = retrySeq
 				run.ErrorMessage = ""
-				run.Payload = truncateBytes(input.Payload, maxPayloadBytes)
+				run.Payload = string(input.Payload)
 				run.StartedAt = &now
 				run.FinishedAt = nil
 				run.DurationMS = 0
+				run.DetailRecordMode = model.TaskDetailRecordUndecided
 				if err := tx.Model(&model.TaskRun{}).Where("id = ?", run.ID).Updates(map[string]any{
-					"kind":              run.Kind,
-					"source":            run.Source,
-					"queue":             run.Queue,
-					"status":            run.Status,
-					"attempt":           run.Attempt,
-					"max_retry":         run.MaxRetry,
-					"retry_of_run_id":   run.RetryOfRunID,
-					"retry_root_run_id": run.RetryRootRunID,
-					"retry_seq":         run.RetrySeq,
-					"error_message":     run.ErrorMessage,
-					"payload":           run.Payload,
-					"started_at":        run.StartedAt,
-					"finished_at":       run.FinishedAt,
-					"duration_ms":       run.DurationMS,
+					"kind":               run.Kind,
+					"source":             run.Source,
+					"queue":              run.Queue,
+					"status":             run.Status,
+					"attempt":            run.Attempt,
+					"max_retry":          run.MaxRetry,
+					"retry_of_run_id":    run.RetryOfRunID,
+					"retry_root_run_id":  run.RetryRootRunID,
+					"retry_seq":          run.RetrySeq,
+					"error_message":      run.ErrorMessage,
+					"payload":            run.Payload,
+					"started_at":         run.StartedAt,
+					"finished_at":        run.FinishedAt,
+					"duration_ms":        run.DurationMS,
+					"detail_record_mode": run.DetailRecordMode,
 				}).Error; err != nil {
 					return err
 				}
@@ -206,7 +285,7 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 					return err
 				}
 				if input.Source == model.TaskSourceCron {
-					return upsertCronState(tx, run, input.CronSpec, "", nil, true, time.Time{})
+					return upsertCronState(tx, run, input.CronSpec, "", true, time.Time{})
 				}
 				return nil
 			}
@@ -222,24 +301,51 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 			return err
 		}
 		if input.Source == model.TaskSourceCron {
-			return upsertCronState(tx, run, input.CronSpec, "", nil, true, time.Time{})
+			if err := upsertCronState(tx, run, input.CronSpec, "", true, time.Time{}); err != nil {
+				return err
+			}
 		}
+		readyToCommit = true
 		return nil
-	})
-	if err != nil {
+	}
+	queueDelivery := input.Kind == model.TaskKindAsync && input.Source == model.TaskSourceQueue
+	manualCron := input.Kind == model.TaskKindCron && input.Source == model.TaskSourceManual
+	startWithoutQueueLookup := func(tx *gorm.DB) error { return start(tx, DeliveryRunLookup{}) }
+	if input.SourceID != "" && queueDelivery {
+		err = WithQueueRunTransaction(db, input.TaskCode, input.SourceID, start)
+	} else if input.SourceID != "" && manualCron {
+		err = WithRunLookupTransaction(db, startWithoutQueueLookup)
+	} else {
+		err = db.Transaction(startWithoutQueueLookup)
+	}
+	if err == nil {
+		return run, nil
+	}
+	if !periodicCron || !readyToCommit || IsMySQLDeadlock(err) {
 		return nil, err
+	}
+
+	// 开始事务的提交回执可能丢失。只核实本轮的主键，避免另插一条或复用同名历史记录。
+	verifyErr := db.Where("id = ? AND task_code = ? AND kind = ? AND source = ? AND source_id = ? AND status = ?",
+		run.ID, run.TaskCode, run.Kind, run.Source, run.SourceID, model.TaskRunStatusRunning).Take(&model.TaskRun{}).Error
+	if verifyErr != nil {
+		return nil, fmt.Errorf("提交定时任务开始记录失败: %w，核实运行 ID %d 失败: %v", err, run.ID, verifyErr)
 	}
 	return run, nil
 }
 
+// Enqueue 创建排队状态的任务运行记录和相应事件。
 func (r *recorder) Enqueue(ctx context.Context, input RunStart) (*model.TaskRun, error) {
+	if len(input.Payload) > maxPayloadBytes {
+		return nil, errors.New("task payload exceeds MEDIUMTEXT size limit")
+	}
 	if strings.TrimSpace(input.TaskCode) == "" {
 		return nil, errors.New("task code is required")
 	}
-	if input.Kind == "" {
+	if input.Kind == 0 {
 		input.Kind = model.TaskKindAsync
 	}
-	if input.Source == "" {
+	if input.Source == 0 {
 		input.Source = model.TaskSourceQueue
 	}
 
@@ -262,9 +368,21 @@ func (r *recorder) Enqueue(ctx context.Context, input RunStart) (*model.TaskRun,
 	run.RetryOfRunID = input.RetryOfRunID
 	run.RetryRootRunID = input.RetryRootRunID
 	run.RetrySeq = input.RetrySeq
-	run.Payload = truncateBytes(input.Payload, maxPayloadBytes)
+	run.Payload = string(input.Payload)
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if input.CheckExportStatus {
+			// 与启停更新使用同一行锁，并允许多个新提交并发登记。
+			var definition model.TaskDefinition
+			err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("status").
+				Where("code = ? AND deleted_at = 0", input.TaskCode).Take(&definition).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && definition.Status != model.TaskStatusEnabled {
+				return e.NewBusinessError(e.ExportTaskDisabled)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
@@ -275,102 +393,181 @@ func (r *recorder) Enqueue(ctx context.Context, input RunStart) (*model.TaskRun,
 	return run, nil
 }
 
+// Finish 记录任务结束状态，并按记录策略更新事件、统计和定时任务状态。
 func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFinish) error {
 	if run == nil || run.ID == 0 {
 		return nil
 	}
-	status := input.Status
-	if status == "" {
-		switch {
-		case errors.Is(input.Error, context.DeadlineExceeded):
-			status = model.TaskRunStatusTimeout
-		case errors.Is(input.Error, context.Canceled):
-			status = model.TaskRunStatusInterrupted
-		case input.Error != nil:
-			status = model.TaskRunStatusFailed
-		default:
-			status = model.TaskRunStatusSuccess
-		}
-	}
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	// 执行已超时或取消时仍须落库终态，独立超时避免停机被数据库拖住。
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	finishParent := context.WithoutCancel(ctx)
+	if run.Kind == model.TaskKindCron && run.Source == model.TaskSourceCron && !input.FinishedAt.IsZero() {
+		// 周期调度已剥离业务取消，所有记账尝试共用调度器给出的截止时间。
+		finishParent = ctx
+	}
+	deadline := time.Now().Add(FinishTimeout)
+	if !input.RecordDeadline.IsZero() && input.RecordDeadline.Before(deadline) {
+		deadline = input.RecordDeadline
+	}
+	finishCtx, cancel := context.WithDeadline(finishParent, deadline)
 	defer cancel()
 	db, err := r.dbWithContext(finishCtx)
 	if err != nil {
 		return err
 	}
 
-	finishedAt := utils.FormatDate{Time: time.Now()}
-	errorMessage := ""
-	eventType, eventMessage := resolveFinishEvent(status)
-	if input.Error != nil {
-		errorMessage = truncateString(input.Error.Error(), maxErrorBytes)
-		eventMessage = errorMessage
-		if status == model.TaskRunStatusFailed {
-			eventType = model.TaskEventFail
-		}
-	}
-	input.Status = status
-
-	durationMS := float64(0)
-	if run.StartedAt != nil && !run.StartedAt.IsZero() {
-		duration := finishedAt.Time.Sub(run.StartedAt.Time)
-		durationMS = float64(duration.Nanoseconds()) / 1000000.0
-		durationMS = float64(int(durationMS*10000+0.5)) / 10000.0
+	if input.FinishedAt.IsZero() {
+		input.FinishedAt = time.Now()
 	}
 
-	run.Status = status
-	run.ErrorMessage = errorMessage
-	run.FinishedAt = &finishedAt
-	run.DurationMS = durationMS
-
-	return db.Transaction(func(tx *gorm.DB) error {
-		detail := resolveDetailDecision(tx, run, status)
-		run.DetailRecordMode = detail.Mode
-		allowedStatuses := []string{model.TaskRunStatusRunning, model.TaskRunStatusPending}
-		if status == model.TaskRunStatusCanceled {
+	finish := func(tx *gorm.DB, conditional bool) error {
+		input := input
+		allowedStatuses := []any{model.TaskRunStatusRunning, model.TaskRunStatusPending}
+		if input.QueueHandler != nil {
+			if !conditional {
+				// Asynq 可以先调用 ErrorHandler。只有实际处理器收尾才可认领取消中的记录。
+				var current model.TaskRun
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status", "cancel_requested_at").
+					Where("id = ? AND attempt = ?", run.ID, run.Attempt).Take(&current).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return ErrTaskRunStatusChanged
+					}
+					return err
+				}
+				if current.Status == model.TaskRunStatusCanceling {
+					intent, err := loadRunCancellation(tx, &current)
+					if err != nil {
+						return err
+					}
+					input = finishRequestedCancellation(run.TaskCode, input, intent)
+					run.CancelRequestedAt = current.CancelRequestedAt
+					allowedStatuses = []any{model.TaskRunStatusCanceling}
+				} else if input.QueueHandler.CancelOnly {
+					return nil
+				}
+			}
+		} else if input.Status == model.TaskRunStatusCanceled {
 			allowedStatuses = append(allowedStatuses, model.TaskRunStatusRetrying)
 		}
-		result := tx.Model(&model.TaskRun{}).Where("id = ? AND attempt = ? AND status IN ?", run.ID, run.Attempt, allowedStatuses).Updates(map[string]any{
-			"status":             run.Status,
-			"error_message":      run.ErrorMessage,
-			"finished_at":        run.FinishedAt,
-			"duration_ms":        run.DurationMS,
-			"detail_record_mode": run.DetailRecordMode,
-		})
+		status := input.Status
+		if status == 0 {
+			status = model.TaskResultStatus(input.Error)
+		}
+		input.Status = status
+		eventType, eventMessage := resolveFinishEvent(status)
+		run.ErrorMessage = ""
+		if input.Error != nil {
+			run.ErrorMessage = truncateString(input.Error.Error(), maxErrorBytes)
+			eventMessage = run.ErrorMessage
+		}
+		run.Status = status
+		run.FinishedAt = &utils.FormatDate{Time: input.FinishedAt}
+		run.DurationMS = 0
+		if run.StartedAt != nil && !run.StartedAt.IsZero() {
+			durationMS := float64(input.FinishedAt.Sub(run.StartedAt.Time).Nanoseconds()) / 1000000.0
+			run.DurationMS = float64(int(durationMS*10000+0.5)) / 10000.0
+		}
+		updates := map[string]any{
+			"status":        run.Status,
+			"error_message": run.ErrorMessage,
+			"finished_at":   run.FinishedAt,
+			"duration_ms":   run.DurationMS,
+		}
+		var detail detailDecision
+		if !conditional {
+			detail = resolveDetailDecision(tx, run, status)
+			run.DetailRecordMode = detail.Mode
+			updates["detail_record_mode"] = detail.Mode
+		}
+		// 用尝试序号及原状态认领这次收尾，迟到的旧消费者不能覆盖新一轮执行结果或重复计入统计。
+		result := tx.Model(&model.TaskRun{}).Where("id = ? AND attempt = ? AND status IN ?", run.ID, run.Attempt, allowedStatuses).Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
+			if conditional {
+				return errTaskRunFinishNotClaimed
+			}
 			return ErrTaskRunStatusChanged
 		}
-		if err := tx.Create(newEvent(run.ID, eventType, eventMessage, finishMeta(input))).Error; err != nil {
+		if conditional {
+			// 取得写入资格后再读明细策略，避免在等待并发写入期间提前固定读取快照。
+			detail = resolveDetailDecision(tx, run, status)
+			run.DetailRecordMode = detail.Mode
+			if detail.Keep {
+				if err := tx.Model(&model.TaskRun{}).Where("id = ?", run.ID).
+					UpdateColumn("detail_record_mode", detail.Mode).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if status == model.TaskRunStatusCanceled && IsExportTaskCode(run.TaskCode) {
+			// 与任务收尾共用事务。文件先提交则回滚任务取消，取消先落库则 worker 无法提交文件。
+			exporter := baseservice.NewExportCenterServiceWithDeps(baseservice.ExportCenterServiceDeps{DB: tx})
+			if err := exporter.MarkCanceledIfExists(finishCtx, run.ID, input.CancelReason); err != nil {
+				if errors.Is(err, baseservice.ErrExportRecordFinalized) {
+					return ErrTaskRunStatusChanged
+				}
+				return err
+			}
+		}
+		meta := finishMeta(input)
+		if run.CancelRequestedAt != nil {
+			meta["attempt"] = run.Attempt
+		}
+		if err := tx.Create(newEvent(run.ID, eventType, eventMessage, meta)).Error; err != nil {
 			return err
 		}
 		if status == model.TaskRunStatusRetrying {
 			return nil
+		}
+		// 先完成任务明细写入和清理，再锁定共享的统计窗口，避免等待其他任务索引时阻塞其统计写入。
+		if !detail.Keep {
+			if err := deleteRunDetail(tx, run.ID); err != nil {
+				return err
+			}
 		}
 		statsWindowStart, err := recordTaskRunStat(tx, run, detail.Keep && status == model.TaskRunStatusSuccess)
 		if err != nil {
 			return err
 		}
 		if run.Source == model.TaskSourceCron {
-			if err := upsertCronState(tx, run, "", errorMessage, input.NextRunAt, detail.Keep, statsWindowStart); err != nil {
+			if err := upsertCronState(tx, run, "", run.ErrorMessage, detail.Keep, statsWindowStart); err != nil {
 				return err
 			}
 		}
-		if !detail.Keep {
-			return deleteRunDetail(tx, run.ID)
-		}
 		return nil
+	}
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); !nested && input.QueueHandler != nil && !input.QueueHandler.CancelOnly {
+		originalRun := *run
+		err := db.Transaction(func(tx *gorm.DB) error { return finish(tx, true) })
+		if !errors.Is(err, errTaskRunFinishNotClaimed) {
+			return err
+		}
+		// 条件更新失败时结束本次事务，重新判断同一尝试是否已进入取消流程。
+		*run = originalRun
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		return finish(tx, false)
 	})
 }
 
-func resolveFinishEvent(status string) (eventType string, message string) {
+// finishRequestedCancellation 用处理器实际结果终结取消中的运行。导出已在申请时撤销产物提交资格。
+func finishRequestedCancellation(taskCode string, input, intent RunFinish) RunFinish {
+	if IsExportTaskCode(taskCode) || errors.Is(input.QueueHandler.Err, context.Canceled) {
+		intent.Status = model.TaskRunStatusCanceled
+		intent.FinishedAt = input.FinishedAt
+		return intent
+	}
+	input.Status = model.TaskResultStatus(input.QueueHandler.Err)
+	input.Error = input.QueueHandler.Err
+	return input
+}
+
+// resolveFinishEvent 将执行结束状态映射为事件类型和事件消息。
+func resolveFinishEvent(status uint8) (eventType uint8, message string) {
 	switch status {
 	case model.TaskRunStatusFailed:
 		return model.TaskEventFail, "task failed"
@@ -387,6 +584,7 @@ func resolveFinishEvent(status string) (eventType string, message string) {
 	}
 }
 
+// dbWithContext 获取任务记录器使用的数据库连接并绑定调用上下文。
 func (r *recorder) dbWithContext(ctx context.Context) (*gorm.DB, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -401,7 +599,8 @@ func (r *recorder) dbWithContext(ctx context.Context) (*gorm.DB, error) {
 	return db.WithContext(ctx), nil
 }
 
-func newEvent(runID uint, eventType, message string, meta map[string]any) *model.TaskRunEvent {
+// newEvent 构造任务运行事件，并限制消息长度、编码附加信息。
+func newEvent(runID uint, eventType uint8, message string, meta map[string]any) *model.TaskRunEvent {
 	return &model.TaskRunEvent{
 		RunID:     runID,
 		EventType: eventType,
@@ -410,6 +609,7 @@ func newEvent(runID uint, eventType, message string, meta map[string]any) *model
 	}
 }
 
+// inputMeta 提取触发来源、队列和尝试次数等任务开始事件的元数据。
 func inputMeta(input RunStart) map[string]any {
 	meta := map[string]any{
 		"kind":            input.Kind,
@@ -442,6 +642,7 @@ func inputMeta(input RunStart) map[string]any {
 	return meta
 }
 
+// finishMeta 提取结束状态、下次运行时间及取消人等任务结束事件的元数据。
 func finishMeta(input RunFinish) map[string]any {
 	meta := map[string]any{
 		"status": input.Status,
@@ -461,6 +662,7 @@ func finishMeta(input RunFinish) map[string]any {
 	return meta
 }
 
+// marshalMeta 将任务事件元数据编码为 JSON，空数据或编码失败时返回空对象。
 func marshalMeta(meta map[string]any) string {
 	if len(meta) == 0 {
 		return "{}"
@@ -472,7 +674,8 @@ func marshalMeta(meta map[string]any) string {
 	return string(raw)
 }
 
-func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError string, nextRunAt *time.Time, keepDetail bool, statsWindowStart time.Time) error {
+// upsertCronState 保存定时任务最近运行结果及明细引用，已有调度配置和时间由调度器同步。
+func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError string, keepDetail bool, statsWindowStart time.Time) error {
 	if run == nil || run.TaskCode == "" {
 		return nil
 	}
@@ -487,12 +690,9 @@ func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError
 	state.LastStartedAt = run.StartedAt
 	state.LastFinishedAt = run.FinishedAt
 	state.LastError = truncateString(lastError, maxErrorBytes)
-	if nextRunAt != nil {
-		state.NextRunAt = &utils.FormatDate{Time: *nextRunAt}
-	}
 	if run.Status == model.TaskRunStatusSuccess {
 		state.LastSuccessAt = run.FinishedAt
-	} else if run.Status == model.TaskRunStatusFailed || run.Status == model.TaskRunStatusTimeout || run.Status == model.TaskRunStatusInterrupted {
+	} else if model.IsFailedTaskStatus(run.Status) {
 		state.LastFailedAt = run.FinishedAt
 	}
 	if !statsWindowStart.IsZero() {
@@ -503,23 +703,21 @@ func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError
 		"last_status",
 		"last_started_at",
 		"last_finished_at",
-		"next_run_at",
-		"last_success_at",
-		"last_failed_at",
 		"last_stats_window_start",
 		"last_error",
 		"updated_at",
+		"last_run_id",
 	}
-	if keepDetail {
-		assignments = append(assignments, "last_run_id")
+	if state.LastSuccessAt != nil {
+		assignments = append(assignments, "last_success_at")
 	}
-	if cronSpec != "" {
-		assignments = append(assignments, "cron_spec")
+	if state.LastFailedAt != nil {
+		assignments = append(assignments, "last_failed_at")
 	}
-
 	return tx.Omit(
 		"active_status",
 		"active_cron_spec",
+		"next_run_at",
 		"last_sync_at",
 		"last_sync_status",
 		"last_sync_error",
@@ -530,16 +728,7 @@ func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError
 	}).Create(state).Error
 }
 
-func truncateBytes(raw []byte, limit int) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if len(raw) <= limit {
-		return string(raw)
-	}
-	return string(raw[:limit]) + "...(truncated)"
-}
-
+// truncateString 按字节限制任务记录文本的长度，并为截断结果追加标记。
 func truncateString(raw string, limit int) string {
 	if raw == "" || len(raw) <= limit {
 		return raw

@@ -2,12 +2,7 @@ package form
 
 {{- if or .HasJSON .HasDateTime}}
 import (
-	{{- if .HasJSON}}
-	"gorm.io/datatypes"
-	{{- end}}
-	{{- if .HasDateTime}}
 	"{{.GoModule}}/internal/pkg/utils"
-	{{- end}}
 )
 {{end}}
 
@@ -60,7 +55,9 @@ func NewCreate{{.ModelName}}Form() *Create{{.ModelName}} {
 // Update{{.ModelName}} 更新参数。
 type Update{{.ModelName}} struct {
 	Id uint `form:"id" json:"id" binding:"required"`
-	{{.VarName}}MutablePayload
+{{- range .FormFields}}
+	{{.Name}} {{if and (not .Required) (not .IsJSON)}}*{{end}}{{.GoType}} `form:"{{.JsonTag}}" json:"{{.JsonTag}}"{{if .BindingTag}} binding:"{{if not .Required}}omitempty,{{end}}{{.BindingTag}}"{{end}}`
+{{- end}}
 }
 
 // NewUpdate{{.ModelName}}Form 初始化更新参数。

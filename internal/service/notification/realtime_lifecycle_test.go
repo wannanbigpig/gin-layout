@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+// TestHubUnregisterIsIdempotentUnderConcurrentCalls 验证并发注销同一连接能完成清理并关闭对端。
 func TestHubUnregisterIsIdempotentUnderConcurrentCalls(t *testing.T) {
 	serverConn, clientConn, cleanup := newRealtimeTestPair(t)
 	defer cleanup()
@@ -52,6 +53,7 @@ func TestHubUnregisterIsIdempotentUnderConcurrentCalls(t *testing.T) {
 	}
 }
 
+// TestShutdownRealtimeDispatcherSendsCloseFrame 验证实时服务关闭时客户端收到离开关闭帧，连接登记也被清理。
 func TestShutdownRealtimeDispatcherSendsCloseFrame(t *testing.T) {
 	serverConn, clientConn, cleanup := newRealtimeTestPair(t)
 	defer cleanup()
@@ -79,6 +81,7 @@ func TestShutdownRealtimeDispatcherSendsCloseFrame(t *testing.T) {
 	}
 }
 
+// TestCloseRealtimeClientsUsesOneGlobalDeadline 验证批量关闭连接共用一个超时期限，耗时不会随连接数量逐个累加。
 func TestCloseRealtimeClientsUsesOneGlobalDeadline(t *testing.T) {
 	clients := []*wsClient{{}, {}, {}}
 	release := make(chan struct{})
@@ -104,6 +107,7 @@ func TestCloseRealtimeClientsUsesOneGlobalDeadline(t *testing.T) {
 	workers.Wait()
 }
 
+// TestHubChannelSubscriberCountOnlyCountsMatchingSubscriptions 验证频道订阅数只统计订阅了该频道的连接。
 func TestHubChannelSubscriberCountOnlyCountsMatchingSubscriptions(t *testing.T) {
 	h := &hub{clients: make(map[uint]map[*wsClient]struct{}), maxConnsPerUser: wsMaxConnsPerUser, maxConnsTotal: wsMaxConnsTotal}
 	monitorClient := &wsClient{userID: 1, claims: &token.AdminCustomClaims{UserID: 1}}
@@ -121,11 +125,15 @@ func TestHubChannelSubscriberCountOnlyCountsMatchingSubscriptions(t *testing.T) 
 	}
 }
 
+// TestHandleClientMessageRepliesPongForApplicationPing 验证客户端发送应用层 ping 时收到 pong 消息。
 func TestHandleClientMessageRepliesPongForApplicationPing(t *testing.T) {
 	serverConn, clientConn, cleanup := newRealtimeTestPair(t)
 	defer cleanup()
 
-	client := &wsClient{userID: 7, conn: serverConn}
+	client := &wsClient{userID: 7, conn: serverConn, outbound: make(chan any, wsEventQueueSize), done: make(chan struct{})}
+	h := defaultHub
+	defer h.unregister(client)
+	go client.runOutput(h)
 	handleClientMessage(client, []byte(`{"action":"ping"}`))
 
 	_ = clientConn.SetReadDeadline(time.Now().Add(time.Second))
@@ -142,6 +150,39 @@ func TestHandleClientMessageRepliesPongForApplicationPing(t *testing.T) {
 	}
 }
 
+// TestBroadcastDoesNotWaitForSlowConnection 验证慢连接的积压不会拖住同一用户的其他连接。
+func TestBroadcastDoesNotWaitForSlowConnection(t *testing.T) {
+	h := &hub{clients: make(map[uint]map[*wsClient]struct{}), maxConnsPerUser: wsMaxConnsPerUser, maxConnsTotal: wsMaxConnsTotal}
+	serverConn, clientConn, cleanup := newRealtimeTestPair(t)
+	defer cleanup()
+	slow := &wsClient{userID: 7, outbound: make(chan any, 1), done: make(chan struct{})}
+	fast := &wsClient{userID: 7, conn: serverConn, outbound: make(chan any, 2), done: make(chan struct{})}
+	if err := h.register(slow); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.register(fast); err != nil {
+		t.Fatal(err)
+	}
+	defer h.unregister(fast)
+	go fast.runOutput(h)
+
+	h.broadcastToUser(7, Event{Event: "message_created", UserID: 7, MessageID: 21})
+	h.broadcastToUser(7, Event{Event: "message_created", UserID: 7, MessageID: 22})
+	select {
+	case <-slow.done:
+	default:
+		t.Fatal("expected overflow to disconnect the slow connection")
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(time.Second))
+	for _, want := range []uint{21, 22} {
+		var event Event
+		if err := clientConn.ReadJSON(&event); err != nil || event.MessageID != want {
+			t.Fatalf("message ID = %d, want %d (err %v)", event.MessageID, want, err)
+		}
+	}
+}
+
+// TestHubRegisterEnforcesPerUserConnectionLimit 验证单个用户达到连接上限后，新连接被拒绝且不占用名额。
 func TestHubRegisterEnforcesPerUserConnectionLimit(t *testing.T) {
 	h := &hub{clients: make(map[uint]map[*wsClient]struct{}), maxConnsPerUser: 1, maxConnsTotal: 10}
 	first := &wsClient{userID: 7}
@@ -158,6 +199,7 @@ func TestHubRegisterEnforcesPerUserConnectionLimit(t *testing.T) {
 	}
 }
 
+// TestHubRegisterEnforcesTotalConnectionLimit 验证全局连接数达到上限后，即使来自其他用户也拒绝注册。
 func TestHubRegisterEnforcesTotalConnectionLimit(t *testing.T) {
 	h := &hub{clients: make(map[uint]map[*wsClient]struct{}), maxConnsPerUser: 10, maxConnsTotal: 1}
 	first := &wsClient{userID: 7}
@@ -174,6 +216,7 @@ func TestHubRegisterEnforcesTotalConnectionLimit(t *testing.T) {
 	}
 }
 
+// TestStopRealtimeSubscriberCancelsRunner 验证停止实时订阅时运行中的订阅协程能收到取消并退出。
 func TestStopRealtimeSubscriberCancelsRunner(t *testing.T) {
 	started := make(chan struct{}, 1)
 	stopped := make(chan struct{}, 1)
@@ -206,6 +249,7 @@ func TestStopRealtimeSubscriberCancelsRunner(t *testing.T) {
 	}
 }
 
+// TestRunRealtimeSubscriberStopsBlockingReceiveWithoutWarn 验证停止订阅能及时打断阻塞接收，正常关闭不会记录警告。
 func TestRunRealtimeSubscriberStopsBlockingReceiveWithoutWarn(t *testing.T) {
 	server := newBlockingRealtimeRedisPubSubServer(t)
 	client := redis.NewClient(&redis.Options{
@@ -243,6 +287,7 @@ func TestRunRealtimeSubscriberStopsBlockingReceiveWithoutWarn(t *testing.T) {
 	}
 }
 
+// TestRealtimeSubscriberFollowsReplacedClientAndStops 验证更换 Redis 客户端后重新订阅，并能在取消时退出。
 func TestRealtimeSubscriberFollowsReplacedClientAndStops(t *testing.T) {
 	firstServer := newBlockingRealtimeRedisPubSubServer(t)
 	secondServer := newBlockingRealtimeRedisPubSubServer(t)
@@ -404,6 +449,7 @@ func readRealtimeRedisArray(reader *bufio.Reader) ([]string, error) {
 	return args, nil
 }
 
+// TestShutdownRealtimeDispatcherRejectsLateRegistration 验证服务关闭后拒绝新连接并维持原有连接计数。
 func TestShutdownRealtimeDispatcherRejectsLateRegistration(t *testing.T) {
 	previousHub := defaultHub
 	defaultHub = &hub{clients: make(map[uint]map[*wsClient]struct{}), maxConnsPerUser: wsMaxConnsPerUser, maxConnsTotal: wsMaxConnsTotal}

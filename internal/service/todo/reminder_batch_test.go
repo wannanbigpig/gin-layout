@@ -33,6 +33,7 @@ func (l *reminderQueryCounter) inserts(table string) int {
 	return count
 }
 
+// TestReminderRepeatedDeliveredBatchAvoidsPerTodoSQL 验证重复扫描整批已送达的待办时无需逐项查询或再次插入消息。
 func TestReminderRepeatedDeliveredBatchAvoidsPerTodoSQL(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.Local)
@@ -60,6 +61,7 @@ func TestReminderRepeatedDeliveredBatchAvoidsPerTodoSQL(t *testing.T) {
 	t.Logf("repeated batch: SQL=%d messages inserted=%d", len(counter.queries), counter.inserts("sys_messages"))
 }
 
+// TestReminderEnablingSMSAfterInAppOnlyQueuesMissingChannel 验证站内提醒已送达后开启短信时只补发短信。
 func TestReminderEnablingSMSAfterInAppOnlyQueuesMissingChannel(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.Local)
@@ -86,9 +88,10 @@ func TestReminderEnablingSMSAfterInAppOnlyQueuesMissingChannel(t *testing.T) {
 	}
 }
 
+// TestReminderEnablingInAppPreservesExistingSMSOutcome 验证短信已有投递结果时，补开站内提醒只新增站内消息。
 func TestReminderEnablingInAppPreservesExistingSMSOutcome(t *testing.T) {
-	for _, status := range []string{model.SMSDeliveryStatusAccepted, model.SMSDeliveryStatusUnknown, model.SMSDeliveryStatusFailed, model.SMSDeliveryStatusCanceled} {
-		t.Run(status, func(t *testing.T) {
+	for _, status := range []uint8{model.SMSDeliveryStatusAccepted, model.SMSDeliveryStatusUnknown, model.SMSDeliveryStatusFailed, model.SMSDeliveryStatusCanceled} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			db := newReminderTestDB(t)
 			now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.Local)
 			seedReminderUser(t, db, 7, model.AdminUserStatusEnabled)
@@ -118,6 +121,7 @@ func TestReminderEnablingInAppPreservesExistingSMSOutcome(t *testing.T) {
 	}
 }
 
+// TestReminderDeletedMessageStaysDeletedAndOverdueStartsNewCycle 验证主动删除提醒后同一周期不会重发，到期转为逾期时会开启新周期。
 func TestReminderDeletedMessageStaysDeletedAndOverdueStartsNewCycle(t *testing.T) {
 	db := newReminderTestDB(t)
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.Local)
@@ -128,7 +132,9 @@ func TestReminderDeletedMessageStaysDeletedAndOverdueStartsNewCycle(t *testing.T
 	if _, err := svc.Run(context.Background(), options); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.SysMessage{}).Where("user_id = ?", 7).Update("deleted_at", now).Error; err != nil {
+	if err := db.Model(&model.SysMessage{}).
+		Where("user_id = ?", 7).
+		Update("deleted_at", now.Unix()).Error; err != nil {
 		t.Fatal(err)
 	}
 	counter := &reminderQueryCounter{Interface: logger.Default}
@@ -144,14 +150,15 @@ func TestReminderDeletedMessageStaysDeletedAndOverdueStartsNewCycle(t *testing.T
 		t.Fatal(err)
 	}
 	var messages []model.SysMessage
-	if err := db.Order("id").Find(&messages).Error; err != nil {
+	if err := db.Unscoped().Order("id").Find(&messages).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 || messages[0].DeletedAt == nil || messages[1].Topic != model.MessageTopicTodoOverdue {
+	if len(messages) != 2 || messages[0].DeletedAt == 0 || messages[1].Topic != model.MessageTopicTodoOverdue {
 		t.Fatalf("unexpected reminder cycles: %+v", messages)
 	}
 }
 
+// TestReminderDeliveredBatchStillProcessesNewTodoOnNextPage 验证一整页待办已送达时扫描继续处理下一页的新提醒。
 func TestReminderDeliveredBatchStillProcessesNewTodoOnNextPage(t *testing.T) {
 	db := newReminderTestDB(t)
 	db.Config.Logger = logger.Default.LogMode(logger.Silent)
@@ -177,6 +184,7 @@ func TestReminderDeliveredBatchStillProcessesNewTodoOnNextPage(t *testing.T) {
 	}
 }
 
+// TestReminderBatchHonorsZeroAndThirtyDayLeadTimes 验证提前量为零时到期才提醒，设为三十天时包含该边界的待办。
 func TestReminderBatchHonorsZeroAndThirtyDayLeadTimes(t *testing.T) {
 	t.Run("zero only notifies once due", func(t *testing.T) {
 		db := newReminderTestDB(t)

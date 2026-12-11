@@ -20,10 +20,15 @@ import (
 )
 
 const (
-	auditEnqueueTimeout                   = 2 * time.Second
-	auditSyncPersistTimeout               = 2 * time.Second
-	auditStatsPersistTimeout              = 250 * time.Millisecond
-	defaultAuditSampleGetKeepEvery        = 10
+	// auditEnqueueTimeout 审计日志入队操作的等待上限。
+	auditEnqueueTimeout = 2 * time.Second
+	// auditSyncPersistTimeout 同步兜底写入审计日志的等待上限。
+	auditSyncPersistTimeout = 2 * time.Second
+	// auditStatsPersistTimeout 审计统计写入的等待上限。
+	auditStatsPersistTimeout = 250 * time.Millisecond
+	// defaultAuditSampleGetKeepEvery 普通 GET 审计默认每多少次请求保留一条样本。
+	defaultAuditSampleGetKeepEvery = 10
+	// defaultAuditSampleSlowKeepThresholdMs 达到此耗时的慢请求保留审计记录，单位为毫秒。
 	defaultAuditSampleSlowKeepThresholdMs = 1000
 	// auditStorageRetryCooldown 是存储不可用后的熔断冷却期：冷却期内短路，过后放行一次探测，
 	// 避免 DB 短暂故障被永久判定为不可用（探测成功即复位，失败则重新计时）。
@@ -31,32 +36,42 @@ const (
 )
 
 var (
+	// queueUnavailableLogged 标记本轮发布器不可用的告警是否已发出，成功入队后复位。
 	queueUnavailableLogged atomic.Bool
-	auditOverflowLogged    atomic.Bool
-	auditOverflowDropped   atomic.Uint64
-	storageUnavailable     atomic.Bool
-	storageRecoveryProbe   atomic.Bool
+	// auditOverflowLogged 限制审计缓冲溢出且无法同步落库时的重复告警。
+	auditOverflowLogged atomic.Bool
+	// auditOverflowDropped 累计因缓冲已满且无法同步落库而丢弃的快照数，存储恢复后汇报并清零。
+	auditOverflowDropped atomic.Uint64
+	// storageUnavailable 标记审计日志落库故障，冷却期间暂停写入尝试。
+	storageUnavailable atomic.Bool
+	// storageRecoveryProbe 确保冷却期结束后只有一个调用探测审计日志能否恢复写入。
+	storageRecoveryProbe atomic.Bool
 	// storageUnavailableSince 记录最近一次判定存储不可用的时刻（UnixNano），用于冷却期半开探测。
 	storageUnavailableSince atomic.Int64
-	statsUnavailable        atomic.Bool
-	statsRecoveryProbe      atomic.Bool
-	statsUnavailableSince   atomic.Int64
+	// statsUnavailable 标记请求统计写入故障，单独控制统计写入的冷却期。
+	statsUnavailable atomic.Bool
+	// statsRecoveryProbe 确保冷却期结束后只有一个调用探测请求统计能否恢复写入。
+	statsRecoveryProbe atomic.Bool
+	// statsUnavailableSince 记录最近一次请求统计写入故障的 Unix 纳秒时间，用于计算下次探测时间。
+	statsUnavailableSince atomic.Int64
 
 	// auditSampleCounter 用于低风险只读请求的 1/N 采样。
 	auditSampleCounter atomic.Uint64
 )
 
+// auditQueueDeps 注入审计日志入队、持久化及统计所需的操作。
 type auditQueueDeps struct {
-	Enqueue      func(ctx context.Context, kind string, snapshot *audit.AuditLogSnapshot) error
-	Persist      func(ctx context.Context, snapshot *audit.AuditLogSnapshot) error
-	PersistBatch func(ctx context.Context, snapshots []*audit.AuditLogSnapshot) error
-	RecordStat   func(ctx context.Context, snapshot *audit.AuditLogSnapshot) error
+	Enqueue      func(ctx context.Context, kind string, snapshot *audit.AuditLogSnapshot) error // 将审计快照投递给后台任务
+	Persist      func(ctx context.Context, snapshot *audit.AuditLogSnapshot) error              // 同步写入一条快照
+	PersistBatch func(ctx context.Context, snapshots []*audit.AuditLogSnapshot) error           // 批量补写暂存在内存中的快照
+	RecordStat   func(ctx context.Context, snapshot *audit.AuditLogSnapshot) error              // 将请求快照计入审计统计
 }
 
 // activeDeps 原子持有审计落库依赖。后台 worker goroutine 会并发读取，测试会在还原时写入，
 // 用原子指针替换裸函数变量，消除「worker 读 / 测试写」之间的数据竞争。
 var activeDeps atomic.Pointer[auditQueueDeps]
 
+// init 装配审计日志的入队、持久化及请求统计依赖。
 func init() {
 	activeDeps.Store(&auditQueueDeps{
 		Enqueue:      jobs.EnqueueAuditLog,
@@ -71,6 +86,7 @@ func currentDeps() auditQueueDeps {
 	return *activeDeps.Load()
 }
 
+// setAuditQueueDepsForTesting 临时替换审计队列依赖并返回恢复函数。
 func setAuditQueueDepsForTesting(deps auditQueueDeps) func() {
 	previous := *activeDeps.Load()
 	previousQueueUnavailable := queueUnavailableLogged.Load()
@@ -181,6 +197,7 @@ func enqueueAuditLog(_ *gin.Context, kind string, snapshot *audit.AuditLogSnapsh
 	audit.RecordQueueEnqueued()
 }
 
+// recordRequestStat 为普通请求和异常请求快照写入每日访问统计。
 func recordRequestStat(kind string, snapshot *audit.AuditLogSnapshot) {
 	if kind != jobs.AuditLogKindRequest && kind != jobs.AuditLogKindPanic {
 		return
@@ -228,6 +245,7 @@ func tryAcquireAuditStorageAttempt() bool {
 	return storageRecoveryProbe.CompareAndSwap(false, true)
 }
 
+// requestStatsInCooldown 判断请求统计写入失败后的冷却窗口是否仍有效。
 func requestStatsInCooldown() bool {
 	if !statsUnavailable.Load() {
 		return false
@@ -239,6 +257,7 @@ func requestStatsInCooldown() bool {
 	return time.Since(time.Unix(0, since)) < auditStorageRetryCooldown
 }
 
+// tryAcquireRequestStatsAttempt 判断能否写入请求统计，冷却结束后只允许一个恢复探测。
 func tryAcquireRequestStatsAttempt() bool {
 	if !statsUnavailable.Load() {
 		return true
@@ -249,6 +268,7 @@ func tryAcquireRequestStatsAttempt() bool {
 	return statsRecoveryProbe.CompareAndSwap(false, true)
 }
 
+// markRequestStatsUnavailable 记录统计存储故障并返回是否首次转入不可用状态。
 func markRequestStatsUnavailable() bool {
 	firstTransition := statsUnavailable.CompareAndSwap(false, true)
 	statsUnavailableSince.Store(time.Now().UnixNano())
@@ -256,6 +276,7 @@ func markRequestStatsUnavailable() bool {
 	return firstTransition
 }
 
+// markRequestStatsAvailable 清除请求统计存储的故障标记和恢复探测状态。
 func markRequestStatsAvailable() {
 	statsUnavailable.Store(false)
 	statsUnavailableSince.Store(0)
@@ -293,9 +314,8 @@ func markAuditStorageAvailable() {
 //   - ResponseStatus < 400（HTTP 层成功）
 //   - OperationStatus == 0（业务层成功）
 //
-// 新契约分工：
-//   - ResponseStatus：HTTP 状态码，4xx/5xx 表示协议层失败。
-//   - OperationStatus：业务状态码，!= 0 表示业务失败（与 HTTP 状态码无关）。
+// ResponseStatus 记录 HTTP 状态。统一响应的 OperationStatus 取业务码；
+// 未使用统一响应且 HTTP 状态为 4xx/5xx 时，OperationStatus 保留 HTTP 错误码。
 //
 // 慢请求豁免：即便命中上述采样候选，若执行耗时 >= 阈值（默认 1s）也强制保留，避免慢请求被采样丢弃。
 //
@@ -339,6 +359,7 @@ func shouldDropBySampling(snapshot *audit.AuditLogSnapshot) bool {
 	return n%uint64(keepEvery) != 0
 }
 
+// isReadOnlyMethod 判断请求方法是否属于可采样的 GET、HEAD 或 OPTIONS。
 func isReadOnlyMethod(method string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -348,6 +369,7 @@ func isReadOnlyMethod(method string) bool {
 	}
 }
 
+// resolveAuditSampleKeepEvery 读取只读请求审计日志的采样间隔。
 func resolveAuditSampleKeepEvery() int {
 	cfg := config.GetConfig()
 	if cfg == nil {
@@ -383,6 +405,7 @@ func enqueueIntoFallbackBuffer(kind string, snapshot *audit.AuditLogSnapshot) {
 	reportAuditPersistenceResult(kind, snapshot, "sync_fallback_buffer_full")
 }
 
+// reportAuditOverflowDrop 统计因缓冲溢出而丢弃的审计记录，并限制重复告警。
 func reportAuditOverflowDrop(kind string, snapshot *audit.AuditLogSnapshot) {
 	audit.RecordOverflowDrop()
 	count := auditOverflowDropped.Add(1)
@@ -395,6 +418,7 @@ func reportAuditOverflowDrop(kind string, snapshot *audit.AuditLogSnapshot) {
 		zap.Uint64("dropped_count", count))
 }
 
+// reportAuditPersistenceResult 同步尝试持久化单条审计快照并记录失败类型或恢复状态。
 func reportAuditPersistenceResult(kind string, snapshot *audit.AuditLogSnapshot, mode string) {
 	if snapshot == nil {
 		return

@@ -2,37 +2,26 @@
 
 `tests` 是项目 HTTP 接口集成测试入口，以 `internal/routers.AppRouteTree()` 为路由真相。
 
-当前非 Release 模式共 `140` 个接口：
-
-- 根路由 `2` 个：`GET /ping`、`GET /health/readiness`
-- 管理端 `/admin/v1` 路由 `138` 个
-- Release 模式不注册 `GET /admin/v1/demo`，因此为 `139` 个
+接口数量由路由目录动态决定，根路由包含 `GET /ping`、`GET /health/readiness`，管理端路由位于 `/admin/v1`；Release 模式不注册 `GET /admin/v1/demo`。可运行 `go test ./internal/routers -run TestRouteCatalogCounts -v` 查看当前开发和发布模式的实际数量。
 
 所有声明路由都至少会实际发起一次请求：根路由和公开路由使用显式场景，受保护路由由 `route_coverage_test.go` 自动生成鉴权用例；全部受保护 GET 和写接口还会带认证进入参数或业务处理层。新增路由若没有进入对应覆盖规则，测试会直接失败。
 
-`admin_test/route_scenarios_test.go` 进一步要求每个管理端路由显式归类：按当前实际列表为 `99` 个已有业务成功或状态流（包括个人工作台、个人请求日志、个人待办和 `GET /admin/v1/system/file/upload/options`）、`25` 个覆盖参数、NotFound、权限或幂等契约、`14` 个受 Redis、queue、multipart 文件系统或隔离对象存储约束。新增路由未分类、重复分类或删除路由后遗留分类都会导致测试失败。
+`admin_test/route_scenarios_test.go` 进一步要求每个管理端路由显式归类为已有业务成功或状态流、参数/NotFound/权限/幂等契约、或依赖 Redis/queue/multipart 文件系统/隔离对象存储的场景。实际数量以该文件和路由目录为准；新增路由未分类、重复分类或删除路由后遗留分类都会导致测试失败。
 
 ## 测试配置与真实 MySQL 约束
 
 - 接口测试**只**读取测试专用配置，**不会**回退业务 `config.yaml`。
 - 解析顺序：环境变量 `GOTEST_CONFIG`（或 `TEST_CONFIG`）→ 项目根 `config.test.yaml`。
-- 首次准备：`cp config/config.test.yaml.example ./config.test.yaml`，并把 `mysql.database` 指向**专用测试库**（如 `go_layout_test`）。
-- `mysql.enable` 必须为 `true`，连接或健康检查失败时测试初始化直接失败，不允许 `Skip`。
-- 涉及系统配置和字典的流程会检查所需表；缺表时直接提示先执行迁移或初始化。
-- 测试会写入并清理带 `test-auto-` 前缀的数据。强烈建议 `config.test.yaml` 指向专用测试库，不要指向生产或业务库。
-- 测试不会自动执行 `init-system`。首次准备专用测试库时可显式执行：
+- 首次准备：`cp config/config.test.yaml.example ./config.test.yaml`，填写专用测试 MySQL 实例的连接信息。`mysql.enable` 必须为 `true`，用户需要在 `go_layout_test_*` 范围内创建、迁移、读写和删除数据库的权限。
+- 每个接口测试进程都会创建一个名称唯一的 `go_layout_test_*` 库，应用仓库迁移和种子，并同步内置任务、API 和权限。配置中的 `mysql.database` 保留为连接配置项，其对应数据库不会被测试读取或写入。连接或初始化失败时测试直接失败。
+- 启用 Redis 或独立队列连接时，测试进程会使用自己的临时 Redis，限流计数和队列键彼此隔离。文件和日志放在各自的临时目录。
+- 正常退出或初始化失败时，测试进程只回收自己创建的资源。进程被强制终止时，遗留的临时库可核对名称和归属后单独删除。
 
-```bash
-go run main.go -c ./config.test.yaml command migrate up
-# 仅允许重建的专用测试库才执行：
-go run main.go -c ./config.test.yaml command init-system -y --backup-confirmed --confirm-database go_layout_test
-```
-
-CI 使用 MySQL service 和专用 `go_layout_test` 数据库，生成 `config.test.yaml` 后执行 `init-system` 与 `make test-coverage`。
+CI 提供测试 MySQL 实例，然后直接运行接口测试或 `make test-coverage`，测试进程负责准备和回收临时库。
 
 ## 目录职责
 
-- `test.go`：加载测试专用配置、初始化真实 MySQL、Redis（按配置）、验证器和 Gin Router。
+- `test.go`：管理每个接口测试进程的配置、路由和隔离资源生命周期。
 - `ping_test.go`、`readiness_test.go`：根路由测试和根路由覆盖守卫。
 - `admin_test/admin_test.go`：管理端 `TestMain`、请求发送、认证头和统一响应解析。
 - `admin_test/route_coverage_test.go`：全部管理端声明路由的自动覆盖守卫、匿名鉴权边界和认证后 handler smoke 测试。

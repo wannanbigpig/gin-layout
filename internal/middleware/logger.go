@@ -10,9 +10,12 @@ import (
 )
 
 const (
+	// defaultStatusCode 审计层未捕获显式响应状态时采用的 HTTP 状态码。
 	defaultStatusCode   = http.StatusOK
 	maxRequestBodySize  = 16 * 1024 // 请求体最大记录大小：16KB
 	maxResponseBodySize = 32 * 1024 // 响应体最大记录大小：32KB
+	// webSocketAuditRecordedKey 标记已记录 WebSocket 审计日志，防止重复记录。
+	webSocketAuditRecordedKey = "websocket_audit_recorded"
 )
 
 // skipLogPaths 集中维护审计日志/响应记录需要跳过的路径，避免在多个判定点散落硬编码字符串。
@@ -22,16 +25,16 @@ var skipLogPaths = map[string]struct{}{
 }
 
 // websocketLoggingPaths 标识在审计日志中应识别为 WebSocket 长连接的路径。
-// 路径须与 internal/routers/admin_router.go 中 common 组注册的 "ws" 路由保持一致。
+// 路径须与 internal/routers/admin_no_permission_router.go 中 websocketTicketGroup 注册的 "ws" 路由保持一致。
 var websocketLoggingPaths = map[string]struct{}{
 	"/admin/v1/common/ws": {},
 }
 
 // WebSocketAuditOptions 覆盖 WebSocket 连接审计的结果状态。
 type WebSocketAuditOptions struct {
-	OperationStatus int
-	ResponseStatus  int
-	ResponseBody    string
+	OperationStatus int    // 升级操作的业务结果，0=成功，非零=具体业务错误码
+	ResponseStatus  int    // 升级请求的 HTTP 状态，未指定时按 101 记录
+	ResponseBody    string // 写入审计日志的升级结果摘要
 }
 
 // CustomLogger 自定义日志中间件
@@ -59,7 +62,7 @@ func finalizeRequestLogging(c *gin.Context, recorder *responseRecorder) {
 	if c == nil || c.Request == nil || recorder == nil {
 		return
 	}
-	if _, ws := websocketLoggingPaths[c.Request.URL.Path]; ws {
+	if c.GetBool(webSocketAuditRecordedKey) {
 		return
 	}
 
@@ -87,7 +90,7 @@ func shouldSkipRequestLogging(c *gin.Context, recorder *responseRecorder) bool {
 
 	// WebSocket 已由 handler 在断开后主动调用 LogWebSocketConnection 记录（含连接时长）。
 	// 中间件收尾路径若再记一条，会产生重复（且其 statusCode 停留在 hijack 前的默认 200）。
-	if _, ws := websocketLoggingPaths[c.Request.URL.Path]; ws {
+	if c.GetBool(webSocketAuditRecordedKey) {
 		return true
 	}
 
@@ -125,6 +128,7 @@ func LogWebSocketConnection(c *gin.Context, opts ...WebSocketAuditOptions) {
 	if snapshot == nil {
 		return
 	}
+	c.Set(webSocketAuditRecordedKey, true)
 	snapshot.RequestKind = model.RequestKindWebSocket
 	snapshot.ResponseStatus = option.ResponseStatus
 	recordRequestStat(jobs.AuditLogKindRequest, snapshot)

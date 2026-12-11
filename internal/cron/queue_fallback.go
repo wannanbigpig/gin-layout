@@ -11,8 +11,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// RegisterQueueFallbackHandlers registers non-high-risk cron handlers for
-// historical Asynq tasks that were enqueued before cron/worker boundaries were split.
+// RegisterQueueFallbackHandlers 为历史入队的低风险 cron 任务注册兼容消费处理器，返回注册数量。
 func RegisterQueueFallbackHandlers(registry queue.Registry, cfg *config.Conf) int {
 	if registry == nil {
 		return 0
@@ -41,6 +40,7 @@ func RegisterQueueFallbackHandlers(registry queue.Registry, cfg *config.Conf) in
 	return registered
 }
 
+// isTaskEnabled 查询兼容队列任务的启用状态，读取不到定义时仍允许旧任务执行。
 func isTaskEnabled(ctx context.Context, taskCode string) bool {
 	db := data.MysqlDB()
 	if db == nil {

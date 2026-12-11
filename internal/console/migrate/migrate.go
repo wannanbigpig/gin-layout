@@ -19,24 +19,39 @@ import (
 )
 
 const (
-	defaultMigrationDir    = "data/migrations"
-	defaultMigrationExt    = "sql"
-	defaultTimeFormat      = "20060102150405"
+	// 默认存放迁移脚本的目录。
+	defaultMigrationDir = "data/migrations"
+	// 新建迁移文件默认使用的扩展名。
+	defaultMigrationExt = "sql"
+	// 用于生成时间戳迁移版本号的 Go 时间布局。
+	defaultTimeFormat = "20060102150405"
+	// 顺序编号模式下版本号默认补齐的位数。
 	defaultMigrationDigits = 6
 )
 
+// migrationFilePattern 从迁移文件名中依次取出版本号、描述、执行方向和扩展名。
 var migrationFilePattern = regexp.MustCompile(`^(\d+)_(.+)\.(up|down)\.([^.]+)$`)
 
 var (
-	migratePath          string
-	migrateAssumeYes     bool
-	createUseSeq         bool
-	createDigits         int
-	createFormat         string
-	createTZ             string
-	createExt            string
-	downAll              bool
-	migrateCheckStrict   bool
+	// migratePath 覆盖迁移 SQL 所在目录，留空时由各子命令定位默认目录。
+	migratePath string
+	// migrateAssumeYes 控制回退全部迁移时是否跳过交互确认。
+	migrateAssumeYes bool
+	// createUseSeq 控制新迁移的版本号是否采用递增序号，默认使用时间戳。
+	createUseSeq bool
+	// createDigits 指定顺序版本号用前导零补齐的最小位数。
+	createDigits int
+	// createFormat 指定按时间生成迁移版本号时使用的 Go 时间布局。
+	createFormat string
+	// createTZ 指定生成时间戳版本号时使用的时区。
+	createTZ string
+	// createExt 指定新建的 up 和 down 文件使用的扩展名。
+	createExt string
+	// downAll 表示回退所有已应用的迁移，不能与回退步数同时指定。
+	downAll bool
+	// migrateCheckStrict 控制迁移文件扫描是否把命名不合法的 SQL 文件视为错误。
+	migrateCheckStrict bool
+	// migrationNameCleaner 匹配迁移描述中需要替换为下划线的非字母数字字符，下划线本身保留。
 	migrationNameCleaner = regexp.MustCompile(`[^a-z0-9_]+`)
 
 	// Cmd 迁移命令入口。
@@ -48,6 +63,7 @@ var (
 		},
 	}
 
+	// createCmd 为同一个新版本创建配对的 up 和 down 迁移文件。
 	createCmd = &cobra.Command{
 		Use:   "create NAME",
 		Short: "Create a migration pair (up/down)",
@@ -57,6 +73,7 @@ var (
 		},
 	}
 
+	// checkCmd 校验迁移文件的命名和每个版本的 up、down 配对情况。
 	checkCmd = &cobra.Command{
 		Use:   "check",
 		Short: "Validate migration filename format and version pairing",
@@ -65,6 +82,7 @@ var (
 		},
 	}
 
+	// upCmd 按指定步数应用迁移，省略步数时升级到最新版本。
 	upCmd = &cobra.Command{
 		Use:   "up [N]",
 		Short: "Apply all or N up migrations",
@@ -74,6 +92,7 @@ var (
 		},
 	}
 
+	// downCmd 回退指定步数的迁移，默认回退一步，--all 回退全部。
 	downCmd = &cobra.Command{
 		Use:   "down [N]",
 		Short: "Apply 1, N, or all down migrations",
@@ -83,6 +102,7 @@ var (
 		},
 	}
 
+	// gotoCmd 运行所需的升级或回退脚本，使数据库达到指定版本。
 	gotoCmd = &cobra.Command{
 		Use:   "goto VERSION",
 		Short: "Migrate to a specific version",
@@ -102,6 +122,7 @@ var (
 		},
 	}
 
+	// forceCmd 直接设置迁移版本并清除 dirty 标记，跳过迁移脚本。
 	forceCmd = &cobra.Command{
 		Use:   "force VERSION",
 		Short: "Set migration version without running migrations",
@@ -121,6 +142,7 @@ var (
 		},
 	}
 
+	// versionCmd 显示数据库当前的迁移版本及 dirty 标记。
 	versionCmd = &cobra.Command{
 		Use:   "version",
 		Short: "Print current migration version",
@@ -141,11 +163,13 @@ var (
 	}
 )
 
+// init 为数据库迁移命令注册参数和操作子命令。
 func init() {
 	registerFlags()
 	registerSubCommands()
 }
 
+// registerFlags 配置迁移目录、版本号生成方式及回退等操作选项。
 func registerFlags() {
 	Cmd.PersistentFlags().StringVarP(&migratePath, "path", "p", "", "Migration directory path (default auto detect)")
 	Cmd.PersistentFlags().BoolVarP(&migrateAssumeYes, "yes", "y", false, "Skip confirmation prompt")
@@ -161,6 +185,7 @@ func registerFlags() {
 	checkCmd.Flags().BoolVar(&migrateCheckStrict, "strict", true, "Fail if filename does not match migration pattern")
 }
 
+// registerSubCommands 将创建、校验、升降级及版本管理操作挂载到迁移命令。
 func registerSubCommands() {
 	Cmd.AddCommand(createCmd)
 	Cmd.AddCommand(checkCmd)
@@ -171,6 +196,7 @@ func registerSubCommands() {
 	Cmd.AddCommand(versionCmd)
 }
 
+// runCreate 分配迁移版本号，并创建配对的 up 和 down SQL 文件。
 func runCreate(rawName string) error {
 	dir, err := resolveMigrationDirForCreate()
 	if err != nil {
@@ -218,6 +244,7 @@ func runCreate(rawName string) error {
 	return nil
 }
 
+// runCheck 校验目录中的迁移文件名、版本及升降级文件是否配对。
 func runCheck() error {
 	dir, err := resolveMigrationDirForCheck()
 	if err != nil {
@@ -263,6 +290,7 @@ func runCheck() error {
 	return nil
 }
 
+// runUp 按指定步数应用迁移，未指定时升级到最新版本。
 func runUp(args []string) error {
 	steps := 0
 	if len(args) == 1 {
@@ -277,10 +305,6 @@ func runUp(args []string) error {
 	}
 
 	return runWithMigrator(func(m *migrate.Migrate) error {
-		if err := remapLegacySequentialVersionIfNeeded(m); err != nil {
-			return err
-		}
-
 		var err error
 		if steps > 0 {
 			err = m.Steps(steps)
@@ -299,6 +323,7 @@ func runUp(args []string) error {
 	})
 }
 
+// runDown 根据步数或全量选项回退数据库迁移。
 func runDown(args []string) error {
 	if downAll && len(args) > 0 {
 		return fmt.Errorf("cannot use n with --all")
@@ -324,10 +349,6 @@ func runDown(args []string) error {
 	}
 
 	return runWithMigrator(func(m *migrate.Migrate) error {
-		if err := remapLegacySequentialVersionIfNeeded(m); err != nil {
-			return err
-		}
-
 		var err error
 		if downAll {
 			err = m.Down()
@@ -346,6 +367,7 @@ func runDown(args []string) error {
 	})
 }
 
+// runWithMigrator 为一次迁移操作打开执行器，并在操作结束时关闭它。
 func runWithMigrator(fn func(*migrate.Migrate) error) error {
 	m, err := buildMigrator()
 	if err != nil {
@@ -356,6 +378,7 @@ func runWithMigrator(fn func(*migrate.Migrate) error) error {
 	return fn(m)
 }
 
+// buildMigrator 根据命令指定的目录或项目默认路径创建迁移执行器。
 func buildMigrator() (*migrate.Migrate, error) {
 	path := strings.TrimSpace(migratePath)
 	if path == "" {
@@ -364,6 +387,7 @@ func buildMigrator() (*migrate.Migrate, error) {
 	return system.NewMigratorWithPath(path)
 }
 
+// resolveMigrationDirForCreate 确定新迁移文件的目标目录，优先使用显式路径。
 func resolveMigrationDirForCreate() (string, error) {
 	if strings.TrimSpace(migratePath) != "" {
 		return ensureDirExists(migratePath)
@@ -374,6 +398,7 @@ func resolveMigrationDirForCreate() (string, error) {
 	return resolveMigrationDirForCheck()
 }
 
+// resolveMigrationDirForCheck 定位要校验的迁移目录并确认其可用。
 func resolveMigrationDirForCheck() (string, error) {
 	if strings.TrimSpace(migratePath) != "" {
 		return ensureDirExists(migratePath)
@@ -385,6 +410,7 @@ func resolveMigrationDirForCheck() (string, error) {
 	return ensureDirExists(path)
 }
 
+// ensureDirExists 将迁移路径解析为绝对路径，并检查它是否为已有目录。
 func ensureDirExists(path string) (string, error) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(path, "file://"))
 	if trimmed == "" {
@@ -404,6 +430,7 @@ func ensureDirExists(path string) (string, error) {
 	return absPath, nil
 }
 
+// normalizeMigrationName 将迁移描述规范化为适合组成文件名的小写下划线形式。
 func normalizeMigrationName(raw string) string {
 	name := strings.ToLower(strings.TrimSpace(raw))
 	name = strings.ReplaceAll(name, "-", "_")
@@ -414,6 +441,7 @@ func normalizeMigrationName(raw string) string {
 	return name
 }
 
+// nextMigrationVersion 按所选策略生成递增序号或时间戳版本，并检查可用性。
 func nextMigrationVersion(files []migrationFile) (string, error) {
 	if createUseSeq {
 		if createDigits <= 0 {
@@ -448,12 +476,17 @@ func nextMigrationVersion(files []migrationFile) (string, error) {
 	return version, nil
 }
 
+// migrationFile 保存从迁移文件名解析出的版本号、名称和执行方向。
 type migrationFile struct {
-	Version   string
+	// 从文件名前缀解析的迁移版本。
+	Version string
+	// 脚本方向，up=应用迁移，down=回退迁移。
 	Direction string
-	Name      string
+	// 版本号之后描述本次变更的名称部分。
+	Name string
 }
 
+// loadMigrationFiles 从目录读取迁移文件，解析版本、方向和迁移名称。
 func loadMigrationFiles(dir string, strict bool) ([]migrationFile, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -490,6 +523,7 @@ func loadMigrationFiles(dir string, strict bool) ([]migrationFile, error) {
 	return result, nil
 }
 
+// parseIntArg 解析整型命令行参数，解析失败时指出出错的参数名。
 func parseIntArg(value string, argName string) (int, error) {
 	parsed, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil {
@@ -498,6 +532,7 @@ func parseIntArg(value string, argName string) (int, error) {
 	return parsed, nil
 }
 
+// parseUint64Arg 解析无符号迁移版本号，并检查其是否超出当前平台的 uint 范围。
 func parseUint64Arg(value string, argName string) (uint, error) {
 	parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
 	if err != nil {
@@ -507,65 +542,4 @@ func parseUint64Arg(value string, argName string) (uint, error) {
 		return 0, fmt.Errorf("%s out of range: %s", argName, value)
 	}
 	return uint(parsed), nil
-}
-
-func remapLegacySequentialVersionIfNeeded(m *migrate.Migrate) error {
-	currentVersion, dirty, err := m.Version()
-	if errors.Is(err, migrate.ErrNilVersion) {
-		return nil
-	}
-	if err != nil || dirty {
-		return nil
-	}
-
-	dir, err := resolveMigrationDirForCheck()
-	if err != nil {
-		return nil
-	}
-	files, err := loadMigrationFiles(dir, migrateCheckStrict)
-	if err != nil || len(files) == 0 {
-		return nil
-	}
-
-	versionSet := make(map[uint64]struct{}, len(files))
-	uniqueVersions := make([]uint64, 0, len(files))
-	allTimestampStyle := true
-	for _, file := range files {
-		if len(file.Version) < 10 {
-			allTimestampStyle = false
-		}
-		v, parseErr := strconv.ParseUint(file.Version, 10, 64)
-		if parseErr != nil {
-			continue
-		}
-		if _, ok := versionSet[v]; ok {
-			continue
-		}
-		versionSet[v] = struct{}{}
-		uniqueVersions = append(uniqueVersions, v)
-	}
-	if len(uniqueVersions) == 0 || !allTimestampStyle {
-		return nil
-	}
-
-	sort.Slice(uniqueVersions, func(i, j int) bool { return uniqueVersions[i] < uniqueVersions[j] })
-
-	if _, ok := versionSet[uint64(currentVersion)]; ok {
-		return nil
-	}
-
-	if currentVersion == 0 || int(currentVersion) > len(uniqueVersions) {
-		return nil
-	}
-
-	target := uniqueVersions[int(currentVersion)-1]
-	if target <= 999999999 {
-		return nil
-	}
-
-	if err := m.Force(int(target)); err != nil {
-		return fmt.Errorf("failed to remap legacy migration version %d to %d: %w", currentVersion, target, err)
-	}
-	fmt.Printf("detected legacy sequential migration version %d, remapped to timestamp version %d\n", currentVersion, target)
-	return nil
 }

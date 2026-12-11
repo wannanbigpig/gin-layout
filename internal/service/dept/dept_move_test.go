@@ -50,6 +50,7 @@ func newDeptMoveDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// TestMoveDepartmentUpdatesEntireSubtree 验证移动部门后逐级更新子孙的路径和层级，并保留旁支及软删除节点。
 func TestMoveDepartmentUpdatesEntireSubtree(t *testing.T) {
 	cases := []struct {
 		name, oldPids, newPids, oldChild, wantChild string
@@ -109,6 +110,7 @@ func TestMoveDepartmentUpdatesEntireSubtree(t *testing.T) {
 	}
 }
 
+// TestMoveDepartmentRejectsExcessiveSubtreeDepth 验证移动会使子树超深时报错，并保留后代的原有路径。
 func TestMoveDepartmentRejectsExcessiveSubtreeDepth(t *testing.T) {
 	db := newDeptMoveDB(t)
 	if err := db.Exec("INSERT INTO department(id,pids,level) VALUES (11,'10',2),(12,'10,11',3)").Error; err != nil {

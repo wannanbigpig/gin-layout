@@ -8,20 +8,21 @@ import (
 
 // Department 部门表
 type Department struct {
-	ContainsDeleteBaseModel
-	Code        string        `json:"code" gorm:"column:code;type:varchar(60);not null;default:'';comment:部门业务编码"`
-	IsSystem    uint8         `json:"is_system" gorm:"column:is_system;type:tinyint unsigned;not null;default:0;comment:是否系统保留对象"`
-	Pid         uint          `json:"pid" gorm:"column:pid;type:int unsigned;not null;default:0;comment:上级id"`
-	Pids        string        `json:"pids" gorm:"column:pids;type:varchar(255);not null;default:'';comment:所有上级id"`
-	Name        string        `json:"name" gorm:"column:name;type:varchar(60);not null;default:'';comment:部门名称"`
-	Description string        `json:"description" gorm:"column:description;type:varchar(255);not null;default:'';comment:描述"`
-	Level       uint8         `json:"level" gorm:"column:level;type:tinyint unsigned;not null;default:1;comment:层级"`
-	Sort        uint          `json:"sort" gorm:"column:sort;type:mediumint unsigned;not null;default:0;comment:排序"`
-	ChildrenNum uint          `json:"children_num" gorm:"column:children_num;type:int unsigned;not null;default:0;comment:子集数量"`
-	UserNumber  uint          `json:"user_number" gorm:"column:user_number;type:int unsigned;not null;default:0;comment:用户数量"`
-	RoleList    []DeptRoleMap `json:"role_list" gorm:"foreignKey:dept_id;references:id"`
+	ContainsDeleteBaseModel               // 记录主键、时间戳和软删除标记
+	Code                    string        `json:"code" gorm:"column:code;type:varchar(60);not null;default:'';comment:部门业务编码"`                 // 部门业务编码
+	IsSystem                uint8         `json:"is_system" gorm:"column:is_system;type:tinyint unsigned;not null;default:0;comment:是否系统保留对象"` // 系统保留标志，0=普通记录，1=系统保留记录
+	Pid                     uint          `json:"pid" gorm:"column:pid;type:int unsigned;not null;default:0;comment:上级id"`                     // 父部门 ID，0=顶级部门
+	Pids                    string        `json:"pids" gorm:"column:pids;type:varchar(255);not null;default:'';comment:所有上级id"`                // 从顶级到上级部门的 ID 序列，以逗号分隔，顶级部门记为 0
+	Name                    string        `json:"name" gorm:"column:name;type:varchar(60);not null;default:'';comment:部门名称"`                   // 部门名称
+	Description             string        `json:"description" gorm:"column:description;type:varchar(255);not null;default:'';comment:描述"`      // 部门职能说明
+	Level                   uint8         `json:"level" gorm:"column:level;type:tinyint unsigned;not null;default:1;comment:层级"`               // 部门在组织树中的层级，顶级部门为 1
+	Sort                    uint          `json:"sort" gorm:"column:sort;type:mediumint unsigned;not null;default:0;comment:排序"`               // 同级部门的展示顺序，数值越大越靠前
+	ChildrenNum             uint          `json:"children_num" gorm:"column:children_num;type:int unsigned;not null;default:0;comment:子集数量"`   // 直属子节点数量
+	UserNumber              uint          `json:"user_number" gorm:"column:user_number;type:int unsigned;not null;default:0;comment:用户数量"`     // 直接归属该部门的管理员人数
+	RoleList                []DeptRoleMap `json:"role_list" gorm:"foreignKey:dept_id;references:id"`                                           // 部门直接绑定的角色关系
 }
 
+// NewDepartment 创建部门模型，并将通用模型方法绑定到该实例。
 func NewDepartment() *Department {
 	return BindModel(&Department{})
 }
@@ -31,6 +32,7 @@ func (m *Department) TableName() string {
 	return "department"
 }
 
+// IsSystemDepartment 判断该部门是否标记为系统内置部门。
 func (m *Department) IsSystemDepartment() bool {
 	return m.IsSystem == global.Yes
 }
@@ -64,6 +66,7 @@ func (m *Department) UpdateChildrenPidsByParent(parentID uint, updateExpr string
 	if err != nil {
 		return err
 	}
+	// 移部门时按完整祖先 ID 匹配所有后代，同时调整整条分支的路径和层级。
 	return db.Model(m).
 		Where("FIND_IN_SET(?,pids)", parentID).
 		Updates(map[string]interface{}{
