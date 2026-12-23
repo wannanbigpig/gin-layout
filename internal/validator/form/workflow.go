@@ -17,7 +17,7 @@ type WorkflowSave struct {
 	Draft   model.WorkflowDefinition `json:"draft" binding:"required"`        // 适用部门、表单及顺序节点
 }
 
-// WorkflowAction 用乐观版本启用或停用流程。
+// WorkflowAction 用乐观版本启用、停用或删除流程。
 type WorkflowAction struct {
 	ID      uint `json:"id" binding:"required,gt=0"`      // 模板 ID
 	Version uint `json:"version" binding:"required,gt=0"` // 当前乐观锁版本

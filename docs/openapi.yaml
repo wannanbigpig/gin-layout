@@ -1,7 +1,7 @@
 openapi: 3.0.0
 info:
   title: "go-layout API"
-  version: "0.11.0"
+  version: "0.12.0"
   description: "由 `go-layout command gen-openapi` 基于声明式路由树自动生成。"
 tags:
   - name: "adminUser"
@@ -3932,8 +3932,8 @@ paths:
     post:
       tags:
         - "work_order"
-      summary: "驳回工单"
-      description: "由当前经办人记录原因并驳回办结"
+      summary: "拒绝工单"
+      description: "记录拒绝原因，按连线重新审批、退回补充或结束流程"
       operationId: "post_admin_v1_work_order_reject"
       security:
         - BearerAuth: []
@@ -4043,6 +4043,24 @@ paths:
       summary: "上传工单附件"
       description: "私有上传工单申请凭证，提交后绑定本轮申请"
       operationId: "post_admin_v1_work_order_upload"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "auth"
+      x-security-policy: "access_token_permission"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+  "/admin/v1/workflow/delete":
+    post:
+      tags:
+        - "workflow"
+      summary: "删除审批流程"
+      description: "软删除没有未办结工单的自建流程，保留历史工单及发布版本"
+      operationId: "post_admin_v1_workflow_delete"
       security:
         - BearerAuth: []
       x-auth-mode: "auth"

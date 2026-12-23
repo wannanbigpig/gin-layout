@@ -54,6 +54,7 @@ var builtInDefaultMenuAPIBindings = [...]defaultMenuAPIBinding{
 	{MenuCode: "workFlow:save", Route: "/admin/v1/workflow/save", Method: "POST"},
 	{MenuCode: "workFlow:publish", Route: "/admin/v1/workflow/publish", Method: "POST"},
 	{MenuCode: "workFlow:disable", Route: "/admin/v1/workflow/disable", Method: "POST"},
+	{MenuCode: "workFlow:delete", Route: "/admin/v1/workflow/delete", Method: "POST"},
 	{MenuCode: "tag:list", Route: "/admin/v1/tag/list", Method: "GET"},
 	{MenuCode: "tag:list", Route: "/admin/v1/tag/business-types", Method: "GET"},
 	{MenuCode: "tag:create", Route: "/admin/v1/tag/business-types", Method: "GET"},

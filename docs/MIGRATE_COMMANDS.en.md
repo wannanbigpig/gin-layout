@@ -248,7 +248,7 @@ go run main.go -c ./config.yaml command migrate --path ./data/migrations up
 
 ## Recommended Workflow
 
-Use these commands with an empty database or one confirmed to use the 0.11.0 baseline. Version 0.10.x and earlier have no in-place upgrade path, and identical migration versions can represent different schemas. Keep the old version when retaining data. Never use `force` to switch baselines. [0.11.0 database transition and rollback](upgrades/0.11.0.md)
+Use these commands with an empty database or one confirmed to use the 0.12.0 baseline. Version 0.11.x and earlier have no in-place upgrade path, and identical migration versions can represent different schemas. Keep the old version when retaining data. Never use `force` to switch baselines. [0.12.0 database transition and rollback](upgrades/0.12.0.md)
 
 ### Add a new migration
 

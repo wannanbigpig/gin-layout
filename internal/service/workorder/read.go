@@ -12,6 +12,7 @@ import (
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	"github.com/wannanbigpig/gin-layout/internal/service/access"
+	"github.com/wannanbigpig/gin-layout/internal/service/workflow"
 	"github.com/wannanbigpig/gin-layout/internal/service/workgrant"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
@@ -213,6 +214,15 @@ func (s *Service) Detail(ctx context.Context, actor access.DataScopeInput, id ui
 		if err := tx.First(&version, order.TemplateVersionID).Error; err != nil {
 			return err
 		}
+		if slices.Contains(out.AllowedActions, "reject") {
+			if target, linked := workflow.RejectTarget(version.Definition, order.StepNo); linked {
+				if target == 0 {
+					out.RejectToApplicant = true
+				} else {
+					out.RejectToNode = version.Definition.Nodes[target-1].Name
+				}
+			}
+		}
 		out.Fields = version.Definition.Fields
 		out.FormData = order.FormData
 		out.Attachments = []resources.ArticleAttachment{}
@@ -270,7 +280,7 @@ func (s *Service) Options(ctx context.Context, actor access.DataScopeInput) (*re
 		return &result, err
 	}
 	var versions []model.WorkflowVersion
-	err = db.Table("workflow_version").Joins("JOIN workflow ON workflow.published_version_id=workflow_version.id AND workflow.enabled=1").Order("workflow.id").Select("workflow_version.*").Find(&versions).Error
+	err = db.Table("workflow_version").Joins("JOIN workflow ON workflow.published_version_id=workflow_version.id AND workflow.enabled=1 AND workflow.deleted_at=0").Order("workflow.id").Select("workflow_version.*").Find(&versions).Error
 	if err != nil {
 		return nil, err
 	}

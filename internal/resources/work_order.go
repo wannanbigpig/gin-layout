@@ -55,7 +55,7 @@ type WorkOrderItem struct {
 	ResponsibleName  string           `json:"responsible_name"`         // 当前申请侧责任人姓名
 	Title            string           `json:"title"`                    // 当前轮次标题
 	Round            uint             `json:"round"`                    // 申请轮次
-	StepNo           uint             `json:"step_no"`                  // 当前或最后步骤序号
+	StepNo           uint             `json:"step_no"`                  // 当前或最后办理的模板节点序号
 	StepName         string           `json:"step_name"`                // 步骤名称
 	HandlingDeptID   uint             `json:"handling_dept_id"`         // 办理部门 ID
 	HandlingDeptName string           `json:"handling_dept_name"`       // 办理部门名称
@@ -71,7 +71,7 @@ type WorkOrderItem struct {
 
 // WorkOrderHistory 以只读时间线展示决定和历史申请。
 type WorkOrderHistory struct {
-	StepNo           uint                `json:"step_no"`                          // 此事件属于第几步
+	StepNo           uint                `json:"step_no"`                          // 本轮办理实例序号，驳回重审时继续递增
 	StepName         string              `json:"step_name"`                        // 该步的名称快照
 	HandlingDeptID   uint                `json:"handling_dept_id"`                 // 该步的处理部门
 	HandlingDeptName string              `json:"handling_dept_name"`               // 处理部门名称
@@ -91,9 +91,11 @@ type WorkOrderHistory struct {
 
 // WorkOrderDetail 提供已获准阅读的表单和完整时间线。
 type WorkOrderDetail struct {
-	WorkOrderItem                       // 工单摘要与操作
-	Fields        []model.WorkflowField `json:"fields"`      // 固定版本的表单字段
-	FormData      map[string]any        `json:"form_data"`   // 当前轮次填报内容
-	Attachments   []ArticleAttachment   `json:"attachments"` // 当前轮次附件
-	History       []WorkOrderHistory    `json:"history"`     // 所有轮次事件
+	WorkOrderItem                           // 工单摘要与操作
+	RejectToApplicant bool                  `json:"reject_to_applicant,omitempty"` // 驳回后由申请侧责任人补充
+	RejectToNode      string                `json:"reject_to_node,omitempty"`      // 驳回后重新审批的节点名称，未连接时省略
+	Fields            []model.WorkflowField `json:"fields"`                        // 固定版本的表单字段
+	FormData          map[string]any        `json:"form_data"`                     // 当前轮次填报内容
+	Attachments       []ArticleAttachment   `json:"attachments"`                   // 当前轮次附件
+	History           []WorkOrderHistory    `json:"history"`                       // 所有轮次事件
 }

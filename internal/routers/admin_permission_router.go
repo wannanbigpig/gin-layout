@@ -164,7 +164,7 @@ func workOrderGroup(deps *ControllerDeps) RouteGroupDef {
 		POST("claim", "认领工单", deps.WorkOrder.Act("claim")).WithDesc("在当前受理部门认领尚无有效经办人的节点"),
 		POST("assign", "指派工单", deps.WorkOrder.Act("assign")).WithDesc("在当前节点的合格候选人内指派或转派"),
 		POST("approve", "通过工单节点", deps.WorkOrder.Act("approve")).WithDesc("由当前经办人通过节点并推进下一步或办结"),
-		POST("reject", "驳回工单", deps.WorkOrder.Act("reject")).WithDesc("由当前经办人记录原因并驳回办结"),
+		POST("reject", "拒绝工单", deps.WorkOrder.Act("reject")).WithDesc("记录拒绝原因，按连线重新审批、退回补充或结束流程"),
 		POST("return", "退回工单补充", deps.WorkOrder.Act("return")).WithDesc("由当前经办人退回给当前申请侧责任人并保留本轮记录"),
 		GET("transfer-options", "工单移交候选人", deps.WorkOrder.TransferOptions).WithDesc("返回原发起部门内可以接手申请责任且不阻断剩余审批节点的成员"),
 		POST("transfer", "移交工单申请责任", deps.WorkOrder.Transfer).WithDesc("移交未办结工单的申请责任，保留原申请人、历史和流程版本"),
@@ -182,6 +182,7 @@ func workflowGroup(deps *ControllerDeps) RouteGroupDef {
 		POST("save", "保存审批流程草稿", deps.Workflow.Save).WithDesc("创建或更新草稿，保留在途工单使用的发布版本"),
 		POST("publish", "发布启用审批流程", deps.Workflow.Publish).WithDesc("校验组织和审批节点配置，生成可发起申请的新版本"),
 		POST("disable", "停用审批流程", deps.Workflow.Disable).WithDesc("停止接受新申请，已发起工单继续按原版本流转"),
+		POST("delete", "删除审批流程", deps.Workflow.Delete).WithDesc("软删除没有未办结工单的自建流程，保留历史工单及发布版本"),
 	}}
 }
 

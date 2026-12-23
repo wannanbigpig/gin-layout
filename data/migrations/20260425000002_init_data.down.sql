@@ -10,7 +10,7 @@ INSERT INTO position_rollback_guard SELECT COUNT(*) FROM admin_user_position_map
 DROP TEMPORARY TABLE position_rollback_guard;
 
 -- 锁定实际待删的种子节点；菜单挂接子节点时也会先锁同一父节点。
--- 保留历史空号。140–151 在较早的开发基准中可能属于自定义菜单，须同时匹配权限码。
+-- 保留历史空号。140–152 在较早的开发基准中可能属于自定义菜单，须同时匹配权限码。
 CREATE TEMPORARY TABLE rollback_seed_menus (
     id INT PRIMARY KEY COMMENT '本次回滚移除的种子菜单 ID'
 ) COMMENT='供子菜单保护和所有菜单关联清理共用的种子节点';
@@ -18,6 +18,7 @@ INSERT INTO rollback_seed_menus
 SELECT id FROM menu WHERE (id BETWEEN 1 AND 139 AND id NOT IN (6, 28, 41, 69, 89, 102))
     OR (id, code) IN ((140, 'articleTag'), (141, 'articleTag:list'), (142, 'articleTag:create'), (143, 'articleTag:update'), (144, 'articleTag:delete'))
     OR (id, code) IN ((145, 'aiProvider'), (146, 'aiProvider:list'), (147, 'aiProvider:create'), (148, 'aiProvider:update'), (149, 'aiProvider:delete'), (150, 'aiProvider:setDefault'), (151, 'article:aiAssist'))
+    OR (id, code) = (152, 'workFlow:delete')
 FOR UPDATE;
 
 -- 自定义子节点引用的父 ID 与待删 ID 必须互斥；主键冲突会在删除任何数据前指出对应父 ID。

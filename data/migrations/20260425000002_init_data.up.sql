@@ -198,7 +198,7 @@ INSERT INTO `menu` (`id`, `icon`, `code`, `path`, `full_path`, `redirect`, `name
 (132, 'ep:check', 'workOrder:approve', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 113, 3, 126, 3, '0,125,126', 0, '', @init_time, @init_time, 0),
 (133, 'ep:close', 'workOrder:reject', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 112, 3, 126, 3, '0,125,126', 0, '', @init_time, @init_time, 0),
 (134, 'ep:back', 'workOrder:return', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 111, 3, 126, 3, '0,125,126', 0, '', @init_time, @init_time, 0),
-(135, 'ep:connection', 'workFlow', 'flows', '/work/flows', '', 'WorkFlows', 'work:flows', '', '', 0, 1, 1, 1, 0, 0, 90, 2, 125, 2, '0,125', 4, '', @init_time, @init_time, 0),
+(135, 'ep:connection', 'workFlow', 'flows', '/work/flows', '', 'WorkFlows', 'work:flows', '', '', 0, 1, 1, 1, 0, 0, 90, 2, 125, 2, '0,125', 5, '', @init_time, @init_time, 0),
 (136, 'ep:search', 'workFlow:list', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 109, 3, 135, 3, '0,125,135', 0, '', @init_time, @init_time, 0),
 (137, 'ep:edit', 'workFlow:save', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 108, 3, 135, 3, '0,125,135', 0, '', @init_time, @init_time, 0),
 (138, 'ep:promotion', 'workFlow:publish', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 107, 3, 135, 3, '0,125,135', 0, '', @init_time, @init_time, 0),
@@ -214,7 +214,8 @@ INSERT INTO `menu` (`id`, `icon`, `code`, `path`, `full_path`, `redirect`, `name
 (148, 'ep:edit', 'aiProvider:update', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 80, 3, 145, 3, '0,42,145', 0, '', @init_time, @init_time, 0),
 (149, 'ep:delete', 'aiProvider:delete', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 70, 3, 145, 3, '0,42,145', 0, '', @init_time, @init_time, 0),
 (150, 'ep:star', 'aiProvider:setDefault', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 60, 3, 145, 3, '0,42,145', 0, '', @init_time, @init_time, 0),
-(151, 'ep:magic-stick', 'article:aiAssist', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 25, 3, 104, 3, '0,103,104', 0, '', @init_time, @init_time, 0);
+(151, 'ep:magic-stick', 'article:aiAssist', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 25, 3, 104, 3, '0,103,104', 0, '', @init_time, @init_time, 0),
+(152, 'ep:delete', 'workFlow:delete', '', '', '', '', '', '', '', 0, 1, 1, 1, 0, 0, 105, 3, 135, 3, '0,125,135', 0, '', @init_time, @init_time, 0);
 
 INSERT INTO `menu_i18n` (`menu_id`, `locale`, `title`, `created_at`, `updated_at`)
 SELECT `id`,
@@ -365,12 +366,13 @@ SELECT `id`,
            WHEN 149 THEN '删除 AI 供应商'
            WHEN 150 THEN '设置默认 AI 供应商'
            WHEN 151 THEN 'AI 辅助写作'
+           WHEN 152 THEN '删除流程'
            ELSE ''
            END,
        `created_at`,
        `updated_at`
 FROM `menu`
-WHERE `id` BETWEEN 1 AND 151 AND `id` NOT IN (6, 28, 41, 69, 89, 102) AND `deleted_at` = 0;
+WHERE `id` BETWEEN 1 AND 152 AND `id` NOT IN (6, 28, 41, 69, 89, 102) AND `deleted_at` = 0;
 
 INSERT INTO `menu_i18n` (`menu_id`, `locale`, `title`, `created_at`, `updated_at`)
 SELECT `id`,
@@ -521,12 +523,13 @@ SELECT `id`,
            WHEN 149 THEN 'Delete AI providers'
            WHEN 150 THEN 'Set default AI provider'
            WHEN 151 THEN 'AI writing assistance'
+           WHEN 152 THEN 'Delete workflow'
            ELSE ''
            END,
        `created_at`,
        `updated_at`
 FROM `menu`
-WHERE `id` BETWEEN 1 AND 151 AND `id` NOT IN (6, 28, 41, 69, 89, 102) AND `deleted_at` = 0;
+WHERE `id` BETWEEN 1 AND 152 AND `id` NOT IN (6, 28, 41, 69, 89, 102) AND `deleted_at` = 0;
 
 INSERT INTO `sys_config` (`config_key`, `config_value`, `value_type`, `group_code`, `is_system`,
                           `is_sensitive`, `is_visible`, `manage_tab`, `status`, `sort`, `remark`, `created_at`, `updated_at`, `deleted_at`)

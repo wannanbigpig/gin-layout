@@ -11,7 +11,7 @@ type WorkOrder struct {
 	Title             string         // 当前标题
 	FormData          map[string]any `gorm:"type:json;serializer:json"` // 当前轮次表单
 	Round             uint           // 提交轮次，从 1 开始
-	StepNo            uint           // 当前或最后办理步骤，从 1 开始
+	StepNo            uint           // 当前或最后办理的模板节点序号，从 1 开始
 	CurrentStepID     uint           // 当前或最后一个实例节点
 	Status            uint8          // 1=流转中，2=退回补充，3=通过，4=驳回
 	Version           uint           // 并发控制版本
@@ -36,7 +36,7 @@ type WorkOrderStep struct {
 	BaseModel               // 主键与时间
 	OrderID          uint   // 所属工单
 	Round            uint   // 申请轮次
-	StepNo           uint   // 步骤序号
+	StepNo           uint   // 本轮办理实例序号，从 1 开始，驳回重审时继续递增
 	Name             string // 节点名称
 	DeptID           uint   // 处理部门
 	TargetType       uint8  // 1=部门队列，2=岗位，3=指定人员

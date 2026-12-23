@@ -9,6 +9,7 @@ import (
 type Workflow struct {
 	ID                 uint                     `json:"id"`                   // 模板 ID
 	Code               string                   `json:"code"`                 // 稳定流程编码
+	IsPreset           bool                     `json:"is_preset"`            // 系统预置模板不可删除
 	Name               string                   `json:"name"`                 // 编辑稿名称
 	Enabled            bool                     `json:"enabled"`              // 是否允许新申请
 	Version            uint                     `json:"version"`              // 下一次编辑或发布需携带的乐观锁版本

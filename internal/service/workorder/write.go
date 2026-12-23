@@ -221,12 +221,12 @@ func submitRound(tx *gorm.DB, o *model.WorkOrder, actor access.DataScopeInput, o
 			return nil, err
 		}
 	}
-	return enter(tx, o, v.Definition.Nodes[0], 1)
+	return enter(tx, o, v.Definition.Nodes[0], 1, 1)
 }
 
 // enter 创建当前节点实例，指定人员仍具备资格时自动指派。
-func enter(tx *gorm.DB, o *model.WorkOrder, n model.WorkflowNode, number uint) (*model.WorkOrderStep, error) {
-	s := &model.WorkOrderStep{OrderID: o.ID, Round: o.Round, StepNo: number, Name: n.Name, DeptID: n.DeptID, Status: 1, TargetType: 1}
+func enter(tx *gorm.DB, o *model.WorkOrder, n model.WorkflowNode, number, visit uint) (*model.WorkOrderStep, error) {
+	s := &model.WorkOrderStep{OrderID: o.ID, Round: o.Round, StepNo: visit, Name: n.Name, DeptID: n.DeptID, Status: 1, TargetType: 1}
 	if n.DeptMode == "applicant" {
 		s.DeptID = o.DeptID
 	}
@@ -250,7 +250,8 @@ func enter(tx *gorm.DB, o *model.WorkOrder, n model.WorkflowNode, number uint) (
 		return nil, err
 	}
 	o.CurrentStepID = s.ID
-	o.StepNo = s.StepNo
+	// 同一申请轮次可反复到达同一节点。实例序号递增以保留历史，工单指向流程中的实际节点。
+	o.StepNo = number
 	return s, nil
 }
 
@@ -276,7 +277,6 @@ func advance(tx *gorm.DB, o *model.WorkOrder, s *model.WorkOrderStep, op operati
 		s.AssigneeID = uid
 	case "reject":
 		s.Status = 3
-		o.Status = 4
 		s.AssigneeID = uid
 	case "return":
 		s.Status = 4
@@ -289,15 +289,29 @@ func advance(tx *gorm.DB, o *model.WorkOrder, s *model.WorkOrderStep, op operati
 	if s.Status == 1 {
 		return s, nil
 	}
-	if op.action == "approve" {
-		v, err := workflow.LoadVersion(tx, o.TemplateVersionID)
-		if err != nil {
-			return nil, err
-		}
-		if int(s.StepNo) < len(v.Definition.Nodes) {
-			return enter(tx, o, v.Definition.Nodes[s.StepNo], s.StepNo+1)
-		}
-		o.Status = 3
+	if op.action == "return" {
+		return nil, nil
 	}
-	return nil, nil
+	v, err := workflow.LoadVersion(tx, o.TemplateVersionID)
+	if err != nil {
+		return nil, err
+	}
+	d := v.Definition
+	next := o.StepNo + 1
+	if op.action == "reject" {
+		target, linked := workflow.RejectTarget(d, o.StepNo)
+		if !linked {
+			o.Status = 4
+			return nil, nil
+		}
+		if target == 0 {
+			o.Status = 2
+			return nil, nil
+		}
+		next = target
+	} else if next > uint(len(d.Nodes)) {
+		o.Status = 3
+		return nil, nil
+	}
+	return enter(tx, o, d.Nodes[next-1], next, s.StepNo+1)
 }

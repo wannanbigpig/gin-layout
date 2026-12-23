@@ -160,7 +160,7 @@ queue:
 
 ### 4. 执行迁移并同步接口
 
-以下初始化命令仅用于全新空库。v0.10.x 及更早版本没有原地升级路径，需要保留数据时请继续使用旧程序和旧库。已确认按 v0.11.0 基准重建的开发库可跳过初始化。[v0.11.0 数据库切换说明](docs/upgrades/0.11.0.md)
+以下初始化命令仅用于全新空库。v0.11.x 及更早版本没有原地升级路径，需要保留数据时请继续使用旧程序和旧库。已确认按 v0.12.0 基准重建的开发库可跳过初始化。[v0.12.0 数据库切换说明](docs/upgrades/0.12.0.md)
 
 ```bash
 go run main.go -c ./config.yaml command migrate check
@@ -341,11 +341,11 @@ group := RouteGroupDef{
 
 ### 工单中心与流程管理
 
-在「工单管理 → 流程管理」配置请假、报销、采购、通用协作四种预设，也可以新建模板。选定申请部门、表单字段和顺序节点。节点可以跟随发起部门或指定受理部门，经办人可以是指定成员、该部门的指定岗位或部门受理队列。指定人员可以预设备用岗位，原审批人失去资格时由同部门替补接手。预览选定部门的真实候选人后发布，发布前的草稿不会出现在发起入口。
+在「工单管理 → 流程管理」配置请假、报销、采购、通用协作四种预设，也可以新建模板。选定申请部门、配置表单字段，并用连线设置审批顺序和拒绝去向。节点可以跟随发起部门或指定受理部门，经办人可以是指定成员、该部门的指定岗位或部门受理队列。指定人员可以预设备用岗位，原审批人失去资格时由同部门替补接手。预览选定部门的真实候选人后发布，发布前的草稿不会出现在发起入口。
 
-在「工单管理 → 工单中心」选择本人所属部门发起申请。处理人可认领，主管可以在同一节点的合格候选人中指派或转派。经办人通过、驳回或退回补充，申请人重新提交保留原轮次记录并从第一步重审。后续模板发布或停用只影响新申请。私有附件每次打开都按工单当前关系鉴权。
+在「工单管理 → 工单中心」选择本人所属部门发起申请。处理人可认领，主管可以在同一节点的合格候选人中指派或转派。经办人可通过、拒绝或退回补充。拒绝时按连线返回指定节点，未连线或连到结束时拒绝办结。申请人重新提交保留原轮次记录并从第一步重审。后续模板发布或停用只影响新申请。私有附件每次打开都按工单当前关系鉴权。
 
-申请人不能审批自己的申请。移出岗位或处理部门后，同一会话再次办理时会复核资格，失效认领和对应个人待办被释放。授权角色、首次启用和迁移方式见 [v0.11.0 配置与验收说明](docs/upgrades/0.11.0.md)。
+申请人不能审批自己的申请。移出岗位或处理部门后，同一会话再次办理时会复核资格，失效认领和对应个人待办被释放。删除权限、初始化和迁移限制见 [v0.12.0 升级说明](docs/upgrades/0.12.0.md)。
 
 ### 业务缓存
 
@@ -410,7 +410,7 @@ go run main.go service --help
 | `go run main.go command demo` | 运行示例命令 |
 | `go run main.go -c ./config.yaml command gen --from=docs/examples/scaffold-product.yml --dry-run` | 从随仓示例预览 CRUD 生成文件；正式生成时去掉 `--dry-run` |
 | `go run main.go -c ./config.yaml command gen-openapi` | 从声明式路由 Catalog 生成 `docs/openapi.yaml` |
-| `go run . command release-check` | 校验发布版本、API 和错误码变更。仅 v0.10.3 → v0.11.0 的基准切换逐份校验包含岗位、文章、目录和工单流程的四份初始化 SQL。后续版本与上一发布标签逐文件比对，改写或删除历史迁移会失败。 |
+| `go run . command release-check` | 校验发布版本、API 和错误码变更。v0.11.0 → v0.12.0 的基准切换逐份校验包含岗位、文章、目录和工单流程的四份初始化 SQL。后续版本与上一发布标签逐文件比对，改写或删除历史迁移会失败。 |
 | `go run main.go -c ./config.yaml command api-route -y` | 扫描声明式路由树并重建 `api` 路由表 |
 | `go run main.go -c ./config.yaml command rebuild-user-permissions -y` | 按数据库关系重建用户最终 API 权限 |
 | `go run main.go -c ./config.yaml command init-system` | 清空当前配置数据库对象并重建系统数据 |
@@ -442,7 +442,7 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 ```
 
 - 新增内置异步任务或定时任务上线后，不要执行 `init-system`；使用 `command task sync-definitions` 同步任务定义，再用 `scan-async` / `scan-cron` 检查任务是否已在表中。同步只更新代码定义字段，会保留线上 `status`、`cron_spec`、是否允许手动触发、是否允许重试和记录策略等运营配置。
-- v0.11.0 保留 `init_table` 与 `init_data` 两组初始化文件的原名。前者建表及索引，后者写入默认业务数据。旧库游标可能与新库相同，禁止使用 `migrate force` 切换基准。
+- v0.12.0 保留 `init_table` 与 `init_data` 两组初始化文件的原名。前者建表及索引，后者写入默认业务数据。旧库游标可能与新库相同，禁止使用 `migrate force` 切换基准。
 
 ## 配置说明
 
@@ -682,10 +682,10 @@ OSS 桶版本控制处于 `Enabled` 或 `Suspended` 时，删除在 OSS 中生�
 
 ### 版本与升级策略
 
-- v0.11.0 一次性合并初始化基准，旧版历史保存在原标签。此后所有表结构、权限和默认数据演进均在新基准后追加成对的 `up/down` 迁移。
+- v0.12.0 一次性合并初始化基准，旧版历史保存在原标签。此后所有表结构、权限和默认数据演进均在新基准后追加成对的 `up/down` 迁移。
 - `docs/openapi.yaml` 随源码纳入版本控制；路由、安全策略或 API 元数据变化后必须重新生成，CI 和 Release 会校验生成结果无漂移，发布归档同时携带该文件。 业务目录源在 `docs/api/`；维护字段及示例后用 Node.js 24 执行 `node scripts/generate-api-documentation.mjs`，提交 `docs/api-documentation.json`。CI、Release 和正式构建检查其无漂移，官网按后端正式 Release 自动发现并切换整份版本文档。
 - 发布版本遵循 SemVer：`0.x` 阶段的破坏兼容调整升级 minor，兼容修复升级 patch；进入 `1.x` 后，破坏兼容调整升级 major，向后兼容功能升级 minor，兼容修复升级 patch。tag 触发 release workflow，并校验 tag、源码版本和 CHANGELOG 条目一致，执行单元测试、`go vet`、迁移检查和 MySQL 接口集成测试；产物包含二进制、示例配置、RBAC 模型、迁移、README、CHANGELOG、兼容说明、LICENSE 和校验和。
-- 对已经采用 v0.11.0 基准的数据库，后续增量升级的顺序为：备份数据库与配置 → `command migrate check` → `command migrate up` → 按变更说明执行 `api-route -y` / `task sync-definitions` → 协调重启 `service/worker/cron` → 验证 readiness 与关键权限流程。
+- 对已经采用 v0.12.0 基准的数据库，后续增量升级的顺序为：备份数据库与配置 → `command migrate check` → `command migrate up` → 按变更说明执行 `api-route -y` / `task sync-definitions` → 协调重启 `service/worker/cron` → 验证 readiness 与关键权限流程。
 - 回滚必须同时评估二进制与数据库：仅在新迁移明确支持安全 `down` 时回退数据库；涉及数据转换或破坏性结构变更时优先前向修复，不自动降级。每个正式版本应在 release notes 中列出兼容边界、升级命令、回滚限制和已知风险。
 
 ## 部署说明

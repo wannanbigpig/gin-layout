@@ -18,12 +18,29 @@ var migrationsV0110 = map[string]string{
 	"20260425000002_init_data.up.sql":    "0426bdd5630b9cf066645de3d4277275d80b5e23f391c4d783798bd64590c2e9",
 }
 
+// v0.12.0 的流程软删除基准切换逐份校验两对初始化 SQL。
+var migrationsV0120 = map[string]string{
+	"20260425000001_init_table.down.sql": "93cd7916b4d0e59112ddf53a8f75ed79076509ea616d041e23d34c5ed3b730f3",
+	"20260425000001_init_table.up.sql":   "569a45df5711cca2bec0688cdeeaf9111a521f59ab0444ba8d6403fc9a52cbd1",
+	"20260425000002_init_data.down.sql":  "9c740a351de006403654bd375c13751afbabf44b50e85af2b52c6ca29064290f",
+	"20260425000002_init_data.up.sql":    "b5959558cff6e40adfd855339c7893db57633032a4c18b1d819236e5437fe593",
+}
+
 // migrationName 匹配发布检查要求的迁移文件名，提取 14 位版本号与脚本方向。
 var migrationName = regexp.MustCompile(`^([0-9]{14})_.+\.(up|down)\.sql$`)
 
 // checkReleaseMigrations 校验发布基线切换或增量迁移，已发布的 SQL 必须保持原样。
 func checkReleaseMigrations(root, previousTag, version, changeType string, before semVersion) error {
-	reset := previousTag == "v0.10.3" && version == "0.11.0" && changeType == "breaking"
+	var baseline map[string]string
+	if changeType == "breaking" {
+		switch {
+		case previousTag == "v0.10.3" && version == "0.11.0":
+			baseline = migrationsV0110
+		case previousTag == "v0.11.0" && version == "0.12.0":
+			baseline = migrationsV0120
+		}
+	}
+	reset := baseline != nil
 	afterReset := compareVersions(before, semVersion{core: [3]int{0, 11, 0}}) >= 0
 	dir := filepath.Join(root, "data", "migrations")
 	var entries []os.DirEntry
@@ -60,8 +77,8 @@ func checkReleaseMigrations(root, previousTag, version, changeType string, befor
 		if match := migrationName.FindStringSubmatch(name); match != nil && match[1] > latestVersion {
 			latestVersion = match[1]
 		}
-		if reset {
-			// 一次性切换允许移除被基准覆盖的旧迁移，但新增版本不能复用已发布的编号。
+		// 首次切换覆盖旧迁移，流程软删除切换仅允许四个指定文件变化。
+		if reset && (version == "0.11.0" || baseline[name] != "") {
 			continue
 		}
 		old, err := git(root, "show", previousTag+":"+path)
@@ -76,10 +93,10 @@ func checkReleaseMigrations(root, previousTag, version, changeType string, befor
 	}
 
 	if reset {
-		if err := checkV0110MigrationBaseline(dir); err != nil {
+		if err := checkMigrationBaseline(dir, version, baseline); err != nil {
 			return err
 		}
-		for name := range migrationsV0110 {
+		for name := range baseline {
 			published[name] = true
 			if version := name[:14]; version > latestVersion {
 				latestVersion = version
@@ -119,15 +136,15 @@ func checkIncrementalMigrations(entries []os.DirEntry, existing map[string]bool,
 	return nil
 }
 
-// checkV0110MigrationBaseline 核对四份初始化 SQL 的原始文件名与内容摘要。
-func checkV0110MigrationBaseline(dir string) error {
-	for name, digest := range migrationsV0110 {
+// checkMigrationBaseline 核对四份初始化 SQL 的原始文件名与内容摘要。
+func checkMigrationBaseline(dir, version string, baseline map[string]string) error {
+	for name, digest := range baseline {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			return fmt.Errorf("read v0.11.0 migration baseline %s: %w", name, err)
+			return fmt.Errorf("read v%s migration baseline %s: %w", version, name, err)
 		}
 		if fmt.Sprintf("%x", sha256.Sum256(content)) != digest {
-			return fmt.Errorf("v0.11.0 migration baseline SHA-256 mismatch: %s", name)
+			return fmt.Errorf("v%s migration baseline SHA-256 mismatch: %s", version, name)
 		}
 	}
 	return nil

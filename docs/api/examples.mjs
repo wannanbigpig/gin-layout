@@ -387,14 +387,22 @@ const workUser = { id: 18, name: '陈悦' }
 const workflowDefinition = {
   department_ids: [workDept.id],
   fields: [{ key: 'amount', label: '报销金额', type: 'money', required: true }],
-  nodes: [{ name: '财务审核', dept_mode: 'fixed', dept_id: financeDept.id, assignee_mode: 'position', position_id: 9, user_id: 0 }]
+  nodes: [{ key: 'finance', name: '财务审核', dept_mode: 'fixed', dept_id: financeDept.id, assignee_mode: 'position', position_id: 9, user_id: 0 }],
+  graph: {
+    positions: { apply: { x: 100, y: 0 }, finance: { x: 100, y: 160 }, end: { x: 100, y: 320 } },
+    edges: [
+      { source: 'apply', target: 'finance', action: 'approve' },
+      { source: 'finance', target: 'end', action: 'approve' },
+      { source: 'finance', target: 'apply', action: 'reject', source_anchor: { side: 'left', offset: 0.7 }, target_anchor: { side: 'left', offset: 0.3 } }
+    ]
+  }
 }
-const flowExample = { id: 2, code: 'expense', name: '费用报销', enabled: true, version: 3, published_version_id: 5, draft: workflowDefinition }
+const flowExample = { id: 2, code: 'expense', name: '费用报销', is_preset: true, enabled: true, version: 3, published_version_id: 5, draft: workflowDefinition }
 const workRow = { id: 31, template_id: 2, template_name: '费用报销', dept_id: workDept.id, dept_name: workDept.name, applicant_id: 12, applicant_name: '林安', responsible_id: 12, responsible_name: '林安', title: '差旅报销', round: 1, step_no: 1, step_name: '财务审核', handling_dept_id: financeDept.id, handling_dept_name: financeDept.name, assignee_id: 0, assignee_name: '', status: 1, blocked: false, can_view: true, version: 1, allowed_actions: ['claim'], updated_at: '2026-12-02 09:00:00' }
 const workVersion = body('version', 'integer', true, '最近一次读取的版本号，版本冲突需刷新', 3)
 const flowKey = [body('id', 'integer', true, '流程模板 ID', flowExample.id), workVersion]
 const workKey = [body('id', 'integer', true, '工单 ID', workRow.id), workVersion]
-const workFilters = [...paginate, query('keyword', 'string', false, '搜索申请标题', '差旅'), query('status', 'integer', false, '1=流转中，2=退回补充，3=通过，4=驳回', 1)]
+const workFilters = [...paginate, query('keyword', 'string', false, '搜索申请标题', '差旅'), query('status', 'integer', false, '1=流转中，2=退回补充，3=通过，4=拒绝', 1)]
 const workForm = [
   body('title', 'string', true, '申请标题，最多 200 字', workRow.title),
   body('form_data', 'object', false, '当前轮次的完整表单，键、类型和必填项由该流程版本定义', { amount: 128.5 }),
@@ -411,10 +419,11 @@ const workEndpoints = {
   'POST /admin/v1/workflow/save': jsonPost([
     body('id', 'integer', false, '已有流程 ID，省略或 0 表示新建', 2), body('version', 'integer', false, '编辑已有流程时必填当前版本', 2),
     body('code', 'string', true, '流程唯一编码，保存后固定', 'expense'), body('name', 'string', true, '流程名称', flowExample.name),
-    body('draft', 'object', true, 'department_ids 为空表示不限申请部门。fields 定义字段，nodes 顺序即办理顺序。dept_mode 为 applicant=随发起部门、fixed=固定部门。assignee_mode 为 person=指定人员、position=岗位、department=部门队列。指定人员可选 backup_position_id 作为原人失去资格时的同部门备用岗位', workflowDefinition)
+    body('draft', 'object', true, 'department_ids 为空表示不限申请部门。fields 定义字段，省略 graph 时按 nodes 顺序审批。配置 graph 时节点 key 唯一，positions 为节点坐标，edges 的 source/target 为起止节点键，action 为 approve=从 apply 沿通过线依次经过全部节点到 end、reject=回到之前的审批节点或 apply 补充申请。source_anchor 和 target_anchor 为可选的起止位置，side 为 top=上边、right=右边、bottom=下边、left=左边，offset 为从左或从上起算的边长比例（0 到 1）。每个节点每种动作最多一条线，reject 连到 end 或未配置时拒绝办结。dept_mode 为 applicant=随发起部门、fixed=固定部门。assignee_mode 为 person=指定人员、position=岗位、department=部门队列。指定人员可选 backup_position_id 作为原人失去资格时的同部门备用岗位', workflowDefinition)
   ], success(flowExample)),
   'POST /admin/v1/workflow/publish': jsonPost(flowKey, success({ ...flowExample, version: 4, published_version_id: 6 })),
   'POST /admin/v1/workflow/disable': jsonPost(flowKey, success({ ...flowExample, version: 4, enabled: false })),
+  'POST /admin/v1/workflow/delete': jsonPost([body('id', 'integer', true, '自建流程 ID，is_preset=true 的预置流程不可删除。流转中、退回补充的工单均会阻止删除', 15), workVersion]),
   'GET /admin/v1/work-order/options': queryGet([
     query('template_id', 'integer', false, '流程模板 ID，与 dept_id 一起传入时预检申请资格和办理链', 2),
     query('dept_id', 'integer', false, '申请部门 ID，必须与 template_id 同时传入；均省略时返回 departments 和 templates', 3)

@@ -39,6 +39,7 @@ var businessScenarioRoutes = []string{
 	"POST /admin/v1/workflow/save",
 	"POST /admin/v1/workflow/publish",
 	"POST /admin/v1/workflow/disable",
+	"POST /admin/v1/workflow/delete",
 	"GET /admin/v1/tag/list",
 	"GET /admin/v1/tag/business-types",
 	"GET /admin/v1/article-tag/list",

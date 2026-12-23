@@ -129,7 +129,7 @@ func transferTargets(tx *gorm.DB, order *model.WorkOrder, current *model.WorkOrd
 	return out, nil
 }
 
-// transferNodes 为退回后重提检查整条流程，流转中只检查当前和后续节点。
+// transferNodes 为退回后重提检查整条流程，流转中检查当前和仍可到达的节点。
 func transferNodes(tx *gorm.DB, order *model.WorkOrder, current *model.WorkOrderStep) ([]transferNode, error) {
 	version, err := workflow.LoadVersion(tx, order.TemplateVersionID)
 	if err != nil {
@@ -140,10 +140,17 @@ func transferNodes(tx *gorm.DB, order *model.WorkOrder, current *model.WorkOrder
 		return nil, invalid("流程尚未配置办理步骤")
 	}
 	if current != nil {
-		if current.StepNo == 0 || current.StepNo > uint(len(nodes)) {
+		if order.StepNo == 0 || order.StepNo > uint(len(nodes)) {
 			return nil, invalid("当前办理步骤无效")
 		}
-		nodes = nodes[current.StepNo-1:]
+		// 从末尾反向扩展，包含驳回后可重新到达的节点；退回申请后重提从首节点开始。
+		first := order.StepNo
+		for i := uint(len(nodes)); i >= first; i-- {
+			if target, linked := workflow.RejectTarget(version.Definition, i); linked {
+				first = min(first, max(target, 1))
+			}
+		}
+		nodes = append(nodes[order.StepNo-1:], nodes[first-1:order.StepNo-1]...)
 		nodes[0] = stepNode(current.DeptID, current.TargetType, current.TargetID, current.BackupPositionID, current.Name)
 	}
 	out := make([]transferNode, 0, len(nodes))

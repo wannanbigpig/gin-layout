@@ -1,4 +1,4 @@
-// Package workflow 管理可配置的顺序审批模板和不可变的发布版本。
+// Package workflow 管理可配置的审批模板和不可变的发布版本。
 package workflow
 
 import (

@@ -14,7 +14,7 @@ const (
 )
 
 // Version 是默认版本号；Release 构建可通过 -ldflags 注入 Git Tag。
-var Version = "0.11.0"
+var Version = "0.12.0"
 
 // BuildCommit 保存构建时的 Git 提交标识，未注入时为 unknown。
 var BuildCommit = "unknown"

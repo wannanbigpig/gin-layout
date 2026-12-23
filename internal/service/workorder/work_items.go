@@ -73,7 +73,7 @@ func syncWorkItems(ctx context.Context, tx *gorm.DB, order *model.WorkOrder, old
 		if err := notify(responsible, "工单已移交给你"); err != nil {
 			return nil, err
 		}
-	case action == "return":
+	case action == "return" || action == "reject" && order.Status == 2:
 		if err := openItem(responsible, key, "工单已退回，请补充申请"); err != nil {
 			return nil, err
 		}
@@ -81,8 +81,12 @@ func syncWorkItems(ctx context.Context, tx *gorm.DB, order *model.WorkOrder, old
 		if err := closeItem(responsible, key, model.TodoStatusCompleted); err != nil {
 			return nil, err
 		}
+	case action == "reject" && newStep != nil:
+		if err := notify(responsible, "工单已退回重新审批"); err != nil {
+			return nil, err
+		}
 	case action == "reject":
-		if err := notify(responsible, "工单已驳回"); err != nil {
+		if err := notify(responsible, "工单申请已被拒绝"); err != nil {
 			return nil, err
 		}
 	case action == "approve" && newStep == nil:

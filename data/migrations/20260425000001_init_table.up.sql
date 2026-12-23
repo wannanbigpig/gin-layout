@@ -1267,6 +1267,8 @@ CREATE TABLE IF NOT EXISTS `workflow` (
     draft JSON NOT NULL COMMENT '适用部门、表单字段和顺序节点的编辑稿',
     created_at DATETIME COMMENT '创建时间',
     updated_at DATETIME COMMENT '修改时间',
+    deleted_at INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '软删除 Unix 秒时间戳，0=未删除',
+    KEY idx_workflow_deleted_at (deleted_at),
     UNIQUE KEY uniq_workflow_code (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='可编辑流程模板及最近发布版本';
 

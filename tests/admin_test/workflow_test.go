@@ -216,7 +216,7 @@ func TestWorkflowPublishingRevokedWithPosition(t *testing.T) {
 		require.NoError(t, db.Unscoped().Delete(&role).Error)
 	})
 	require.NoError(t, db.Create(&model.PositionRoleMap{PositionID: job.ID, RoleID: role.ID}).Error)
-	for _, menu := range []string{"workFlow:save", "workFlow:publish", "workFlow:disable"} {
+	for _, menu := range []string{"workFlow:save", "workFlow:publish", "workFlow:disable", "workFlow:delete"} {
 		require.NoError(t, db.Create(&model.RoleMenuMap{RoleId: role.ID, MenuId: findMenuByCode(t, menu).ID}).Error)
 	}
 	post := func(path, bearer string, body any, want int) map[string]any {
@@ -243,7 +243,7 @@ func TestWorkflowPublishingRevokedWithPosition(t *testing.T) {
 	require.NoError(t, err)
 	bind([]uint{})
 	// 同一 token 后续访问被拒绝；另外重放撤岗前已通过中间件的请求上下文，校验提交时也不会越过版本检查。
-	for _, action := range []string{"save", "publish", "disable"} {
+	for _, action := range []string{"save", "publish", "disable", "delete"} {
 		params := form.WorkflowAction{ID: id, Version: 2}
 		ctx := access.WithVerifiedPermission(t.Context(), "POST", "/admin/v1/workflow/"+action, before)
 		svc := workflow.NewService()
@@ -255,6 +255,9 @@ func TestWorkflowPublishingRevokedWithPosition(t *testing.T) {
 		case "publish":
 			post("workflow/publish", operator.bearer, params, e.AuthorizationErr)
 			_, err = svc.Publish(ctx, access.DataScopeInput{UID: operator.id}, &params)
+		case "delete":
+			post("workflow/delete", operator.bearer, params, e.AuthorizationErr)
+			err = svc.Delete(ctx, access.DataScopeInput{UID: operator.id}, &params)
 		case "disable":
 			post("workflow/disable", operator.bearer, params, e.AuthorizationErr)
 			_, err = svc.Disable(ctx, access.DataScopeInput{UID: operator.id}, &params)
@@ -413,4 +416,36 @@ func TestWorkflowApprovalQueuesRequireAHandler(t *testing.T) {
 	check(standby, "")
 	check(position, "")
 	check(pool, "")
+}
+
+// TestWorkflowDelete 校验预置流程保护、自建草稿乐观锁及软删除后的管理入口。
+func TestWorkflowDelete(t *testing.T) {
+	requireWritableDB(t)
+	db, err := model.GetDB()
+	require.NoError(t, err)
+	f := orderFixture{t, db}
+	const base = "/admin/v1/workflow/"
+	for _, code := range []string{"leave", "expense", "purchase", "collaboration"} {
+		var preset model.Workflow
+		require.NoError(t, db.Where("code=?", code).First(&preset).Error)
+		row := f.call("GET", fmt.Sprintf("%sdetail?id=%d", base, preset.ID), authorization, nil, e.SUCCESS)
+		require.Equal(t, true, row["is_preset"])
+		f.call("POST", base+"delete", authorization, form.WorkflowAction{ID: preset.ID, Version: preset.Version}, e.InvalidParameter)
+	}
+	code := uniqueCompactTestName("flow_remove")
+	draft := model.WorkflowDefinition{Nodes: []model.WorkflowNode{{Name: "审批", DeptMode: "applicant", AssigneeMode: "department"}}}
+	saved := f.call("POST", base+"save", authorization, form.WorkflowSave{Code: code, Name: code, Draft: draft}, e.SUCCESS)
+	id := uint(saved["id"].(float64))
+	t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&model.Workflow{}, id).Error) })
+	require.Equal(t, false, saved["is_preset"])
+	f.call("POST", base+"delete", authorization, form.WorkflowAction{ID: id, Version: 2}, e.InvalidParameter)
+	f.call("POST", base+"delete", authorization, form.WorkflowAction{ID: id, Version: 1}, e.SUCCESS)
+	var deleted model.Workflow
+	require.NoError(t, db.Unscoped().First(&deleted, id).Error)
+	require.NotZero(t, deleted.DeletedAt)
+	require.EqualValues(t, 2, deleted.Version)
+	list := f.call("GET", base+"list?keyword="+code, authorization, nil, e.SUCCESS)
+	require.Zero(t, list["total"])
+	f.call("GET", fmt.Sprintf("%sdetail?id=%d", base, id), authorization, nil, e.NotFound)
+	f.call("POST", base+"publish", authorization, form.WorkflowAction{ID: id, Version: 2}, e.NotFound)
 }

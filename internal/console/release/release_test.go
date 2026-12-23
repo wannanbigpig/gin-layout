@@ -252,62 +252,58 @@ func TestMigrationBaselineResetAndLaterReleases(t *testing.T) {
 		}
 	}
 
-	setRelease("0.11.0", "v0.10.0", "breaking")
+	setRelease("0.12.0", "v0.10.0", "breaking")
 	copyBaseline()
-	expectFailure("0.11.0", "immutable")
-	if err := os.RemoveAll(migrations); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := git(root, "restore", "data/migrations"); err != nil {
-		t.Fatal(err)
-	}
-	setRelease("0.10.3", "v0.10.0", "patch")
-	commitRelease("v0.10.3")
-	copyBaseline()
-	setRelease("0.12.0", "v0.10.3", "breaking")
 	expectFailure("0.12.0", "immutable")
-	setRelease("0.11.0", "v0.10.3", "feature")
-	expectFailure("0.11.0", "immutable")
-	setRelease("0.11.0", "v0.10.3", "breaking")
-	if err := Check(root, "0.11.0", ""); err != nil {
+	// 用同名但内容不同的初始化 SQL 模拟已发布的 v0.11.0 基准。
+	write(t, root, "data/migrations/20260425000001_init_table.up.sql", "-- prior schema\n")
+	setRelease("0.11.0", "v0.10.0", "feature")
+	commitRelease("v0.11.0")
+	copyBaseline()
+	setRelease("0.13.0", "v0.11.0", "breaking")
+	expectFailure("0.13.0", "immutable")
+	setRelease("0.12.0", "v0.11.0", "feature")
+	expectFailure("0.12.0", "immutable")
+	setRelease("0.12.0", "v0.11.0", "breaking")
+	if err := Check(root, "0.12.0", ""); err != nil {
 		t.Fatal(err)
 	}
-	doc := strings.ReplaceAll(baselineDocument, "0.10.0", "0.11.0")
+	doc := strings.ReplaceAll(baselineDocument, "0.10.0", "0.12.0")
 	write(t, root, "docs/openapi.yaml", strings.ReplaceAll(doc, "/example", "/renamed"))
-	expectFailure("0.11.0", "requires review")
+	expectFailure("0.12.0", "requires review")
 	write(t, root, "docs/openapi.yaml", doc)
 	const initial = "20260425000001_init_table.up.sql"
 	write(t, root, "data/migrations/"+initial, "-- changed SQL\n")
-	expectFailure("0.11.0", initial)
+	expectFailure("0.12.0", initial)
 	if err := os.Remove(filepath.Join(migrations, initial)); err != nil {
 		t.Fatal(err)
 	}
-	expectFailure("0.11.0", "baseline")
+	expectFailure("0.12.0", "baseline")
 	copyBaseline()
 	write(t, root, "data/migrations/20261203000001_extra.up.sql", "SELECT 1;\n")
-	expectFailure("0.11.0", "pair")
+	expectFailure("0.12.0", "pair")
 	copyBaseline()
-	write(t, root, "data/migrations/20261010000001_reused.up.sql", "SELECT 1;\n")
-	write(t, root, "data/migrations/20261010000001_reused.down.sql", "SELECT 1;\n")
-	expectFailure("0.11.0", "greater")
+	write(t, root, "data/migrations/20260425000002_reused.up.sql", "SELECT 1;\n")
+	write(t, root, "data/migrations/20260425000002_reused.down.sql", "SELECT 1;\n")
+	expectFailure("0.12.0", "greater")
 	copyBaseline()
 	const seedData = "20260425000002_init_data.up.sql"
 	write(t, root, "data/migrations/"+seedData, "-- unexpected revision\n")
-	expectFailure("0.11.0", seedData)
+	expectFailure("0.12.0", seedData)
 	copyBaseline()
 	write(t, root, "data/migrations/20261202000001_additive.up.sql", "CREATE TABLE extra_baseline (id int);\n")
 	write(t, root, "data/migrations/20261202000001_additive.down.sql", "DROP TABLE extra_baseline;\n")
-	if err := Check(root, "0.11.0", ""); err != nil {
+	if err := Check(root, "0.12.0", ""); err != nil {
 		t.Fatal(err)
 	}
-	commitRelease("v0.11.0")
-	if err := Check(root, "0.11.0", "v0.11.0"); err != nil {
+	commitRelease("v0.12.0")
+	if err := Check(root, "0.12.0", "v0.12.0"); err != nil {
 		t.Fatal(err)
 	}
 
-	setRelease("0.11.1", "v0.11.0", "patch")
+	setRelease("0.12.1", "v0.12.0", "patch")
 	write(t, root, "data/migrations/"+initial, "-- edit published baseline\n")
-	expectFailure("0.11.1", "immutable")
+	expectFailure("0.12.1", "immutable")
 	if _, err := git(root, "restore", "data/migrations"); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +320,7 @@ func TestMigrationBaselineResetAndLaterReleases(t *testing.T) {
 		for _, name := range tc.files {
 			write(t, root, "data/migrations/"+name, "SELECT 1;\n")
 		}
-		expectFailure("0.11.1", tc.error)
+		expectFailure("0.12.1", tc.error)
 		for _, name := range tc.files {
 			if err := os.Remove(filepath.Join(migrations, name)); err != nil {
 				t.Fatal(err)
@@ -333,14 +329,14 @@ func TestMigrationBaselineResetAndLaterReleases(t *testing.T) {
 	}
 	write(t, root, "data/migrations/20261203000001_next.up.sql", "CREATE TABLE extra (id int);\n")
 	write(t, root, "data/migrations/20261203000001_next.down.sql", "DROP TABLE extra;\n")
-	if err := Check(root, "0.11.1", ""); err != nil {
+	if err := Check(root, "0.12.1", ""); err != nil {
 		t.Fatal(err)
 	}
-	commitRelease("v0.11.1")
-	setRelease("0.11.2", "v0.11.1", "patch")
+	commitRelease("v0.12.1")
+	setRelease("0.12.2", "v0.12.1", "patch")
 	write(t, root, "data/migrations/20261010000002_intermediate.up.sql", "SELECT 1;\n")
 	write(t, root, "data/migrations/20261010000002_intermediate.down.sql", "SELECT 1;\n")
-	expectFailure("0.11.2", "greater")
+	expectFailure("0.12.2", "greater")
 	write(t, root, "data/migrations/20261203000001_next.up.sql", "-- edit published addition\n")
-	expectFailure("0.11.2", "immutable")
+	expectFailure("0.12.2", "immutable")
 }

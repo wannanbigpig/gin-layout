@@ -10,6 +10,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/plugin/soft_delete"
 
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
@@ -19,15 +20,24 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
-// Service 提供模板编辑、发布、停用和版本查询。
+// Service 提供模板编辑、发布、停用、删除和版本查询。
 type Service struct{}
 
 // NewService 创建流程模板服务。
 func NewService() *Service { return &Service{} }
 
+// isPreset 依据初始化数据中的不可变流程编码识别默认模板，修改名称不影响保护。
+func isPreset(code string) bool {
+	switch code {
+	case "leave", "expense", "purchase", "collaboration":
+		return true
+	}
+	return false
+}
+
 // view 仅返回模板配置页需要的字段。
 func view(w *model.Workflow) *resources.Workflow {
-	return &resources.Workflow{ID: w.ID, Code: w.Code, Name: w.Name, Version: w.Version, Enabled: w.Enabled, PublishedVersionID: w.PublishedVersionID, Draft: w.Draft}
+	return &resources.Workflow{ID: w.ID, Code: w.Code, IsPreset: isPreset(w.Code), Name: w.Name, Version: w.Version, Enabled: w.Enabled, PublishedVersionID: w.PublishedVersionID, Draft: w.Draft}
 }
 
 // found 将不存在的流程或版本统一映射到资源不存在。
@@ -196,6 +206,9 @@ func (*Service) Save(ctx context.Context, actor access.DataScopeInput, p *form.W
 	if err := validateDefinition(p.Draft); err != nil {
 		return nil, err
 	}
+	if err := compileGraph(&p.Draft); err != nil {
+		return nil, err
+	}
 	return write(ctx, actor, "save", p.ID, p.Version, func(_ *gorm.DB, w *model.Workflow) error {
 		if w.ID != 0 && w.Code != p.Code {
 			return invalid("已有流程的编码不可修改")
@@ -208,6 +221,9 @@ func (*Service) Save(ctx context.Context, actor access.DataScopeInput, p *form.W
 // Publish 创建不可变快照，并原子地使新申请指向该版本。
 func (*Service) Publish(ctx context.Context, actor access.DataScopeInput, p *form.WorkflowAction) (*resources.Workflow, error) {
 	return write(ctx, actor, "publish", p.ID, p.Version, func(tx *gorm.DB, w *model.Workflow) error {
+		if err := compileGraph(&w.Draft); err != nil {
+			return err
+		}
 		if err := publishable(tx, w.Draft); err != nil {
 			return err
 		}
@@ -233,4 +249,27 @@ func (*Service) Disable(ctx context.Context, actor access.DataScopeInput, p *for
 		w.Enabled = false
 		return nil
 	})
+}
+
+// Delete 软删除自建模板，保留已发布版本供历史工单查询。
+func (*Service) Delete(ctx context.Context, actor access.DataScopeInput, p *form.WorkflowAction) error {
+	_, err := write(ctx, actor, "delete", p.ID, p.Version, func(tx *gorm.DB, w *model.Workflow) error {
+		if isPreset(w.Code) {
+			return invalid("默认流程不可删除")
+		}
+		// write 已独占模板行，与发起申请时的共享锁互斥。使用当前读覆盖等待锁期间提交的新工单。
+		var pending model.WorkOrder
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+			Where("template_id = ? AND status IN (1, 2)", w.ID).Take(&pending).Error
+		if err == nil {
+			return invalid("该流程仍有流转中或退回补充的工单，暂不能删除")
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		w.Enabled = false
+		w.DeletedAt = soft_delete.DeletedAt(tx.NowFunc().Unix())
+		return nil
+	})
+	return err
 }

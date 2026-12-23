@@ -91,3 +91,13 @@ func (api WorkflowController) Disable(c *gin.Context) {
 	result, err := workflow.NewService().Disable(c.Request.Context(), requestScopeActor(c), &p)
 	writeWorkResponse(c, api.Api, result, err)
 }
+
+// Delete 软删除无在途工单的自建流程。
+func (api WorkflowController) Delete(c *gin.Context) {
+	var p form.WorkflowAction
+	if validator.CheckPostParams(c, &p) != nil {
+		return
+	}
+	err := workflow.NewService().Delete(c.Request.Context(), requestScopeActor(c), &p)
+	writeWorkResponse(c, api.Api, nil, err)
+}

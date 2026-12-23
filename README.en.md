@@ -161,7 +161,7 @@ Notes:
 
 ### 4. Run Migrations And Synchronize APIs
 
-Run the following initialization commands only against a new, empty database. Version 0.11.0 has no in-place upgrade from 0.10.x or earlier. Keep the old application and database together if you need to preserve their data. A development database already rebuilt from the 0.11.0 baseline can skip initialization. [0.11.0 database transition guide](docs/upgrades/0.11.0.md)
+Run the following initialization commands only against a new, empty database. Version 0.12.0 has no in-place upgrade from 0.11.x or earlier. Keep the old application and database together if you need to preserve their data. A development database already rebuilt from the 0.12.0 baseline can skip initialization. [0.12.0 database transition guide](docs/upgrades/0.12.0.md)
 
 ```bash
 go run main.go -c ./config.yaml command migrate check
@@ -323,9 +323,9 @@ Unpublishing removes the article and its attachments from the article center. Re
 
 ### Work order center and approval workflows
 
-Under Work orders → Workflows, configure leave, expense, purchase and collaboration presets or create a custom template. Choose eligible applicant departments, form fields and sequential steps. Each step uses the applicant department or a fixed department, with a named member, a position or a departmental queue. A named reviewer may have a backup position in the same department. Its members can take over if the named reviewer loses eligibility. Preview the candidates before publishing. New requests use the published version.
+Under Work orders → Workflows, configure leave, expense, purchase and collaboration presets or create a custom template. Choose eligible applicant departments, form fields and approval paths. Each step uses the applicant department or a fixed department, with a named member, a position or a departmental queue. A named reviewer may have a backup position in the same department. Its members can take over if the named reviewer loses eligibility. Preview the candidates before publishing. New requests use the published version.
 
-Applicants submit in one of their own departments. Eligible handlers claim open steps, and assignment supervisors can transfer a step to another eligible handler. The assignee may approve, reject or return for changes. Resubmission preserves the previous form and attachments and restarts approval from the first step of the original workflow version. Applicants cannot approve their own requests. Losing a qualifying position releases the assignment and closes its personal task. Work order details, private attachments and actions check current authorization. See the [v0.11.0 upgrade guide](docs/upgrades/0.11.0.md).
+Applicants submit in one of their own departments. Eligible handlers claim open steps, and assignment supervisors can transfer a step to another eligible handler. The assignee may approve, reject or return for changes. Rejection follows the configured link to an earlier step or the applicant. A link to End or no link closes the request. Resubmission preserves the previous form and attachments and restarts approval from the first step of the original workflow version. Applicants cannot approve their own requests. Losing a qualifying position releases the assignment and closes its personal task. Work order details, private attachments and actions check current authorization. See the [v0.12.0 upgrade guide](docs/upgrades/0.12.0.md).
 
 ### Business cache
 
@@ -390,7 +390,7 @@ Common commands:
 | `go run main.go command demo` | Run the demo command |
 | `go run main.go -c ./config.yaml command gen --from=docs/examples/scaffold-product.yml --dry-run` | Preview CRUD generation from the bundled example. Omit `--dry-run` to write files. |
 | `go run main.go -c ./config.yaml command gen-openapi` | Generate `docs/openapi.yaml` from the declarative route Catalog |
-| `go run . command release-check` | Check the release version and changes to APIs and error codes. The one-time transition from v0.10.3 to v0.11.0 checks the four baseline SQL files, including positions, articles, catalogs and approval workflows, by name and content. Later releases compare each published migration against the previous tag and fail if one is edited or deleted. |
+| `go run . command release-check` | Check the release version and changes to APIs and error codes. The one-time transition from v0.11.0 to v0.12.0 checks the four baseline SQL files, including positions, articles, catalogs and approval workflows, by name and content. Later releases compare each published migration against the previous tag and fail if one is edited or deleted. |
 | `go run main.go -c ./config.yaml command api-route` | Scan the declarative route tree and rebuild the `api` route table |
 | `go run main.go -c ./config.yaml command rebuild-user-permissions` | Rebuild final user API permissions from database relationships |
 | `go run main.go -c ./config.yaml command init-system` | Drop objects in the configured database and rebuild system data |
@@ -422,7 +422,7 @@ go run main.go -c ./config.yaml command init-system -y --backup-confirmed --conf
 ```
 
 - After adding built-in async or cron tasks in a deployed environment, do not run `init-system`. Run `command task sync-definitions` to sync task definitions, then use `scan-async` / `scan-cron` to verify that tasks exist in the table. The sync only updates code-owned definition fields and preserves operational settings such as `status`, `cron_spec`, manual trigger, retry, and record policies.
-- The 0.11.0 baseline keeps the original names of the `init_table` and `init_data` pairs. They create the schema and indexes and seed the initial data. Old and new databases can report the same migration version. Never use `migrate force` to switch baselines.
+- The 0.12.0 baseline keeps the original names of the `init_table` and `init_data` pairs. They create the schema and indexes and seed the initial data. Old and new databases can report the same migration version. Never use `migrate force` to switch baselines.
 
 ## Configuration
 
@@ -651,10 +651,10 @@ The schema separates providers, templates, and scene routes. Provider-specific c
 
 ### Versioning and upgrade policy
 
-- Version 0.11.0 consolidates the initialization migrations once. Earlier releases keep their history in their original tags. Subsequent schema, permission, and seed changes must append a new `up/down` pair to the 0.11.0 baseline.
+- Version 0.12.0 consolidates the initialization migrations once. Earlier releases keep their history in their original tags. Subsequent schema, permission, and seed changes must append a new `up/down` pair to the 0.12.0 baseline.
 - `docs/openapi.yaml` is versioned with the source. Regenerate it after route, security-policy, or API-metadata changes; CI and Release reject generator drift, and release archives include the generated contract. Maintain business fields and examples in `docs/api/`, run `node scripts/generate-api-documentation.mjs` with Node.js 24, and commit `docs/api-documentation.json`. CI, Release and formal builds reject bundle drift; the website discovers formal backend Releases and reads the complete documentation at each tagged commit.
 - Releases follow SemVer: during `0.x`, incompatible changes increment the minor version and compatible fixes increment the patch version; after `1.x`, incompatible changes increment the major version, backward-compatible features increment the minor version, and compatible fixes increment the patch version. A tag triggers the release workflow, which verifies that the tag, source version, and CHANGELOG entry agree and runs unit tests, `go vet`, migration checks, and MySQL API integration tests; its archives include the binary, example configuration, RBAC model, migrations, READMEs, CHANGELOG, compatibility notes, LICENSE, and checksums.
-- For later incremental upgrades of a database already on the 0.11.0 baseline, back up database and configuration → `command migrate check` → `command migrate up` → run `api-route -y` / `task sync-definitions` when required by the release notes → coordinate restart of `service/worker/cron` → verify readiness and critical authorization flows.
+- For later incremental upgrades of a database already on the 0.12.0 baseline, back up database and configuration → `command migrate check` → `command migrate up` → run `api-route -y` / `task sync-definitions` when required by the release notes → coordinate restart of `service/worker/cron` → verify readiness and critical authorization flows.
 - Rollback must evaluate both binary and database state. Roll the database back only when the new migration explicitly provides a safe `down`; prefer a forward fix for data transformations or destructive schema changes. Every formal release should list compatibility boundaries, upgrade commands, rollback limits, and known risks in its release notes.
 
 ## Deployment
