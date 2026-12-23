@@ -121,16 +121,20 @@ func (d *LocalDriver) PresignPutObject(_ context.Context, _, _ string, _ string,
 	return "", errors.New("local driver does not support presigned PUT upload")
 }
 
+// BasePath 返回指定桶实际使用的本地根目录，供后续读写和保存对象位置时使用。
+func (d *LocalDriver) BasePath(bucket string) string {
+	if bucket == "public" {
+		return d.publicBasePath
+	}
+	return d.privateBasePath
+}
+
 // resolve 按桶选择本地根目录，规范化对象键，并拒绝路径文本解析后越出该目录的目标。
 func (d *LocalDriver) resolve(bucket, objectKey string) (string, error) {
 	if objectKey == "" {
 		return "", fmt.Errorf("object_key is required")
 	}
-	base := d.privateBasePath
-	if bucket == "public" {
-		base = d.publicBasePath
-	}
-	absBase, err := filepath.Abs(base)
+	absBase, err := filepath.Abs(d.BasePath(bucket))
 	if err != nil {
 		return "", err
 	}

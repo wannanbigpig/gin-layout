@@ -47,9 +47,6 @@ func (s *DeptService) applyDeptMutation(params *deptMutation) (*model.Department
 				}
 				return err
 			}
-			if dept.ID == 0 {
-				return e.NewBusinessError(e.DepartmentNotFound)
-			}
 			originPids = dept.Pids
 			originPid = dept.Pid
 			originLevel = dept.Level
@@ -67,9 +64,6 @@ func (s *DeptService) applyDeptMutation(params *deptMutation) (*model.Department
 					return e.NewBusinessError(e.ParentDeptNotExists)
 				}
 				return err
-			}
-			if parentDept.ID == 0 {
-				return e.NewBusinessError(e.ParentDeptNotExists)
 			}
 
 			if dept.ID > 0 && utils2.WouldCauseCycle(dept.ID, params.Pid, parentDept.Pids) {

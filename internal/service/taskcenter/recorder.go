@@ -17,7 +17,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
-	baseservice "github.com/wannanbigpig/gin-layout/internal/service"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
 const (
@@ -71,11 +71,13 @@ type RunStart struct {
 	TriggerAccount    string // 人工触发该次执行的管理员账号
 	TriggerConfirm    string // 触发者提供的确认内容，写入任务事件元数据
 	TriggerReason     string // 人工触发的原因，写入任务事件元数据
+	ParentRunID       uint   // 发起业务提交的本轮定时扫描 ID，与人工重试链无关
 	CheckExportStatus bool   // 从业务页面提交新导出时，在登记事务内检查定义是否启用
 }
 
 // RunFinish 描述一次任务执行结束时的结果。
 type RunFinish struct {
+	Dispatch          *DispatchStats      // 本次扫描的子任务登记与投递数量，其他任务为空
 	Status            uint8               // 本次执行结果，0=按 Error 推导，3=成功，4=失败，5=已取消，6=等待重试，7=超时，8=中断
 	Error             error               // 执行错误；未显式指定 Status 时用于推导结束状态
 	FinishedAt        time.Time           // 任务实际结束时间，零值使用本次收尾时间；补写结果时沿用原结束时间计算耗时和统计窗口
@@ -196,10 +198,11 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 			var existing model.TaskRun
 			statuses := []any{model.TaskRunStatusPending, model.TaskRunStatusRetrying}
 			query := tx.Where("task_code = ? AND source_id = ?", input.TaskCode, input.SourceID)
+			managed := input.Source == model.TaskSourceQueue && taskkit.Managed(input.SourceID)
 			exportDelivery := input.Source == model.TaskSourceQueue && input.Attempt > 0 && IsExportTaskCode(input.TaskCode)
 			if input.Source == model.TaskSourceQueue {
 				statuses = append(statuses, model.TaskRunStatusCanceled, model.TaskRunStatusCanceling)
-				if exportDelivery {
+				if exportDelivery || managed {
 					// 回调可能先于本次领取完成。队列重投复用已提交的文件，迟到执行不得重开终态。
 					statuses = append(statuses, model.TaskRunStatusSuccess, model.TaskRunStatusFailed, model.TaskRunStatusTimeout, model.TaskRunStatusInterrupted)
 				}
@@ -220,9 +223,12 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 				}
 				run = &existing
 				if run.Status == model.TaskRunStatusSuccess {
+					if managed {
+						return ErrTaskRunStatusChanged
+					}
 					return nil
 				}
-				if model.IsFailedTaskStatus(run.Status) || (exportDelivery && run.Status == model.TaskRunStatusRetrying && input.Attempt <= run.Attempt) {
+				if model.IsFailedTaskStatus(run.Status) || ((managed || exportDelivery) && run.Status == model.TaskRunStatusRetrying && input.Attempt <= run.Attempt) {
 					return ErrTaskRunStatusChanged
 				}
 				retryOfRunID := input.RetryOfRunID
@@ -291,6 +297,10 @@ func (r *recorder) Start(ctx context.Context, input RunStart) (*model.TaskRun, e
 			}
 			if !errors.Is(findErr, gorm.ErrRecordNotFound) {
 				return findErr
+			}
+			// 受管消息只能领取已有记录。相同尝试正在执行或成功明细已采样清理时都不得再建运行。
+			if managed {
+				return ErrTaskRunStatusChanged
 			}
 		}
 
@@ -386,7 +396,15 @@ func (r *recorder) Enqueue(ctx context.Context, input RunStart) (*model.TaskRun,
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
-		return tx.Create(newEvent(run.ID, model.TaskEventEnqueue, "task enqueued", inputMeta(input))).Error
+		meta := inputMeta(input)
+		if input.ParentRunID != 0 {
+			meta["parent_run_id"] = input.ParentRunID
+		}
+		message := "task enqueued"
+		if taskkit.Managed(input.SourceID) {
+			message = "task registered"
+		}
+		return tx.Create(newEvent(run.ID, model.TaskEventEnqueue, message, meta)).Error
 	}); err != nil {
 		return nil, err
 	}
@@ -395,6 +413,11 @@ func (r *recorder) Enqueue(ctx context.Context, input RunStart) (*model.TaskRun,
 
 // Finish 记录任务结束状态，并按记录策略更新事件、统计和定时任务状态。
 func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFinish) error {
+	return r.finish(ctx, run, input, nil)
+}
+
+// finish 收尾并在同一事务中登记取消结果。直接取消排队任务时传入本事务已受理的快照。
+func (r *recorder) finish(ctx context.Context, run *model.TaskRun, input RunFinish, direct *cancelSnapshot) error {
 	if run == nil || run.ID == 0 {
 		return nil
 	}
@@ -424,12 +447,14 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 
 	finish := func(tx *gorm.DB, conditional bool) error {
 		input := input
+		snapshot, actor := direct, input
+		originalStatus := run.Status
 		allowedStatuses := []any{model.TaskRunStatusRunning, model.TaskRunStatusPending}
 		if input.QueueHandler != nil {
 			if !conditional {
 				// Asynq 可以先调用 ErrorHandler。只有实际处理器收尾才可认领取消中的记录。
 				var current model.TaskRun
-				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status", "cancel_requested_at").
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "task_code", "status", "cancel_requested_at").
 					Where("id = ? AND attempt = ?", run.ID, run.Attempt).Take(&current).Error; err != nil {
 					if errors.Is(err, gorm.ErrRecordNotFound) {
 						return ErrTaskRunStatusChanged
@@ -437,11 +462,12 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 					return err
 				}
 				if current.Status == model.TaskRunStatusCanceling {
-					intent, err := loadRunCancellation(tx, &current)
+					var err error
+					actor, snapshot, err = loadRunCancellation(tx, &current)
 					if err != nil {
 						return err
 					}
-					input = finishRequestedCancellation(run.TaskCode, input, intent)
+					input = finishRequestedCancellation(input, actor, snapshot)
 					run.CancelRequestedAt = current.CancelRequestedAt
 					allowedStatuses = []any{model.TaskRunStatusCanceling}
 				} else if input.QueueHandler.CancelOnly {
@@ -462,13 +488,17 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 			run.ErrorMessage = truncateString(input.Error.Error(), maxErrorBytes)
 			eventMessage = run.ErrorMessage
 		}
-		run.Status = status
-		run.FinishedAt = &utils.FormatDate{Time: input.FinishedAt}
-		run.DurationMS = 0
-		if run.StartedAt != nil && !run.StartedAt.IsZero() {
-			durationMS := float64(input.FinishedAt.Sub(run.StartedAt.Time).Nanoseconds()) / 1000000.0
-			run.DurationMS = float64(int(durationMS*10000+0.5)) / 10000.0
+		// 等待重试时取消没有新的执行，保留上次尝试的实际耗时。
+		if run.Status != model.TaskRunStatusRetrying || status != model.TaskRunStatusCanceled {
+			run.DurationMS = 0
+			if run.StartedAt != nil && !run.StartedAt.IsZero() {
+				durationMS := float64(input.FinishedAt.Sub(run.StartedAt.Time).Nanoseconds()) / 1000000.0
+				run.DurationMS = float64(int(durationMS*10000+0.5)) / 10000.0
+			}
 		}
+		run.Status = status
+		// 明细与统计使用同一个 DATETIME 秒精度时刻，避免小时边界两侧归属不一致。
+		run.FinishedAt = &utils.FormatDate{Time: input.FinishedAt.Round(time.Second)}
 		updates := map[string]any{
 			"status":        run.Status,
 			"error_message": run.ErrorMessage,
@@ -477,7 +507,7 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 		}
 		var detail detailDecision
 		if !conditional {
-			detail = resolveDetailDecision(tx, run, status)
+			detail = resolveDetailDecision(tx, run)
 			run.DetailRecordMode = detail.Mode
 			updates["detail_record_mode"] = detail.Mode
 		}
@@ -494,7 +524,7 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 		}
 		if conditional {
 			// 取得写入资格后再读明细策略，避免在等待并发写入期间提前固定读取快照。
-			detail = resolveDetailDecision(tx, run, status)
+			detail = resolveDetailDecision(tx, run)
 			run.DetailRecordMode = detail.Mode
 			if detail.Keep {
 				if err := tx.Model(&model.TaskRun{}).Where("id = ?", run.ID).
@@ -503,13 +533,13 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 				}
 			}
 		}
-		if status == model.TaskRunStatusCanceled && IsExportTaskCode(run.TaskCode) {
-			// 与任务收尾共用事务。文件先提交则回滚任务取消，取消先落库则 worker 无法提交文件。
-			exporter := baseservice.NewExportCenterServiceWithDeps(baseservice.ExportCenterServiceDeps{DB: tx})
-			if err := exporter.MarkCanceledIfExists(finishCtx, run.ID, input.CancelReason); err != nil {
-				if errors.Is(err, baseservice.ErrExportRecordFinalized) {
-					return ErrTaskRunStatusChanged
-				}
+		if status == model.TaskRunStatusCanceled && snapshot == nil && run.CancelRequestedAt == nil {
+			// 旧队列任务删除消息后直接收尾，在取得写入资格后首次执行取消策略。
+			previous := *run
+			previous.Status = originalStatus
+			var err error
+			snapshot, err = acceptCancellation(finishCtx, tx, &previous, actor, false)
+			if err != nil {
 				return err
 			}
 		}
@@ -517,11 +547,23 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 		if run.CancelRequestedAt != nil {
 			meta["attempt"] = run.Attempt
 		}
-		if err := tx.Create(newEvent(run.ID, eventType, eventMessage, meta)).Error; err != nil {
+		if direct != nil {
+			meta["cancel_policy"] = direct
+			meta["attempt"] = run.Attempt
+		}
+		event := newEvent(run.ID, eventType, eventMessage, meta)
+		if err := tx.Create(event).Error; err != nil {
 			return err
 		}
 		if status == model.TaskRunStatusRetrying {
 			return nil
+		}
+		if snapshot != nil && len(snapshot.SubscriberNames) > 0 {
+			result := taskkit.CancelResult{CancelRequest: snapshot.request(run, actor), FinalStatus: status,
+				EventID: event.ID, FinishedAt: run.FinishedAt.Time, SubscriberNames: snapshot.SubscriberNames}
+			if err := enqueueCancelResult(tx, result); err != nil {
+				return err
+			}
 		}
 		// 先完成任务明细写入和清理，再锁定共享的统计窗口，避免等待其他任务索引时阻塞其统计写入。
 		if !detail.Keep {
@@ -529,7 +571,7 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 				return err
 			}
 		}
-		statsWindowStart, err := recordTaskRunStat(tx, run, detail.Keep && status == model.TaskRunStatusSuccess)
+		statsWindowStart, err := recordTaskRunStat(tx, run, detail.Keep)
 		if err != nil {
 			return err
 		}
@@ -554,9 +596,9 @@ func (r *recorder) Finish(ctx context.Context, run *model.TaskRun, input RunFini
 	})
 }
 
-// finishRequestedCancellation 用处理器实际结果终结取消中的运行。导出已在申请时撤销产物提交资格。
-func finishRequestedCancellation(taskCode string, input, intent RunFinish) RunFinish {
-	if IsExportTaskCode(taskCode) || errors.Is(input.QueueHandler.Err, context.Canceled) {
+// finishRequestedCancellation 以申请时的撤销策略或处理器实际退出结果确定终态。
+func finishRequestedCancellation(input, intent RunFinish, snapshot *cancelSnapshot) RunFinish {
+	if (snapshot != nil && snapshot.Mode == taskkit.RevokeOnAccept) || errors.Is(input.QueueHandler.Err, context.Canceled) {
 		intent.Status = model.TaskRunStatusCanceled
 		intent.FinishedAt = input.FinishedAt
 		return intent
@@ -647,6 +689,9 @@ func finishMeta(input RunFinish) map[string]any {
 	meta := map[string]any{
 		"status": input.Status,
 	}
+	if input.Dispatch != nil {
+		meta["dispatch"] = input.Dispatch
+	}
 	if input.NextRunAt != nil {
 		meta["next_run_at"] = input.NextRunAt.Format("2006-01-02 15:04:05")
 	}
@@ -676,7 +721,7 @@ func marshalMeta(meta map[string]any) string {
 
 // upsertCronState 保存定时任务最近运行结果及明细引用，已有调度配置和时间由调度器同步。
 func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError string, keepDetail bool, statsWindowStart time.Time) error {
-	if run == nil || run.TaskCode == "" {
+	if run.TaskCode == "" {
 		return nil
 	}
 
@@ -730,7 +775,7 @@ func upsertCronState(tx *gorm.DB, run *model.TaskRun, cronSpec string, lastError
 
 // truncateString 按字节限制任务记录文本的长度，并为截断结果追加标记。
 func truncateString(raw string, limit int) string {
-	if raw == "" || len(raw) <= limit {
+	if len(raw) <= limit {
 		return raw
 	}
 	return raw[:limit] + "...(truncated)"

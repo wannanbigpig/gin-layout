@@ -16,7 +16,7 @@ type DeptResources struct {
 	Name        string           `json:"name"`               // 部门名称
 	Description string           `json:"description"`        // 部门描述
 	Level       uint8            `json:"level"`              // 部门树层级，顶级为 1
-	Sort        uint16           `json:"sort"`               // 同级部门的展示顺序，数值越大越靠前
+	Sort        uint             `json:"sort"`               // 同级部门的展示顺序，数值越大越靠前
 	ChildrenNum uint             `json:"children_num"`       // 直接子节点数量
 	Children    []*DeptResources `json:"children,omitempty"` // 当前部门的直接子部门
 	RoleList    []uint           `json:"role_list"`          // 此部门直接绑定的角色 ID 列表
@@ -47,17 +47,15 @@ type DeptTreeTransformer struct {
 
 // SetCustomFields 填充部门资源的扩展字段。
 func (r *DeptResources) SetCustomFields(data *model.Department) {
-	r.RoleList = []uint{}
 	if data == nil {
+		r.RoleList = []uint{}
 		return
 	}
 	r.Code = data.Code
 	r.IsSystem = data.IsSystem
-	if len(data.RoleList) > 0 {
-		r.RoleList = lo.Map(data.RoleList, func(m model.DeptRoleMap, _ int) uint {
-			return m.RoleId
-		})
-	}
+	r.RoleList = lo.Map(data.RoleList, func(m model.DeptRoleMap, _ int) uint {
+		return m.RoleId
+	})
 }
 
 // NewDeptTreeTransformer 创建部门树资源转换器。

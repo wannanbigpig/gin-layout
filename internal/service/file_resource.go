@@ -303,19 +303,20 @@ func (s *FileResourceService) Detail(id uint) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	refs, _ := NewFileReferenceService(s.db).ReferencesByFileID(uploadFile.ID)
+	refs, err := NewFileReferenceService(s.db).ReferencesByFileID(uploadFile.ID)
+	if err != nil {
+		return nil, err
+	}
 	uploadFile.ReferenceCount = int64(len(refs))
 	s.fillObjectReuseCounts([]*model.UploadFiles{uploadFile})
 	result := resources.NewFileResourceTransformer().ToStruct(uploadFile)
-	if data := result; data != nil {
-		items := make([]any, 0, len(refs))
-		transformer := resources.NewFileReferenceTransformer()
-		for _, ref := range refs {
-			items = append(items, transformer.ToStruct(ref))
-		}
-		data.References = items
-		s.fillSingleUploaderName(data)
+	items := make([]any, 0, len(refs))
+	transformer := resources.NewFileReferenceTransformer()
+	for _, ref := range refs {
+		items = append(items, transformer.ToStruct(ref))
 	}
+	result.References = items
+	s.fillSingleUploaderName(result)
 	return result, nil
 }
 
@@ -358,9 +359,7 @@ func (s *FileResourceService) UpdateFile(params *form.FileUpdate) (any, error) {
 		return nil, err
 	}
 	result := resources.NewFileResourceTransformer().ToStruct(&updated)
-	if result != nil {
-		s.fillSingleUploaderName(result)
-	}
+	s.fillSingleUploaderName(result)
 	return result, nil
 }
 
@@ -1213,18 +1212,13 @@ func collectRestorableFolderAncestors(tx *gorm.DB, folderID uint, folderCache ma
 // findByID 按 ID 查询未软删除的文件资源。
 func (s *FileResourceService) findByID(id uint) (*model.UploadFiles, error) {
 	uploadFile := model.NewUploadFiles()
-	if s.db != nil {
-		uploadFile.SetDB(s.db)
-	}
+	uploadFile.SetDB(s.db)
 	if err := uploadFile.GetById(id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		log.Logger.Error("查询文件资源失败", zap.Error(err), zap.Uint("id", id))
 		return nil, err
-	}
-	if uploadFile.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	return uploadFile, nil
 }
@@ -1241,9 +1235,6 @@ func (s *FileResourceService) findByIDUnscoped(id uint) (*model.UploadFiles, err
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
-	}
-	if uploadFile.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	return &uploadFile, nil
 }
@@ -1269,9 +1260,6 @@ func (s *FileResourceService) descendantFolderIDs(folderID uint) ([]uint, error)
 	db, err := s.dbOrDefault()
 	if err != nil {
 		return nil, err
-	}
-	if folderID == 0 {
-		return nil, nil
 	}
 	if db.Dialector.Name() == "mysql" {
 		var ids []uint
@@ -1428,7 +1416,7 @@ func (s *FileResourceService) fillObjectReuseCounts(rows []*model.UploadFiles) {
 
 // fillUploaderNames 批量填充列表中每条文件资源的上传人昵称/账号。
 func (s *FileResourceService) fillUploaderNames(result *resources.Collection) {
-	if result == nil || len(result.Data) == 0 {
+	if len(result.Data) == 0 {
 		return
 	}
 	uidSet := make(map[uint]struct{})
@@ -1457,7 +1445,7 @@ func (s *FileResourceService) fillUploaderNames(result *resources.Collection) {
 
 // fillSingleUploaderName 填充单条文件资源详情的上传人信息。
 func (s *FileResourceService) fillSingleUploaderName(r *resources.FileResourceResources) {
-	if r == nil || r.UID == 0 {
+	if r.UID == 0 {
 		return
 	}
 	nameMap := s.queryUploaderNames([]uint{r.UID})

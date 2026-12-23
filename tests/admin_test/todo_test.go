@@ -33,10 +33,12 @@ func TestPersonalTodoWriteFlowWithConfiguredMySQL(t *testing.T) {
 		}
 	}()
 
+	dueAt := time.Now().Add(24 * time.Hour).Format(time.DateTime)
 	createPayload := mustJSONBody(t, map[string]any{
 		"source_key": sourceKey,
 		"title":      "接口测试待办",
 		"priority":   model.TodoPriorityHigh,
+		"due_at":     dueAt,
 	})
 	createResp := postRequest("/admin/v1/todo/create", &createPayload)
 	assert.Equal(t, http.StatusOK, createResp.Code)
@@ -63,6 +65,17 @@ func TestPersonalTodoWriteFlowWithConfiguredMySQL(t *testing.T) {
 	updateResp := postRequest("/admin/v1/todo/update", &updatePayload)
 	assert.Equal(t, http.StatusOK, updateResp.Code)
 	assert.Equal(t, e.SUCCESS, decodeResult(t, updateResp).Code)
+
+	// 部分更新省略截止时间时保留原值，表单显式提交空串才清除。
+	require.NoError(t, db.First(item, item.ID).Error)
+	require.NotNil(t, item.DueAt)
+	assert.Equal(t, dueAt, item.DueAt.String())
+	clearPayload := mustJSONBody(t, map[string]any{"id": item.ID, "due_at": ""})
+	clearResp := postRequest("/admin/v1/todo/update", &clearPayload)
+	require.Equal(t, e.SUCCESS, decodeResult(t, clearResp).Code)
+	var cleared model.UserTodo
+	require.NoError(t, db.First(&cleared, item.ID).Error)
+	assert.Nil(t, cleared.DueAt)
 
 	statusPayload := mustJSONBody(t, map[string]any{"id": item.ID, "status": model.TodoStatusCompleted})
 	statusResp := postRequest("/admin/v1/todo/status", &statusPayload)

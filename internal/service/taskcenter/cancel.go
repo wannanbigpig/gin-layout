@@ -7,18 +7,30 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/queue"
-	baseservice "github.com/wannanbigpig/gin-layout/internal/service"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
-// CancelTask 从队列移除尚未执行的任务，或为执行中的异步任务持久化取消请求。
+// CancelTask 从任务中心申请取消，遵守业务声明的入口限制。
 func (s *TaskCenterService) CancelTask(ctx context.Context, runID, triggerUserID uint, triggerAccount, cancelReason string) (map[string]any, error) {
+	return s.cancelTask(ctx, runID, triggerUserID, triggerAccount, cancelReason, false)
+}
+
+// CancelBusinessTask 供业务入口在完成鉴权和运行归属校验后调用，调用方须提供非事务连接。
+func (s *TaskCenterService) CancelBusinessTask(ctx context.Context, runID, triggerUserID uint, triggerAccount, cancelReason string) (map[string]any, error) {
+	return s.cancelTask(ctx, runID, triggerUserID, triggerAccount, cancelReason, true)
+}
+
+// cancelTask 对受管任务以数据库认领为准，历史队列任务沿用原来的删除和活跃投递检查。
+func (s *TaskCenterService) cancelTask(ctx context.Context, runID, triggerUserID uint, triggerAccount, cancelReason string, businessEntry bool) (map[string]any, error) {
 	run, err := s.loadCancelRun(ctx, runID)
 	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (run == nil || run.ID == 0)) {
 		return nil, e.NewBusinessError(e.NotFound)
@@ -32,11 +44,22 @@ func (s *TaskCenterService) CancelTask(ctx context.Context, runID, triggerUserID
 	if strings.TrimSpace(run.SourceID) == "" {
 		return nil, e.NewBusinessError(e.InvalidParameter, "任务缺少 source_id，无法取消")
 	}
+	if reason := cancelRestriction(run, businessEntry); reason != "" {
+		return nil, e.NewBusinessError(e.InvalidParameter, reason)
+	}
+	if s.db != nil {
+		if _, nested := s.db.Statement.ConnPool.(gorm.TxCommitter); nested {
+			return nil, errors.New("task cancellation requires a non-transactional connection")
+		}
+	}
 	input := RunFinish{Status: model.TaskRunStatusCanceled, CanceledBy: triggerUserID, CanceledByAccount: triggerAccount, CancelReason: strings.TrimSpace(cancelReason)}
 	var activeAttempt int
 	switch run.Status {
 	case model.TaskRunStatusRunning, model.TaskRunStatusCanceling, model.TaskRunStatusCanceled:
 	case model.TaskRunStatusPending, model.TaskRunStatusRetrying:
+		if taskkit.Managed(run.SourceID) {
+			break
+		}
 		queueName := strings.TrimSpace(run.Queue)
 		if queueName == "" {
 			queueName = queue.DefaultQueue
@@ -66,7 +89,7 @@ func (s *TaskCenterService) CancelTask(ctx context.Context, runID, triggerUserID
 			return nil, e.NewBusinessError(e.InvalidParameter, "当前任务状态不支持取消")
 		}
 	}
-	input, err = s.requestRunCancellation(ctx, run, activeAttempt, input)
+	input, err = s.requestRunCancellation(ctx, run, activeAttempt, input, businessEntry)
 	if err != nil {
 		return nil, cancelRunStatusError(err)
 	}
@@ -128,8 +151,8 @@ func taskQueueCancellationError(err error) error {
 	}
 }
 
-// requestRunCancellation 登记首次取消请求并阻止该尝试接下来提交导出文件。
-func (s *TaskCenterService) requestRunCancellation(ctx context.Context, requested *model.TaskRun, activeAttempt int, input RunFinish) (RunFinish, error) {
+// requestRunCancellation 锁定当前运行并受理首次申请。受管任务尚未启动时直接提交终态，再清理队列。
+func (s *TaskCenterService) requestRunCancellation(ctx context.Context, requested *model.TaskRun, activeAttempt int, input RunFinish, businessEntry bool) (RunFinish, error) {
 	db := s.db
 	if db == nil {
 		var err error
@@ -138,9 +161,10 @@ func (s *TaskCenterService) requestRunCancellation(ctx context.Context, requeste
 			return RunFinish{}, err
 		}
 	}
+	var cleanup *model.TaskRun
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var run model.TaskRun
-		if requested.Status == model.TaskRunStatusRunning && !IsExportTaskCode(requested.TaskCode) {
+		if requested.Status == model.TaskRunStatusRunning && !taskkit.Managed(requested.SourceID) && !IsExportTaskCode(requested.TaskCode) {
 			// 条件更新取得首个取消申请资格。事务内能直接读到这次更新的尝试版本。
 			claim := tx.Model(&model.TaskRun{}).
 				Where("id = ? AND task_code = ? AND status = ? AND cancel_requested_at IS NULL", requested.ID, requested.TaskCode, model.TaskRunStatusRunning).
@@ -152,7 +176,7 @@ func (s *TaskCenterService) requestRunCancellation(ctx context.Context, requeste
 				if err := tx.Select("id", "attempt").First(&run, requested.ID).Error; err != nil {
 					return err
 				}
-				return persistRunCancellation(ctx, tx, &run, &input, 0)
+				return persistRunCancellation(ctx, tx, &run, &input, 0, nil)
 			}
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, requested.ID).Error; err != nil {
@@ -160,12 +184,15 @@ func (s *TaskCenterService) requestRunCancellation(ctx context.Context, requeste
 		}
 		if run.CancelRequestedAt != nil || run.Status == model.TaskRunStatusCanceled {
 			var err error
-			input, err = loadRunCancellation(tx, &run)
+			input, _, err = loadRunCancellation(tx, &run)
 			return err
 		}
 		switch run.Status {
 		case model.TaskRunStatusPending, model.TaskRunStatusRetrying:
-			if activeAttempt <= run.Attempt {
+			// 人工重试建单时已写入 attempt=1，仅首投待执行时允许同序号领取，重试中仍须确认更新轮次。
+			firstManualClaim := run.Status == model.TaskRunStatusPending && run.Source == model.TaskSourceManual &&
+				run.RetryOfRunID > 0 && run.Attempt == 1 && activeAttempt == 1
+			if !taskkit.Managed(run.SourceID) && activeAttempt <= run.Attempt && !firstManualClaim {
 				return ErrTaskRunStatusChanged
 			}
 		case model.TaskRunStatusRunning:
@@ -173,23 +200,28 @@ func (s *TaskCenterService) requestRunCancellation(ctx context.Context, requeste
 		default:
 			return ErrTaskRunStatusChanged
 		}
-		if IsExportTaskCode(run.TaskCode) {
-			// 导出文件先提交时，拒绝取消申请。取消先提交时，导出记录马上撤销产物提交资格。
-			export := baseservice.NewExportCenterServiceWithDeps(baseservice.ExportCenterServiceDeps{DB: tx})
-			if err := export.MarkCanceledIfExists(ctx, run.ID, input.CancelReason); err != nil {
-				if errors.Is(err, baseservice.ErrExportRecordFinalized) {
-					return ErrTaskRunStatusChanged
-				}
-				return err
-			}
+		snapshot, err := acceptCancellation(ctx, tx, &run, input, businessEntry)
+		if err != nil {
+			return err
 		}
-		return persistRunCancellation(ctx, tx, &run, &input, activeAttempt)
+		if taskkit.Managed(run.SourceID) && run.Status != model.TaskRunStatusRunning {
+			// 以数据库登记启动为界，尚未登记时即使队列已抢领，也不产生新一次尝试。
+			cleanup = &run
+			return (&recorder{db: tx}).finish(ctx, &run, input, snapshot)
+		}
+		return persistRunCancellation(ctx, tx, &run, &input, activeAttempt, snapshot)
 	})
+	if err == nil && cleanup != nil {
+		// 队列可能未投递或已被领取，迟到的消息会被已提交的取消终态挡住。
+		if deleteErr := queue.DeleteTask(ctx, cleanup.Queue, cleanup.SourceID); deleteErr != nil && !errors.Is(deleteErr, queue.ErrTaskNotFound) && !errors.Is(deleteErr, queue.ErrQueueNotFound) {
+			log.Logger.Warn("取消已提交，清理队列任务失败", zap.Uint("run_id", cleanup.ID), zap.Error(deleteErr))
+		}
+	}
 	return input, err
 }
 
 // persistRunCancellation 在已取得执行行写入资格的事务中保存取消请求。activeAttempt 大于零时直接结束尚未登记的领取。
-func persistRunCancellation(ctx context.Context, tx *gorm.DB, run *model.TaskRun, input *RunFinish, activeAttempt int) error {
+func persistRunCancellation(ctx context.Context, tx *gorm.DB, run *model.TaskRun, input *RunFinish, activeAttempt int, snapshot *cancelSnapshot) error {
 	input.Status = model.TaskRunStatusCanceling
 	requestedAt := utils.FormatDate{Time: time.Now()}
 	updates := map[string]any{"status": input.Status, "cancel_requested_at": &requestedAt}
@@ -203,6 +235,9 @@ func persistRunCancellation(ctx context.Context, tx *gorm.DB, run *model.TaskRun
 	}
 	meta := finishMeta(*input)
 	meta["attempt"] = run.Attempt
+	if snapshot != nil {
+		meta["cancel_policy"] = snapshot
+	}
 	event := newEvent(run.ID, model.TaskEventCancelRequest, "task cancellation requested", meta)
 	event.CreatedAt = requestedAt
 	if err := tx.Create(event).Error; err != nil {
@@ -220,22 +255,27 @@ func persistRunCancellation(ctx context.Context, tx *gorm.DB, run *model.TaskRun
 }
 
 // loadRunCancellation 读取首次人工请求的操作人和原因，重试发信号及最终取消沿用该凭据。
-func loadRunCancellation(tx *gorm.DB, run *model.TaskRun) (RunFinish, error) {
+func loadRunCancellation(tx *gorm.DB, run *model.TaskRun) (RunFinish, *cancelSnapshot, error) {
 	eventType := model.TaskEventCancelRequest
 	if run.Status == model.TaskRunStatusCanceled {
 		eventType = model.TaskEventCancel
 	}
 	var event model.TaskRunEvent
 	if err := tx.Where("run_id = ? AND event_type = ?", run.ID, eventType).Order("id DESC").First(&event).Error; err != nil {
-		return RunFinish{}, err
+		return RunFinish{}, nil, err
 	}
 	var actor struct {
-		ID      uint   `json:"canceled_by"`         // 首次请求取消的管理员 ID
-		Account string `json:"canceled_by_account"` // 首次请求取消的管理员账号
-		Reason  string `json:"cancel_reason"`       // 首次提交的取消原因
+		ID       uint            `json:"canceled_by"`         // 首次请求取消的管理员 ID
+		Account  string          `json:"canceled_by_account"` // 首次请求取消的管理员账号
+		Reason   string          `json:"cancel_reason"`       // 首次提交的取消原因
+		Snapshot *cancelSnapshot `json:"cancel_policy"`       // 新版请求记录的取消策略
 	}
 	if err := json.Unmarshal([]byte(event.Meta), &actor); err != nil {
-		return RunFinish{}, err
+		return RunFinish{}, nil, err
 	}
-	return RunFinish{Status: run.Status, CanceledBy: actor.ID, CanceledByAccount: actor.Account, CancelReason: actor.Reason}, nil
+	if actor.Snapshot == nil && IsExportTaskCode(run.TaskCode) {
+		// 旧版本在申请时已撤销导出提交资格，请求事件尚无策略快照。
+		actor.Snapshot = &cancelSnapshot{Mode: taskkit.RevokeOnAccept, Status: model.TaskRunStatusRunning}
+	}
+	return RunFinish{Status: run.Status, CanceledBy: actor.ID, CanceledByAccount: actor.Account, CancelReason: actor.Reason}, actor.Snapshot, nil
 }

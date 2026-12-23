@@ -17,6 +17,7 @@ import (
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	tokenutil "github.com/wannanbigpig/gin-layout/internal/pkg/utils/token"
+	"github.com/wannanbigpig/gin-layout/internal/service/sys_config"
 )
 
 // defaultRefreshCookiePath 将默认刷新令牌 Cookie 限定在管理端认证路由下。
@@ -55,12 +56,13 @@ func normalizeUserAgentPart(value string) string {
 }
 
 // issueRefreshToken 签发刷新令牌，并将对应访问令牌与刷新令牌关联到登录记录。
-func (s *LoginService) issueRefreshToken(user *model.AdminUser, accessClaims tokenutil.AdminCustomClaims, accessToken string, logInfo LoginLogInfo, logType uint8) (*model.AdminLoginLogs, string, error) {
-	refreshToken, refreshClaims, err := s.generateRefreshToken(user)
+func (s *LoginService) issueRefreshToken(user *model.AdminUser, accessClaims tokenutil.AdminCustomClaims, window model.SessionWindow, accessToken string, logInfo LoginLogInfo, logType uint8) (*model.AdminLoginLogs, string, error) {
+	refreshToken, refreshClaims, err := s.generateRefreshToken(user, window)
 	if err != nil {
 		return nil, "", err
 	}
 	loginLog := s.buildLoginLog(user.ID, user.Username, accessClaims.ID, accessToken, refreshToken, accessClaims.ExpiresAt.Time, logInfo, model.LoginStatusSuccess, "", logType)
+	loginLog.SessionWindow = window
 	loginLog.RefreshExpires = &utils.FormatDate{Time: refreshClaims.ExpiresAt.Time}
 	if s.loginLogDB != nil {
 		loginLog.SetDB(s.loginLogDB)
@@ -69,14 +71,9 @@ func (s *LoginService) issueRefreshToken(user *model.AdminUser, accessClaims tok
 }
 
 // generateRefreshToken 为管理员生成带唯一标识和到期时间的刷新 JWT 及其声明。
-func (s *LoginService) generateRefreshToken(user *model.AdminUser) (string, RefreshClaims, error) {
-	cfg := s.currentConfig()
+func (s *LoginService) generateRefreshToken(user *model.AdminUser, window model.SessionWindow) (string, RefreshClaims, error) {
 	now := time.Now().UTC()
-	refreshTTL := cfg.Jwt.RefreshTokenTTL
-	if refreshTTL <= 0 {
-		refreshTTL = int((7 * 24 * time.Hour).Seconds())
-	}
-	expiresAt := now.Add(time.Duration(refreshTTL) * time.Second)
+	expiresAt := time.Unix(min(now.Unix()+window.RefreshSeconds, window.SessionExpiresAt), 0).UTC()
 	claims := RefreshClaims{
 		UserID:   user.ID,
 		TokenID:  uuid.New().String(),
@@ -129,6 +126,8 @@ func (s *LoginService) RefreshByToken(refreshToken string, logInfo LoginLogInfo)
 
 	oldRefreshHash := s.calculateTokenHash(refreshToken)
 	_, nested := db.Statement.ConnPool.(gorm.TxCommitter)
+	var session SessionTiming
+	var refreshExpiresAt int64
 	var claims tokenutil.AdminCustomClaims
 	var accessToken, newRefreshToken, previousSessionID string
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -163,13 +162,21 @@ func (s *LoginService) RefreshByToken(refreshToken string, logInfo LoginLogInfo)
 			return e.NewBusinessError(e.RefreshTokenInvalid)
 		}
 
+		// 兼容迁移后旧实例仍在写入的令牌，以原签发时间为起点，不能从刷新时间重新计时。
+		if current.SessionExpiresAt == 0 && refreshClaims.IssuedAt != nil {
+			current.SessionWindow = newSessionWindow(sys_config.DefaultSessionLimits(), refreshClaims.IssuedAt.Unix())
+		}
+		if current.SessionExpiresAt == 0 || current.Expired(time.Now().Unix()) {
+			return e.NewBusinessError(e.RefreshTokenInvalid)
+		}
 		claims = s.newAdminCustomClaims(adminUserModel)
+		claims.ExpiresAt = accessExpiry(claims, current.SessionWindow)
 		accessToken, err = s.generateAccessToken(claims)
 		if err != nil {
 			return e.NewBusinessError(e.TokenGenerateFailed)
 		}
 		logInfo.ExecutionTime = int(time.Since(startTime).Milliseconds())
-		newLog, issuedRefreshToken, issueErr := s.issueRefreshToken(adminUserModel, claims, accessToken, logInfo, model.LoginTypeRefresh)
+		newLog, issuedRefreshToken, issueErr := s.issueRefreshToken(adminUserModel, claims, current.SessionWindow, accessToken, logInfo, model.LoginTypeRefresh)
 		if issueErr != nil {
 			return e.NewBusinessError(e.TokenGenerateFailed)
 		}
@@ -193,6 +200,8 @@ func (s *LoginService) RefreshByToken(refreshToken string, logInfo LoginLogInfo)
 			return e.NewBusinessError(e.RefreshTokenInvalid)
 		}
 
+		session = sessionTiming(newLog)
+		refreshExpiresAt = newLog.RefreshExpires.Unix()
 		newLog.SetDB(tx)
 		if err := newLog.Create(); err != nil {
 			return err
@@ -203,6 +212,8 @@ func (s *LoginService) RefreshByToken(refreshToken string, logInfo LoginLogInfo)
 		return nil, "", err
 	}
 	tokenResponse := &TokenResponse{
+		Session:           session,
+		RefreshExpiresAt:  refreshExpiresAt,
 		PreviousSessionID: previousSessionID,
 		AccessToken:       accessToken,
 		TokenType:         tokenTypeBearer,
@@ -221,12 +232,15 @@ func (s *LoginService) RefreshTokenFromCookie(c *gin.Context) (string, error) {
 	return cookie, nil
 }
 
-// SetRefreshCookie 按认证配置设置刷新令牌 Cookie 的有效期和安全属性。
-func (s *LoginService) SetRefreshCookie(c *gin.Context, refreshToken string) {
+// SetRefreshCookie 优先按签发的令牌截止 Unix 秒设置 Cookie，有效期未传时使用 JWT 配置。
+func (s *LoginService) SetRefreshCookie(c *gin.Context, refreshToken string, expiresAt ...int64) {
 	cfg := s.currentConfig().Jwt
 	maxAge := int(cfg.RefreshTokenTTL)
 	if maxAge <= 0 {
-		maxAge = int((7 * 24 * time.Hour).Seconds())
+		maxAge = 86400
+	}
+	if len(expiresAt) > 0 {
+		maxAge = int(max(1, expiresAt[0]-time.Now().Unix()))
 	}
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     refreshCookieName(cfg.RefreshCookieName),

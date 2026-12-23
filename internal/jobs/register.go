@@ -3,10 +3,12 @@ package jobs
 import (
 	"context"
 
+	"go.uber.org/zap"
+
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 	auditsvc "github.com/wannanbigpig/gin-layout/internal/service/audit"
-	"go.uber.org/zap"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
 // RegisterAll 注册当前版本的全部异步任务。
@@ -29,6 +31,11 @@ func RegisterAllWithDeps(registry queue.Registry, deps AuditLogHandlerDeps) {
 	registerAuditLogJob(registry, deps)
 	queue.RegisterJSON(registry, TypeExportRequestLog, handleExportRequestLog)
 	queue.RegisterJSON(registry, TypeExportFileList, handleExportFileList)
+	for _, d := range taskkit.Definitions() {
+		if spec, ok := taskkit.Async(d.Code); ok {
+			registry.Register(d.Code, spec.Handle)
+		}
+	}
 }
 
 // registerAuditLogJob 将审计日志持久化处理器注册到队列，支持注入具体写入函数。

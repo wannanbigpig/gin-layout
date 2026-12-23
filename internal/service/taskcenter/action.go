@@ -22,6 +22,8 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	baseservice "github.com/wannanbigpig/gin-layout/internal/service"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
+	"github.com/wannanbigpig/gin-layout/internal/taskoutbox"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
@@ -124,7 +126,7 @@ func (s *TaskCenterService) TriggerTask(ctx context.Context, params *form.TaskTr
 	if definition.Status != 1 {
 		return nil, e.NewBusinessError(e.InvalidParameter, "任务已停用，无法触发")
 	}
-	if definition.AllowManual != 1 || IsExportTaskCode(taskCode) {
+	if _, registered := taskkit.Async(taskCode); definition.AllowManual != 1 || IsExportTaskCode(taskCode) || registered {
 		return nil, e.NewBusinessError(e.InvalidParameter, "任务不允许手动触发")
 	}
 	if definition.IsHighRisk == model.TaskHighRisk && strings.TrimSpace(params.Confirm) == "" {
@@ -205,6 +207,9 @@ func (s *TaskCenterService) UpdateTaskOperationConfig(ctx context.Context, param
 	if IsExportTaskCode(taskCode) && params.AllowManual == model.TaskManualAllowed {
 		return nil, e.NewBusinessError(e.InvalidParameter, "请从对应业务页面发起导出")
 	}
+	if _, ok := taskkit.Async(taskCode); ok && params.AllowManual == model.TaskManualAllowed {
+		return nil, e.NewBusinessError(e.InvalidParameter, "请从对应业务页面提交任务")
+	}
 	updates := map[string]any{
 		"status":       params.Status,
 		"allow_manual": params.AllowManual,
@@ -255,6 +260,9 @@ func (s *TaskCenterService) triggerAsyncTask(ctx context.Context, definition *mo
 		queueName = queue.DefaultQueue
 	}
 	taskID := strings.TrimSpace(params.TaskID)
+	if taskkit.Managed(taskID) {
+		return nil, e.NewBusinessError(e.InvalidParameter, "任务 ID 使用了保留前缀")
+	}
 	if taskID == "" {
 		taskID = "manual:" + uuid.New().String()
 	}
@@ -355,8 +363,8 @@ func (s *TaskCenterService) triggerCronTask(ctx context.Context, definition *mod
 		return nil, err
 	}
 
-	execErr := executeCronHandler(ctx, definition.Handler, payload)
-	if finishErr := NewRunRecorder().Finish(ctx, run, RunFinish{Error: execErr}); finishErr != nil {
+	stats, execErr := s.RunCron(ctx, run, func(ctx context.Context) error { return executeCronHandler(ctx, definition.Handler, payload) })
+	if finishErr := NewRunRecorder().Finish(ctx, run, RunFinish{Error: execErr, Dispatch: stats}); finishErr != nil {
 		log.Logger.Warn("手动触发 cron 任务后更新执行记录失败",
 			zap.Uint("run_id", run.ID),
 			zap.String("task_code", definition.Code),
@@ -364,6 +372,9 @@ func (s *TaskCenterService) triggerCronTask(ctx context.Context, definition *mod
 		return nil, e.NewBusinessError(e.ServerErr, "任务触发后更新执行记录失败")
 	}
 
+	if taskkit.IsDispatchCron(definition.Code) && errors.Is(execErr, queue.ErrPublisherUnavailable) {
+		return nil, e.NewBusinessError(e.ServiceDependencyNotReady, "队列未启用或未就绪")
+	}
 	if execErr != nil {
 		return nil, e.NewBusinessError(e.ServerErr, "任务触发失败")
 	}
@@ -464,6 +475,11 @@ func (s *TaskCenterService) RetryTask(ctx context.Context, runID uint, triggerUs
 		return s.retryCronTask(ctx, definition, runModel, retryRun, retrySeq, taskID, payloadAny, triggerUserID, triggerAccount)
 	}
 
+	if taskkit.Managed(taskID) {
+		return map[string]any{"run_id": retryRun.ID, "task_id": taskID, "queue": queueName, "type": runModel.TaskCode,
+			"retry_from_run": runModel.ID, "retry_root_run": rootRunID, "retry_seq": retrySeq, "dispatch_status": retryRun.DispatchStatus}, nil
+	}
+
 	if shouldUpdateExportRecord {
 		reassigned, err := exportService.ReassignTaskRun(ctx, runModel.ID, retryRun.ID, queueName)
 		if err != nil {
@@ -548,9 +564,12 @@ func (s *TaskCenterService) retryCronTask(ctx context.Context, definition *model
 		}
 		return nil, err
 	}
-	execErr := executeCronHandler(ctx, definition.Handler, payload)
-	if finishErr := recorder.Finish(ctx, run, RunFinish{Error: execErr}); finishErr != nil {
+	stats, execErr := s.RunCron(ctx, run, func(ctx context.Context) error { return executeCronHandler(ctx, definition.Handler, payload) })
+	if finishErr := recorder.Finish(ctx, run, RunFinish{Error: execErr, Dispatch: stats}); finishErr != nil {
 		return nil, finishErr
+	}
+	if taskkit.IsDispatchCron(definition.Code) && errors.Is(execErr, queue.ErrPublisherUnavailable) {
+		return nil, e.NewBusinessError(e.ServiceDependencyNotReady, "队列未启用或未就绪")
 	}
 	if execErr != nil {
 		return nil, e.NewBusinessError(e.ServerErr, "任务重试失败")
@@ -576,6 +595,7 @@ func (s *TaskCenterService) enqueueRetryRunWithChainGuard(ctx context.Context, r
 	var retryRun *model.TaskRun
 	var retrySeq int
 	var taskID string
+	var item model.TaskOutbox
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var locked model.TaskRun
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -594,10 +614,16 @@ func (s *TaskCenterService) enqueueRetryRunWithChainGuard(ctx context.Context, r
 
 		var err error
 		retryRun, retrySeq, taskID, err = enqueueRetryRunAfterChainCheck(ctx, tx, NewRecorderWithDB(tx), runModel, definition, rootRunID, queueName, rawPayload, triggerUserID, triggerAccount)
+		if err == nil && taskkit.Managed(taskID) {
+			item, err = bindRetry(ctx, tx, retryRun)
+		}
 		return err
 	})
 	if err != nil {
 		return nil, 0, "", err
+	}
+	if item.ID != 0 {
+		retryRun.DispatchStatus = dispatchNow(ctx, db, item)
 	}
 	return retryRun, retrySeq, taskID, nil
 }
@@ -617,6 +643,19 @@ func enqueueRetryRunAfterChainCheck(ctx context.Context, db *gorm.DB, recorder R
 	}
 	retrySeq := summary.MaxSeq + 1
 	taskID := fmt.Sprintf("retry:%d:%d:%s", rootRunID, retrySeq, uuid.New().String())
+	managed := taskkit.Managed(runModel.SourceID)
+	if !managed && db != nil && IsExportTaskCode(runModel.TaskCode) {
+		managed, err = taskoutbox.Available(db.WithContext(ctx))
+		if err != nil {
+			return nil, 0, "", err
+		}
+	}
+	if runModel.Kind == model.TaskKindAsync && managed {
+		if err := checkDispatchQueue(queueName); err != nil {
+			return nil, 0, "", err
+		}
+		taskID = taskkit.NewTaskID()
+	}
 	retryRun, err := recorder.Enqueue(ctx, RunStart{
 		TaskCode:       runModel.TaskCode,
 		Kind:           runModel.Kind,

@@ -6,6 +6,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/cronexpr"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
 // TaskDefinitionResources 任务定义响应结构。
@@ -20,6 +21,7 @@ type TaskDefinitionResources struct {
 	Handler                      string           `json:"handler"`                         // 处理器注册名，用于找到执行任务的函数
 	Status                       uint8            `json:"status"`                          // 定义状态，0=禁用，1=启用
 	AllowManual                  uint8            `json:"allow_manual"`                    // 手动触发，0=禁止，1=允许
+	BusinessSubmitOnly           bool             `json:"business_submit_only,omitempty"`  // 注册型异步任务仅允许业务入口提交，优先于手动触发配置
 	AllowRetry                   uint8            `json:"allow_retry"`                     // 手动重试，0=禁止，1=允许
 	IsHighRisk                   uint8            `json:"is_high_risk"`                    // 任务风险，0=普通，1=高风险
 	RecordSuccessMode            uint8            `json:"record_success_mode"`             // 成功明细策略，1=全量，2=按比例采样，3=按时间间隔记录，4=不记录
@@ -32,12 +34,13 @@ type TaskDefinitionResources struct {
 	UpdatedAt                    utils.FormatDate `json:"updated_at"`                      // 记录最近更新时间
 }
 
-// SetCustomFields 为任务定义补充 Cron 表达式的可读说明。
+// SetCustomFields 补充 Cron 表达式说明和业务任务的提交入口限制。
 func (r *TaskDefinitionResources) SetCustomFields(data *model.TaskDefinition) {
 	if data == nil {
 		return
 	}
 	r.CronSpecDescription = cronexpr.Describe(data.CronSpec)
+	_, r.BusinessSubmitOnly = taskkit.Async(data.Code)
 }
 
 // TaskDefinitionTransformer 任务定义资源转换器。
@@ -79,11 +82,16 @@ type TaskRunBaseResources struct {
 	TriggerUserID     uint              `json:"trigger_user_id"`     // 触发任务的管理员 ID
 	TriggerAccount    string            `json:"trigger_account"`     // 触发任务的管理员登录账号
 	DetailRecordMode  uint8             `json:"detail_record_mode"`  // 本次明细记录方式，0=尚未判定，1=全量，2=采样，3=强制记录，4=不记录
-	CanRetry          bool              `json:"can_retry"`           // 当前运行是否满足人工重试条件，由执行状态、任务定义和重试链共同决定
+	CanRetry          bool              `json:"can_retry"`           // 当前运行是否满足人工重试条件，由执行状态、任务定义和重试链共同决定，导出还须关联本次运行
 	RetryBlockReason  string            `json:"retry_block_reason"`  // 当前无法人工重试的原因，允许重试时为空
 	RetryCount        int               `json:"retry_count"`         // 同一重试链中已发生的人工重试次数，按最大重试序号统计
 	LatestRetryRunID  uint              `json:"latest_retry_run_id"` // 最近一次手动重试对应的运行 ID
 	LatestRetryStatus uint8             `json:"latest_retry_status"` // 最近一次手动重试的状态，0=尚无重试，1=待执行，2=执行中，3=成功，4=失败，5=已取消，6=重试中，7=超时，8=中断，9=取消中
+
+	CanCancel         bool   `json:"can_cancel"`                    // 当前管理入口能否申请取消或重发停止信号，仍需取消权限
+	CancelBlockReason string `json:"cancel_block_reason,omitempty"` // 无法取消的原因，允许取消时省略
+	DispatchStatus    string `json:"dispatch_status,omitempty"`     // 任务入队，pending=待投递，sent=已确认，failed=重试耗尽，stopped=已停止，未登记时省略
+	CancelSyncStatus  string `json:"cancel_sync_status,omitempty"`  // 取消结果通知，pending=待同步，sent=已完成，failed=重试耗尽，无通知时省略
 }
 
 // TaskRunListResources 任务执行记录列表响应。
@@ -178,6 +186,10 @@ func buildTaskRunBaseResources(data *model.TaskRun) TaskRunBaseResources {
 		TriggerUserID:     data.TriggerUserID,
 		TriggerAccount:    data.TriggerAccount,
 		DetailRecordMode:  data.DetailRecordMode,
+		CanCancel:         data.CanCancel,
+		CancelBlockReason: data.CancelBlockReason,
+		DispatchStatus:    data.DispatchStatus,
+		CancelSyncStatus:  data.CancelSyncStatus,
 		CanRetry:          data.CanRetry,
 		RetryBlockReason:  data.RetryBlockReason,
 		RetryCount:        data.RetryCount,
@@ -280,10 +292,10 @@ type TaskRunStatsResources struct {
 	Kind                uint8            `json:"kind"`                  // 本次统计的任务类型筛选，0=不限，1=异步任务，2=定时任务
 	Source              uint8            `json:"source"`                // 本次统计的来源筛选，0=不限，1=队列，2=定时调度，3=手动触发
 	DetailTimeBasis     uint8            `json:"detail_time_basis"`     // 统计下钻时间依据，2=执行结束时间
-	DetailStartTime     utils.FormatDate `json:"detail_start_time"`     // 用于查询对应运行明细的开始时间
-	DetailEndTime       utils.FormatDate `json:"detail_end_time"`       // 用于查询对应运行明细的结束时间
-	DetailStartAt       time.Time        `json:"detail_start_at"`       // 下钻开始边界，RFC3339 格式的绝对时刻
-	DetailEndAt         time.Time        `json:"detail_end_at"`         // 下钻结束边界，RFC3339 格式的绝对时刻
+	DetailStartTime     utils.FormatDate `json:"detail_start_time"`     // 对应运行明细的开始时间，无统计窗口时返回 null
+	DetailEndTime       utils.FormatDate `json:"detail_end_time"`       // 对应运行明细的结束时间，无统计窗口时返回 null
+	DetailStartAt       *time.Time       `json:"detail_start_at"`       // RFC3339 格式的明细开始时刻，无统计窗口时为 nil
+	DetailEndAt         *time.Time       `json:"detail_end_at"`         // RFC3339 格式的明细结束时刻，无统计窗口时为 nil
 	TotalCount          uint64           `json:"total_count"`           // 此统计范围的执行总次数
 	SuccessCount        uint64           `json:"success_count"`         // 执行成功次数
 	FailedCount         uint64           `json:"failed_count"`          // 执行失败次数

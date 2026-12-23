@@ -187,9 +187,6 @@ func buildErrorDistribution(db *gorm.DB, start time.Time, end time.Time) ErrorDi
 		StatusCode:     buildErrorCodeStats(db, start, end, true),
 		BizStatusCodes: buildBizStatusCodeStats(db, start, end, true),
 	}
-	if db == nil {
-		return distribution
-	}
 
 	// 统计日期范围内的失败请求总量，作为错误分布的总数。
 	type categoryCount struct {
@@ -230,9 +227,6 @@ func buildErrorDistribution(db *gorm.DB, start time.Time, end time.Time) ErrorDi
 
 // buildBizStatusCodeStats 从每日请求统计中汇总指定日期范围的业务状态码分布。
 func buildBizStatusCodeStats(db *gorm.DB, start time.Time, end time.Time, all ...bool) []ErrorCodeBucket {
-	if db == nil {
-		return nil
-	}
 	var rows []statusDistributionRow
 	if err := db.Table("daily_request_stats").
 		Select("biz_status_distribution AS distribution").

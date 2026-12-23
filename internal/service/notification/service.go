@@ -377,9 +377,6 @@ func (s *Service) manualNotificationEvents(db *gorm.DB, messages []*model.SysMes
 
 // resolveRecipients 根据接收人类型返回去重后的有效接收人 ID 列表。
 func resolveRecipients(db *gorm.DB, audienceType uint8, requested []uint) ([]uint, error) {
-	if db == nil {
-		return nil, model.ErrDBUninitialized
-	}
 	userDB := db.Model(&model.AdminUser{})
 	var userIDs []uint
 	switch audienceType {
@@ -496,10 +493,7 @@ func (s *Service) List(ctx context.Context, userID uint, params *form.SysMessage
 		normalizedPerPage = 10
 	}
 
-	base := db.WithContext(ctx).Model(&model.SysMessage{})
-	if strings.TrimSpace(condition) != "" {
-		base = base.Where(condition, args...)
-	}
+	base := db.Model(&model.SysMessage{}).Where(condition, args...)
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -659,15 +653,13 @@ func writeRecipientMessages(db *gorm.DB, userID uint, write func(*gorm.DB) *gorm
 
 // dbOrDefault 获取消息服务的数据库连接，并带上调用方上下文。
 func (s *Service) dbOrDefault(ctx context.Context) (*gorm.DB, error) {
-	if s.db != nil {
-		if ctx != nil {
-			return s.db.WithContext(ctx), nil
+	db := s.db
+	if db == nil {
+		var err error
+		db, err = model.GetDB()
+		if err != nil {
+			return nil, err
 		}
-		return s.db, nil
-	}
-	db, err := model.GetDB()
-	if err != nil {
-		return nil, err
 	}
 	if ctx != nil {
 		return db.WithContext(ctx), nil

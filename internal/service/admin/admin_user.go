@@ -198,9 +198,6 @@ func (s *AdminUserService) getUserMenuInfoWithModels(id uint, locale string, adm
 
 	menuIDs := make([]uint, 0, len(menus))
 	for _, menu := range menus {
-		if menu == nil {
-			continue
-		}
 		menuIDs = append(menuIDs, menu.ID)
 	}
 	titleMap, err := menuI18nModel.LocalizedTitleMapByMenuIDs(menuIDs, []string{

@@ -8,15 +8,18 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/internal/jobs"
 	"github.com/wannanbigpig/gin-layout/internal/model"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/cronexpr"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
+	"github.com/wannanbigpig/gin-layout/internal/queue"
 	"github.com/wannanbigpig/gin-layout/internal/service"
 	"github.com/wannanbigpig/gin-layout/internal/service/sys_config"
-	"go.uber.org/zap"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
 const (
@@ -90,7 +93,7 @@ func RegisterHandler(handler string, fn HandlerFunc) error {
 	}
 	handlersMu.Lock()
 	defer handlersMu.Unlock()
-	if _, exists := handlers[handler]; exists {
+	if _, exists := handlers[handler]; exists || isDispatchHandler(handler) {
 		return fmt.Errorf("duplicate cron handler registration: %s", handler)
 	}
 	handlers[handler] = fn
@@ -104,6 +107,16 @@ func ExecuteHandler(ctx context.Context, handler string, payload map[string]any)
 	fn, ok := handlers[handler]
 	handlersMu.RUnlock()
 	if !ok {
+		if spec, found := taskkit.DispatchCron(handler); found {
+			if !config.GetConfig().Queue.Enable {
+				return queue.ErrPublisherUnavailable
+			}
+			submit, ok := ctx.Value(submitterKey{}).(taskkit.Submitter)
+			if !ok {
+				return errors.New("missing cron submitter")
+			}
+			return spec.Handle(ctx, payload, submit)
+		}
 		return fmt.Errorf("unsupported cron handler: %s", handler)
 	}
 	return fn(ctx, payload)
@@ -120,6 +133,11 @@ func RegisterBuiltinHandlers() error {
 
 // BuiltinTaskDefinitions 返回系统内置任务定义（任务中心列表与 cron 注册共用此定义源）。
 func BuiltinTaskDefinitions(_ *config.Conf) []model.TaskDefinition {
+	return append(builtinDefinitions(), taskkit.Definitions()...)
+}
+
+// builtinDefinitions 保留框架原有定义，不向历史兼容消费者注册新业务。
+func builtinDefinitions() []model.TaskDefinition {
 	demoStatus := model.TaskStatusEnabled
 	if !sys_config.BoolValue(sys_config.TaskCronDemoEnabledConfigKey, false) {
 		demoStatus = model.TaskStatusDisabled
@@ -383,4 +401,45 @@ func taskDefinitionManagedFieldsEqual(current, next model.TaskDefinition) bool {
 		current.Handler == next.Handler &&
 		current.IsHighRisk == next.IsHighRisk &&
 		current.Remark == next.Remark
+}
+
+// submitterKey 隔离本次定时扫描的提交器，避免定时包反向依赖任务中心。
+type submitterKey struct{}
+
+// WithSubmitter 为手动和自动触发的处理器注入同一提交契约。
+func WithSubmitter(ctx context.Context, submit taskkit.Submitter) context.Context {
+	return context.WithValue(ctx, submitterKey{}, submit)
+}
+
+// isDispatchHandler 判断处理器名称是否已被投递型定时任务占用。
+func isDispatchHandler(name string) bool {
+	_, ok := taskkit.DispatchCron(name)
+	return ok
+}
+
+// ValidateApplicationTasks 在命令启动前拒绝覆盖框架已有的任务和处理器。
+func ValidateApplicationTasks() error {
+	defs := taskkit.Definitions()
+	if len(defs) == 0 {
+		return nil
+	}
+	builtins := builtinDefinitions()
+	handlersMu.RLock()
+	defer handlersMu.RUnlock()
+	for _, d := range defs {
+		for _, b := range builtins {
+			if b.Code == d.Code || (d.Kind == model.TaskKindCron && d.Handler == b.Handler) {
+				return fmt.Errorf("duplicate built-in task code or handler: %s", d.Code)
+			}
+		}
+		if d.Kind == model.TaskKindCron {
+			if handlers[d.Handler] != nil {
+				return fmt.Errorf("duplicate cron handler: %s", d.Handler)
+			}
+			if err := cronexpr.Validate(d.CronSpec); err != nil {
+				return fmt.Errorf("invalid schedule for %s: %w", d.Code, err)
+			}
+		}
+	}
+	return nil
 }

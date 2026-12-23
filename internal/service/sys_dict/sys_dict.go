@@ -55,9 +55,6 @@ func (s *SysDictService) TypeDetail(id uint, locale string) (any, error) {
 		}
 		return nil, err
 	}
-	if dictType.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
-	}
 	translations, err := model.NewSysDictTypeI18n().LocaleNameMapByTypeID(dictType.ID)
 	if err != nil {
 		return nil, err
@@ -174,9 +171,6 @@ func (s *SysDictService) applyTypeMutation(id uint, typeCode string, params *for
 				return e.NewBusinessError(e.NotFound)
 			}
 			return err
-		}
-		if dictType.ID == 0 {
-			return e.NewBusinessError(e.NotFound)
 		}
 		typeCode = dictType.TypeCode
 	}
@@ -323,22 +317,13 @@ func (s *SysDictService) ensureEnabledType(typeCode string) error {
 func (s *SysDictService) fillLocalizedTypeNames(items []*model.SysDictType, locale string) {
 	ids := make([]uint, 0, len(items))
 	for _, item := range items {
-		if item == nil {
-			continue
-		}
 		ids = append(ids, item.ID)
-	}
-	if len(ids) == 0 {
-		return
 	}
 	nameMap, err := model.NewSysDictTypeI18n().LocalizedNameMapByTypeIDs(ids, service.LocalePriority(locale))
 	if err != nil {
 		return
 	}
 	for _, item := range items {
-		if item == nil {
-			continue
-		}
 		item.TypeName = nameMap[item.ID]
 	}
 }
@@ -347,13 +332,7 @@ func (s *SysDictService) fillLocalizedTypeNames(items []*model.SysDictType, loca
 func (s *SysDictService) fillLocalizedItemLabels(items []*model.SysDictItem, locale string) {
 	ids := make([]uint, 0, len(items))
 	for _, item := range items {
-		if item == nil {
-			continue
-		}
 		ids = append(ids, item.ID)
-	}
-	if len(ids) == 0 {
-		return
 	}
 	fullMap, err := model.NewSysDictItemI18n().LocaleLabelMapsByItemIDs(ids)
 	if err != nil {
@@ -361,9 +340,6 @@ func (s *SysDictService) fillLocalizedItemLabels(items []*model.SysDictItem, loc
 	}
 	// 同步带上全语言映射，供前端编辑回填，避免按当前语言的单一 label 重建 label_i18n 而覆盖其它语言翻译。
 	for _, item := range items {
-		if item == nil {
-			continue
-		}
 		item.LabelI18n = fullMap[item.ID]
 		item.Label = service.ResolveLocaleText(item.LabelI18n, locale)
 	}
@@ -374,9 +350,6 @@ func (s *SysDictService) fillLocalizedItemLabelsFromSlice(items []model.SysDictI
 	ids := make([]uint, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ID)
-	}
-	if len(ids) == 0 {
-		return
 	}
 	labelMap, err := model.NewSysDictItemI18n().LocalizedLabelMapByItemIDs(ids, service.LocalePriority(locale))
 	if err != nil {

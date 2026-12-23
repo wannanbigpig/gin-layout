@@ -29,7 +29,7 @@ type roleMutablePayload struct {
 	Name        string `form:"name" json:"name" binding:"required,max=60"`                       // 角色名称
 	Description string `form:"description" json:"description" binding:"omitempty,max=255"`       // 角色描述
 	Status      uint8  `form:"status" json:"status"  binding:"omitempty,oneof=0 1"`              // 状态，0=禁用，1=启用
-	Sort        uint   `form:"sort" json:"sort" binding:"omitempty"`                             // 角色列表的默认展示权重，数值越大越靠前
+	Sort        uint   `form:"sort" json:"sort" binding:"omitempty,max=8388607"`                 // 角色列表的默认展示权重，数值越大越靠前
 	MenuList    []uint `form:"menu_list" json:"menu_list" binding:"omitempty,dive,gt=0"`         // 角色直接授权的菜单节点 ID
 	DataScope   uint8  `form:"data_scope" json:"data_scope" binding:"omitempty,oneof=1 2 3 4 5"` // 数据范围，1=全部，2=本部门及子部门，3=本部门，4=仅本人，5=自定义部门
 	DeptIds     []uint `form:"dept_ids" json:"dept_ids" binding:"omitempty,dive,gt=0"`           // 自定义数据范围内的部门 ID，仅 data_scope=5 时使用

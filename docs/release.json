@@ -5,6 +5,11 @@
   "upgradeGuide": "docs/upgrades/0.11.0.md",
   "apiChanges": [
     {
+      "operation": "POST /admin/v1/auth/activity",
+      "kind": "compatible",
+      "reason": "新增独立接口，已登录客户端可在用户操作时上报活动，延长当前有效会话的闲置期限。会话的绝对截止时间保持不变，已有接口无需新增请求参数。"
+    },
+    {
       "operation": "GET /admin/v1/system/ai-provider/list",
       "kind": "compatible",
       "reason": "分页返回供应商配置、当前默认标记和是否已配置凭据。"

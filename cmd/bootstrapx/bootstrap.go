@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
+
 	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/data"
@@ -13,7 +15,6 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/queue"
 	"github.com/wannanbigpig/gin-layout/internal/service/sys_config"
 	"github.com/wannanbigpig/gin-layout/internal/validator"
-	"go.uber.org/zap"
 )
 
 // errorLoadingLocation 加载配置时区失败时使用的错误格式。
@@ -44,7 +45,10 @@ var (
 
 // InitializeConfig 初始化配置。
 func InitializeConfig(configPath string) error {
-	return config.InitConfig(configPath)
+	if err := config.InitConfig(configPath); err != nil {
+		return err
+	}
+	return initializeApplicationTasks()
 }
 
 // InitializeTimezone 根据配置设置进程时区。
@@ -134,13 +138,22 @@ func WrapCommand(cmd *cobra.Command, req Requirements) *cobra.Command {
 	return cmd
 }
 
-// InitializeQueue 初始化队列发布者。
+// InitializePublisher 只在启用队列时初始化发布客户端，供 API 和独立调度进程共用。
+func InitializePublisher() error {
+	cfg := config.GetConfig()
+	if !cfg.Queue.Enable {
+		return nil
+	}
+	return queue.InitPublisher(cfg)
+}
+
+// InitializeQueue 为 API 创建发布器和管理客户端。
 func InitializeQueue() error {
 	cfg := config.GetConfig()
 	if !cfg.Queue.Enable {
 		return nil
 	}
-	if err := queue.InitPublisher(cfg); err != nil {
+	if err := InitializePublisher(); err != nil {
 		return err
 	}
 	return queue.InitInspector(cfg)

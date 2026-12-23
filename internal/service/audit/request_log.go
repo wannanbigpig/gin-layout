@@ -217,17 +217,12 @@ func localeFromCtx(c *gin.Context) string {
 // Detail 获取请求日志详情
 func (s *RequestLogService) Detail(id uint) (any, error) {
 	requestLog := model.NewRequestLogs()
-	if s.db != nil {
-		requestLog.SetDB(s.db)
-	}
+	requestLog.SetDB(s.db)
 	if err := requestLog.GetById(id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
-	}
-	if requestLog.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	// 使用资源类转换，详情包含所有字段
 	locale := localeFromCtx(s.GetCtx())
@@ -241,17 +236,12 @@ func (s *RequestLogService) SelfDetail(id, operatorID uint) (any, error) {
 		return nil, e.NewBusinessError(e.NotLogin)
 	}
 	requestLog := model.NewRequestLogs()
-	if s.db != nil {
-		requestLog.SetDB(s.db)
-	}
+	requestLog.SetDB(s.db)
 	if err := requestLog.GetDetail("id = ? AND operator_id = ?", id, operatorID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
-	}
-	if requestLog.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	locale := localeFromCtx(s.GetCtx())
 	transformer := resources.NewRequestLogTransformer(locale)

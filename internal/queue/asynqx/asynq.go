@@ -23,6 +23,7 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/service"
 	"github.com/wannanbigpig/gin-layout/internal/service/notification"
 	"github.com/wannanbigpig/gin-layout/internal/service/taskcenter"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
 // init 将 Asynq 的发布器和队列检查器工厂注册到队列层。
@@ -134,6 +135,14 @@ func (p *publisher) Enqueue(ctx context.Context, job queue.Job) (queue.JobInfo, 
 	options = append(options, mapOptions(p.namespace, job.Options())...)
 
 	info, err := p.client.EnqueueContext(ctx, task, options...)
+	// 仅框架生成的全局唯一 ID 可将重发冲突视作已接收，普通自定义 ID 仍报告原错误。
+	if errors.Is(err, asynq.ErrTaskIDConflict) {
+		for _, option := range job.Options() {
+			if option.Type == queue.JobOptionTaskID && taskkit.Managed(option.StringValue) {
+				return queue.JobInfo{ID: option.StringValue, Type: job.Type(), Queue: job.Queue()}, nil
+			}
+		}
+	}
 	if err != nil {
 		return queue.JobInfo{}, err
 	}
@@ -306,6 +315,9 @@ func NewServer(cfg *config.Conf, registry queue.Registry) (*asynq.Server, *asynq
 			if err != nil {
 				return err
 			}
+			if run != nil {
+				ctx = taskkit.WithRunID(ctx, run.ID)
+			}
 			err, finishErr := processAsynqTaskHandler(ctx, run, entry.Handler, task.Payload())
 			if finishErr == nil && run != nil && run.CancelRequestedAt != nil {
 				return asynq.RevokeTask
@@ -337,6 +349,9 @@ func processAsynqTaskHandler(ctx context.Context, run *model.TaskRun, handler qu
 		}
 	}()
 	err := ctx.Err()
+	if err == nil && run != nil && taskkit.Managed(run.SourceID) {
+		err = taskcenter.NewTaskCenterService().CheckExecution(ctx, run)
+	}
 	if err == nil {
 		err = handler(ctx, payload)
 	}
@@ -514,8 +529,8 @@ func finishActiveAsynqTask(ctx context.Context, db *gorm.DB, taskCode, taskID st
 		if queueName, ok := asynq.GetQueueName(ctx); ok {
 			query = query.Where("queue = ? OR queue = '' OR queue IS NULL", unprefixQueueName(currentQueueNamespace(), queueName))
 		}
-		if isExport {
-			// Start 也可能超时。导出预先创建的排队记录或上一轮重试记录仍属于本次投递。
+		if isExport || taskkit.Managed(taskID) {
+			// Start 也可能超时。预先创建的排队记录或上一轮重试记录仍属于本次投递。
 			query = query.Where("attempt = ? OR (attempt < ? AND status IN ?)", attempt, attempt,
 				[]any{model.TaskRunStatusPending, model.TaskRunStatusRetrying})
 		} else {
@@ -533,9 +548,9 @@ func finishActiveAsynqTask(ctx context.Context, db *gorm.DB, taskCode, taskID st
 			return nil
 		}
 		if run.Attempt < attempt {
-			// 没有拿到执行权的投递仍需由 Finish 记一次结果，与正常领取使用同一套事件及统计。
-			run.Attempt, run.Status = attempt, model.TaskRunStatusPending
-			if err := tx.Model(&run).Updates(map[string]any{"attempt": attempt, "status": run.Status}).Error; err != nil {
+			// 本次投递未登记启动，清掉上一轮的开始时间，避免 Finish 将退避等待计入执行耗时。
+			run.Attempt, run.Status, run.StartedAt = attempt, model.TaskRunStatusPending, nil
+			if err := tx.Model(&run).Updates(map[string]any{"attempt": attempt, "status": run.Status, "started_at": nil}).Error; err != nil {
 				return err
 			}
 		}
@@ -608,11 +623,8 @@ func currentQueueNamespace() string {
 	return cfg.Queue.Namespace
 }
 
-// newRedisConnOpt 按队列配置选择共享或独立 Redis 参数，构建 Asynq 连接选项。
+// newRedisConnOpt 根据入口已确认非空的队列配置，构建共享或独立 Redis 的连接选项。
 func newRedisConnOpt(cfg *config.Conf) (asynq.RedisClientOpt, error) {
-	if cfg == nil {
-		return asynq.RedisClientOpt{}, errors.New("queue config is nil")
-	}
 	// 保留队列原有的三秒读写超时，避免随 go-redis 默认值变化。
 	const ioTimeout = 3 * time.Second
 	broker := cfg.QueueBroker()

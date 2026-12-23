@@ -2,11 +2,11 @@ package autoload
 
 // JwtConfig 定义 JWT 相关配置。
 type JwtConfig struct {
-	// TTL Access Token 有效期（秒），默认 1800 秒（30 分钟）。
+	// TTL Access Token 有效期（秒），默认 7200 秒（2 小时）。
 	TTL int `mapstructure:"ttl"`
 	// RefreshTTL 旧版自动刷新阈值（已废弃，新双 Token 方案不再使用）。
 	RefreshTTL int `mapstructure:"refresh_ttl"`
-	// RefreshTokenTTL Refresh Token 有效期（秒），默认 7 天。
+	// RefreshTokenTTL Refresh Token 有效期（秒），默认 24 小时。
 	RefreshTokenTTL int `mapstructure:"refresh_token_ttl"`
 	// RefreshCookieName Refresh Token Cookie 名称。
 	RefreshCookieName string `mapstructure:"refresh_cookie_name"`
@@ -26,9 +26,9 @@ type JwtConfig struct {
 
 // Jwt 提供访问令牌、刷新令牌及刷新 Cookie 的默认配置。
 var Jwt = JwtConfig{
-	TTL:                   1800,
+	TTL:                   7200,
 	RefreshTTL:            0,
-	RefreshTokenTTL:       604800,
+	RefreshTokenTTL:       86400,
 	RefreshCookieName:     "refresh_token",
 	RefreshCookiePath:     "/admin/v1/auth",
 	RefreshCookieDomain:   "",

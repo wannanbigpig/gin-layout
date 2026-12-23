@@ -69,10 +69,15 @@ type StorageSettings struct {
 
 // Get 加载当前存储驱动和文件策略，补齐默认值并按需隐藏凭据。
 func (s *StorageConfigService) Get(maskSensitive bool) (StorageSettings, error) {
+	return s.getWithDB(maskSensitive, nil)
+}
+
+// getWithDB 在文件查询或删除所用的连接上读取存储配置，未传连接时沿用默认数据源。
+func (s *StorageConfigService) getWithDB(maskSensitive bool, db *gorm.DB) (StorageSettings, error) {
 	settings := StorageSettings{ActiveDriver: model.StorageDriverLocal, Config: filestorage.DefaultConfig()}
 
 	storageConfigModel := model.NewSysStorageConfig()
-	record, err := storageConfigModel.GetConfig()
+	record, err := storageConfigModel.GetConfig(db)
 	if err == nil && record != nil {
 		if strings.TrimSpace(record.ActiveDriver) != "" {
 			settings.ActiveDriver = strings.TrimSpace(record.ActiveDriver)
@@ -100,12 +105,12 @@ func (s *StorageConfigService) Get(maskSensitive bool) (StorageSettings, error) 
 			return StorageSettings{}, decryptErr
 		}
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		if legacy, fbErr := s.getLegacySysConfig(maskSensitive); fbErr == nil {
+		if legacy, fbErr := s.getLegacySysConfig(maskSensitive, db); fbErr == nil {
 			return legacy, nil
 		}
 		return StorageSettings{}, err
 	} else {
-		if legacy, fbErr := s.getLegacySysConfig(maskSensitive); fbErr == nil {
+		if legacy, fbErr := s.getLegacySysConfig(maskSensitive, db); fbErr == nil {
 			return legacy, nil
 		}
 	}
@@ -121,14 +126,14 @@ func (s *StorageConfigService) Get(maskSensitive bool) (StorageSettings, error) 
 }
 
 // getLegacySysConfig 从旧版系统配置项还原存储驱动和文件设置。
-func (s *StorageConfigService) getLegacySysConfig(maskSensitive bool) (StorageSettings, error) {
+func (s *StorageConfigService) getLegacySysConfig(maskSensitive bool, db *gorm.DB) (StorageSettings, error) {
 	settings := StorageSettings{ActiveDriver: model.StorageDriverLocal, Config: filestorage.DefaultConfig()}
 	found := false
-	if value, err := storageSysConfigValue(StorageActiveDriverConfigKey); err == nil && strings.TrimSpace(value) != "" {
+	if value, err := storageSysConfigValueFrom(db, StorageActiveDriverConfigKey); err == nil && strings.TrimSpace(value) != "" {
 		settings.ActiveDriver = strings.TrimSpace(value)
 		found = true
 	}
-	if value, err := storageSysConfigValue(StorageConfigConfigKey); err == nil && strings.TrimSpace(value) != "" {
+	if value, err := storageSysConfigValueFrom(db, StorageConfigConfigKey); err == nil && strings.TrimSpace(value) != "" {
 		if unmarshalErr := json.Unmarshal([]byte(value), &settings.Config); unmarshalErr != nil {
 			return StorageSettings{}, fmt.Errorf("invalid storage configuration: %w", unmarshalErr)
 		}
@@ -209,9 +214,6 @@ func storageSettingsAuditDiffWithRegistry(before, after StorageSettings, registr
 		label string // 该敏感配置字段在审计记录中的展示名称
 	}
 	changedSecrets := make([]changedSecret, 0)
-	if registry == nil {
-		registry = filestorage.DefaultRegistry()
-	}
 	for _, driverName := range registry.Names() {
 		fields, err := registry.SensitiveFields(driverName)
 		if err != nil {
@@ -241,7 +243,13 @@ func storageSettingsAuditDiffWithRegistry(before, after StorageSettings, registr
 
 // storageSysConfigValue 按键读取系统配置中的存储设置值。
 func storageSysConfigValue(key string) (string, error) {
+	return storageSysConfigValueFrom(nil, key)
+}
+
+// storageSysConfigValueFrom 在指定连接中读取旧版配置，仅返回已启用项。
+func storageSysConfigValueFrom(db *gorm.DB, key string) (string, error) {
 	configModel := model.NewSysConfig()
+	configModel.SetDB(db)
 	if err := configModel.FindByKey(key); err != nil {
 		return "", err
 	}
@@ -259,7 +267,7 @@ func (s *StorageConfigService) Test(ctx context.Context, settings StorageSetting
 	}
 	mergeSensitiveStorageConfigWithRegistry(&settings.Config, current.Config, s.driverRegistry())
 	applyLocalStorageDefaults(&settings)
-	driver, err := buildStorageDriverWithRegistry(ctx, s.driverRegistry(), settings.ActiveDriver, settings.Config)
+	driver, err := s.driverRegistry().Build(ctx, settings.ActiveDriver, settings.Config)
 	if err != nil {
 		return newStorageTestBusinessError("init", err)
 	}
@@ -324,10 +332,10 @@ func newStorageTestBusinessError(step string, err error) error {
 	}
 
 	stepLabel, permissionLabel, defaultReason := storageTestStepMeta(step)
-	message := fmt.Sprintf("%s失败，请检查存储配置、权限和网络连通性", stepLabel)
+	var message string
 	if isStoragePermissionDenied(err) {
 		message = fmt.Sprintf("%s失败：当前存储凭证没有%s权限，请检查 Bucket ACL、RAM Policy、Bucket Policy 或对象权限", stepLabel, permissionLabel)
-	} else if defaultReason != "" {
+	} else {
 		message = fmt.Sprintf("%s失败：%s", stepLabel, defaultReason)
 	}
 
@@ -354,11 +362,8 @@ func storageTestStepMeta(step string) (stepLabel string, permissionLabel string,
 	}
 }
 
-// isStoragePermissionDenied 识别存储驱动返回的权限不足错误。
+// isStoragePermissionDenied 判断存储驱动返回的非空错误是否表示权限不足。
 func isStoragePermissionDenied(err error) bool {
-	if err == nil {
-		return false
-	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "accessdenied") ||
 		strings.Contains(msg, "access denied") ||
@@ -390,15 +395,7 @@ func NewStorageDriverByName(ctx context.Context, driverName string) (filestorage
 
 // buildStorageDriver 使用默认注册表按驱动名称和给定配置创建存储实例。
 func buildStorageDriver(ctx context.Context, driverName string, config filestorage.Config) (filestorage.Driver, error) {
-	return buildStorageDriverWithRegistry(ctx, filestorage.DefaultRegistry(), driverName, config)
-}
-
-// buildStorageDriverWithRegistry 从指定注册表校验并构建驱动，未提供注册表时使用默认值。
-func buildStorageDriverWithRegistry(ctx context.Context, registry *filestorage.Registry, driverName string, config filestorage.Config) (filestorage.Driver, error) {
-	if registry == nil {
-		registry = filestorage.DefaultRegistry()
-	}
-	return registry.Build(ctx, driverName, config)
+	return filestorage.DefaultRegistry().Build(ctx, driverName, config)
 }
 
 // bucketForDriver 使用默认驱动注册表按文件可见性选择存储桶。
@@ -414,9 +411,6 @@ func validateStorageDriver(driverName string) error {
 
 // validateStorageDriverWithRegistry 在指定注册表中检查存储驱动是否已注册。
 func validateStorageDriverWithRegistry(registry *filestorage.Registry, driverName string) error {
-	if registry == nil {
-		registry = filestorage.DefaultRegistry()
-	}
 	if _, ok := registry.Definition(driverName); !ok {
 		return newStorageConfigInputError("不支持的存储驱动: "+strings.TrimSpace(driverName), nil)
 	}
@@ -459,9 +453,6 @@ func mergeSensitiveStorageConfig(next *filestorage.Config, current filestorage.C
 func mergeSensitiveStorageConfigWithRegistry(next *filestorage.Config, current filestorage.Config, registry *filestorage.Registry) {
 	if next == nil {
 		return
-	}
-	if registry == nil {
-		registry = filestorage.DefaultRegistry()
 	}
 	for _, driverName := range registry.Names() {
 		fields, err := registry.SensitiveFields(driverName)
@@ -545,9 +536,6 @@ func transformStorageSecrets(storageConfig *filestorage.Config, transform func(d
 func transformStorageSecretsWithRegistry(storageConfig *filestorage.Config, registry *filestorage.Registry, transform func(driverName, secret string) (string, error)) error {
 	if storageConfig == nil || transform == nil {
 		return nil
-	}
-	if registry == nil {
-		registry = filestorage.DefaultRegistry()
 	}
 	for _, driverName := range registry.Names() {
 		fields, err := registry.SensitiveFields(driverName)

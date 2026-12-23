@@ -110,9 +110,6 @@ func (s *AdminLoginLogService) Detail(id uint) (any, error) {
 		}
 		return nil, err
 	}
-	if loginLog.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
-	}
 	decryptKey := s.currentConfig().Jwt.SecretKey
 	loginLog.AccessToken = decryptLoginTokenIfNeeded(loginLog.AccessToken, decryptKey)
 	loginLog.RefreshToken = decryptLoginTokenIfNeeded(loginLog.RefreshToken, decryptKey)

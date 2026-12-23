@@ -15,6 +15,8 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
 	"github.com/wannanbigpig/gin-layout/internal/service"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
+	"github.com/wannanbigpig/gin-layout/internal/taskoutbox"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 	"go.uber.org/zap"
 )
@@ -111,6 +113,7 @@ func (s *TaskCenterService) ListTaskRuns(params *form.TaskRunList) (*resources.C
 	condition, args := query.Build()
 
 	runModel := model.NewTaskRun()
+	runModel.SetDB(s.db)
 	listOptionalParams := model.ListOptionalParams{
 		SelectFields: []string{
 			"id",
@@ -139,60 +142,30 @@ func (s *TaskCenterService) ListTaskRuns(params *form.TaskRunList) (*resources.C
 	}
 
 	transformer := resources.NewTaskRunTransformer()
-	if s.db != nil {
-		var total int64
-		db := s.db.Model(&model.TaskRun{})
-		if condition != "" {
-			db = db.Where(condition, args...)
-		}
-		if err := db.Count(&total).Error; err != nil {
-			log.Logger.Error("查询任务执行记录列表失败", zap.Error(err))
-			return nil, err
-		}
-		if total == 0 {
-			return transformer.ToCollection(params.Page, params.PerPage, 0, nil), nil
-		}
-		collection := make([]*model.TaskRun, 0, params.PerPage)
-		queryDB := s.db.Model(&model.TaskRun{}).Select(listOptionalParams.SelectFields).Order(listOptionalParams.OrderBy)
-		if condition != "" {
-			queryDB = queryDB.Where(condition, args...)
-		}
-		if err := queryDB.Scopes(runModel.Paginate(params.Page, params.PerPage)).Find(&collection).Error; err != nil {
-			log.Logger.Error("查询任务执行记录列表失败", zap.Error(err))
-			return nil, err
-		}
-		s.fillTaskRunTriggerAccounts(context.Background(), collection)
-		s.decorateTaskRunRetryState(context.Background(), collection)
-		return transformer.ToCollection(params.Page, params.PerPage, total, collection), nil
-	}
-
 	total, collection, err := model.ListPageE(runModel, params.Page, params.PerPage, condition, args, listOptionalParams)
 	if err != nil {
 		log.Logger.Error("查询任务执行记录列表失败", zap.Error(err))
 		return nil, err
 	}
-	s.fillTaskRunTriggerAccounts(context.Background(), collection)
-	s.decorateTaskRunRetryState(context.Background(), collection)
+	if err := s.decorateTaskRuns(collection); err != nil {
+		return nil, err
+	}
 	return transformer.ToCollection(params.Page, params.PerPage, total, collection), nil
 }
 
 // TaskRunDetail 获取任务执行记录详情。
 func (s *TaskCenterService) TaskRunDetail(id uint) (any, error) {
 	taskRun := model.NewTaskRun()
-	if s.db != nil {
-		taskRun.SetDB(s.db)
-	}
+	taskRun.SetDB(s.db)
 	if err := taskRun.GetById(id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
 	}
-	if taskRun.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
+	if err := s.decorateTaskRuns([]*model.TaskRun{taskRun}); err != nil {
+		return nil, err
 	}
-	s.fillTaskRunTriggerAccounts(context.Background(), []*model.TaskRun{taskRun})
-	s.decorateTaskRunRetryState(context.Background(), []*model.TaskRun{taskRun})
 	detail := resources.NewTaskRunTransformer().ToStruct(taskRun)
 	if taskRun.Source == model.TaskSourceCron && taskRun.Status == model.TaskRunStatusRunning && taskRun.StartedAt != nil {
 		detail.RecordIncident = findCronFinishIncident(context.Background(), taskRun.ID, taskRun.StartedAt.Time)
@@ -200,25 +173,80 @@ func (s *TaskCenterService) TaskRunDetail(id uint) (any, error) {
 	return detail, nil
 }
 
+// decorateTaskRuns 为列表和详情统一补充操作人、重试和取消资格，以及受管任务的投递状态。
+func (s *TaskCenterService) decorateTaskRuns(runs []*model.TaskRun) error {
+	if len(runs) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	s.fillTaskRunTriggerAccounts(ctx, runs)
+	s.decorateTaskRunRetryState(ctx, runs)
+
+	var ids []uint
+	managed := make(map[uint]*model.TaskRun)
+	for _, run := range runs {
+		run.CancelBlockReason = taskRunCancelBlockReason(run)
+		run.CanCancel = run.CancelBlockReason == ""
+		if run.Kind == model.TaskKindAsync && taskkit.Managed(run.SourceID) {
+			ids = append(ids, run.ID)
+			managed[run.ID] = run
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	db, err := s.dbOrDefault()
+	if err != nil {
+		return err
+	}
+	if ok, err := taskoutbox.Available(db); err != nil || !ok {
+		return err
+	}
+	// 每个订阅者独立投递。只读各类状态，不载入可能含业务数据的通知快照。
+	var rows []model.TaskOutbox
+	if err := db.Distinct("run_id", "kind", "status").Where("run_id IN ?", ids).Find(&rows).Error; err != nil {
+		return err
+	}
+	priority := map[string]int{taskoutbox.Stopped: 1, taskoutbox.Sent: 2, taskoutbox.Pending: 3, taskoutbox.Failed: 4}
+	for _, row := range rows {
+		run := managed[row.RunID]
+		switch row.Kind {
+		case taskoutbox.Publish:
+			if priority[row.Status] > priority[run.DispatchStatus] {
+				run.DispatchStatus = row.Status
+			}
+		case taskoutbox.Resolved:
+			if row.Status == taskoutbox.Stopped {
+				row.Status = taskoutbox.Sent
+			}
+			if priority[row.Status] > priority[run.CancelSyncStatus] {
+				run.CancelSyncStatus = row.Status
+			}
+		}
+	}
+	return nil
+}
+
+// taskRunCancelBlockReason 判断管理入口的取消限制，取消中的任务允许再次发送停止信号。
+func taskRunCancelBlockReason(run *model.TaskRun) string {
+	if run.Kind != model.TaskKindAsync {
+		return "仅异步任务支持取消"
+	}
+	if strings.TrimSpace(run.SourceID) == "" {
+		return "任务缺少 source_id，无法取消"
+	}
+	switch run.Status {
+	case model.TaskRunStatusPending, model.TaskRunStatusRetrying, model.TaskRunStatusRunning, model.TaskRunStatusCanceling:
+		return cancelRestriction(run, false)
+	default:
+		return "任务已完成或状态已变化，无法取消"
+	}
+}
+
 // TaskRunEvents 查询任务执行事件列表。
 func (s *TaskCenterService) TaskRunEvents(runID uint) ([]*resources.TaskRunEventResources, error) {
 	eventModel := model.NewTaskRunEvent()
-	if s.db != nil {
-		var events []*model.TaskRunEvent
-		err := s.db.Select([]string{
-			"id",
-			"run_id",
-			"event_type",
-			"message",
-			"meta",
-			"created_at",
-		}).Where("run_id = ?", runID).Order("created_at ASC, id ASC").Find(&events).Error
-		if err != nil {
-			log.Logger.Error("查询任务执行事件失败", zap.Error(err), zap.Uint("run_id", runID))
-			return nil, err
-		}
-		return buildTaskRunEventResources(events), nil
-	}
+	eventModel.SetDB(s.db)
 	listOptionalParams := model.ListOptionalParams{
 		SelectFields: []string{"id", "run_id", "event_type", "message", "meta", "created_at"},
 		OrderBy:      "created_at ASC, id ASC",
@@ -244,13 +272,10 @@ func buildTaskRunEventResources(events []*model.TaskRunEvent) []*resources.TaskR
 
 // fillTaskRunTriggerAccounts 批量查询触发用户，为运行记录补齐操作账号。
 func (s *TaskCenterService) fillTaskRunTriggerAccounts(ctx context.Context, runs []*model.TaskRun) {
-	if len(runs) == 0 {
-		return
-	}
 	userIDs := make([]uint, 0, len(runs))
 	seen := make(map[uint]struct{}, len(runs))
 	for _, run := range runs {
-		if run == nil || run.TriggerUserID == 0 || strings.TrimSpace(run.TriggerAccount) != "" {
+		if run.TriggerUserID == 0 || strings.TrimSpace(run.TriggerAccount) != "" {
 			continue
 		}
 		if _, ok := seen[run.TriggerUserID]; ok {
@@ -290,7 +315,7 @@ func (s *TaskCenterService) fillTaskRunTriggerAccounts(ctx context.Context, runs
 		accountByID[row.ID] = row.Username
 	}
 	for _, run := range runs {
-		if run == nil || run.TriggerUserID == 0 || strings.TrimSpace(run.TriggerAccount) != "" {
+		if run.TriggerUserID == 0 || strings.TrimSpace(run.TriggerAccount) != "" {
 			continue
 		}
 		if account, ok := accountByID[run.TriggerUserID]; ok {
@@ -404,31 +429,16 @@ func (s *TaskCenterService) TaskRunStats(params *form.TaskRunStatsQuery) (*resou
 	if err != nil {
 		return nil, err
 	}
-	avg := float64(0)
+	var avg, successRate float64
 	if result.TotalCount > 0 {
 		avg = result.DurationTotalMS / float64(result.TotalCount)
-	}
-	successRate := float64(0)
-	if result.TotalCount > 0 {
 		successRate = float64(result.SuccessCount) * 100 / float64(result.TotalCount)
 	}
-	var taskCode string
-	var kind, source uint8
-	if statsFilter.params != nil {
-		taskCode = statsFilter.params.TaskCode
-		kind = statsFilter.params.Kind
-		source = statsFilter.params.Source
-	}
-	detailStartTime, detailEndTime := statsFilter.DetailTimeRange()
-	return &resources.TaskRunStatsResources{
-		TaskCode:            taskCode,
-		Kind:                kind,
-		Source:              source,
+	summary := &resources.TaskRunStatsResources{
+		TaskCode:            statsFilter.params.TaskCode,
+		Kind:                statsFilter.params.Kind,
+		Source:              statsFilter.params.Source,
 		DetailTimeBasis:     form.TaskRunTimeBasisFinishedAt,
-		DetailStartTime:     utils.FormatDate{Time: detailStartTime},
-		DetailEndTime:       utils.FormatDate{Time: detailEndTime},
-		DetailStartAt:       detailStartTime,
-		DetailEndAt:         detailEndTime,
 		TotalCount:          result.TotalCount,
 		SuccessCount:        result.SuccessCount,
 		FailedCount:         result.FailedCount,
@@ -440,7 +450,13 @@ func (s *TaskCenterService) TaskRunStats(params *form.TaskRunStatsQuery) (*resou
 		DurationMaxMS:       result.DurationMaxMS,
 		DurationAvgMS:       avg,
 		SuccessRate:         successRate,
-	}, nil
+	}
+	summary.DetailStartAt, summary.DetailEndAt = statsFilter.DetailTimeRange()
+	if summary.DetailStartAt != nil {
+		summary.DetailStartTime = utils.FormatDate{Time: *summary.DetailStartAt}
+		summary.DetailEndTime = utils.FormatDate{Time: *summary.DetailEndAt}
+	}
+	return summary, nil
 }
 
 // TaskRunStatsTrend 查询任务执行统计趋势。
@@ -559,15 +575,9 @@ func (s *TaskCenterService) dbOrDefault() (*gorm.DB, error) {
 
 // decorateTaskRunRetryState 为执行记录填入当前是否可重试及不可重试的原因。
 func (s *TaskCenterService) decorateTaskRunRetryState(ctx context.Context, runs []*model.TaskRun) {
-	if len(runs) == 0 {
-		return
-	}
 	db, err := s.dbOrDefault()
 	if err != nil {
 		for _, run := range runs {
-			if run == nil {
-				continue
-			}
 			run.CanRetry = false
 			run.RetryBlockReason = "读取数据库连接失败"
 		}
@@ -579,9 +589,6 @@ func (s *TaskCenterService) decorateTaskRunRetryState(ctx context.Context, runs 
 	rootIDs := make([]uint, 0, len(runs))
 	rootSeen := make(map[uint]struct{}, len(runs))
 	for _, run := range runs {
-		if run == nil {
-			continue
-		}
 		if run.TaskCode != "" {
 			if _, ok := taskCodeSeen[run.TaskCode]; !ok {
 				taskCodeSeen[run.TaskCode] = struct{}{}
@@ -610,26 +617,42 @@ func (s *TaskCenterService) decorateTaskRunRetryState(ctx context.Context, runs 
 	if err != nil {
 		log.Logger.Warn("批量读取任务重试链路失败", zap.Error(err))
 		for _, run := range runs {
-			if run == nil {
-				continue
-			}
 			run.CanRetry = false
 			run.RetryBlockReason = "读取重试链路失败"
 		}
 		return
 	}
 
+	var exportIDs []uint
+	exports := make(map[uint]*model.TaskRun)
 	for _, run := range runs {
-		if run == nil {
-			continue
-		}
 		rootID := retryRootRunID(run)
 		summary := summaries[rootID]
 		run.RetryCount = summary.MaxSeq
 		run.LatestRetryRunID = summary.LatestRetryRunID
 		run.LatestRetryStatus = summary.LatestRetryStatus
-		canRetry, reason := evaluateTaskRunRetryState(run, definitions[run.TaskCode], summary)
-		run.CanRetry = canRetry
+		run.CanRetry, run.RetryBlockReason = evaluateTaskRunRetryState(run, definitions[run.TaskCode], summary)
+		if run.CanRetry && IsExportTaskCode(run.TaskCode) {
+			exportIDs = append(exportIDs, run.ID)
+			exports[run.ID] = run
+		}
+	}
+	if len(exportIDs) == 0 {
+		return
+	}
+	// 旧流程在创建重试后才改绑，不能仅凭重试序号推断哪条运行仍持有导出记录。
+	var linked []uint
+	reason := "当前运行未关联导出记录，无法重试"
+	if err := db.WithContext(ctx).Model(&model.SysExportRecord{}).Where("task_run_id IN ?", exportIDs).Pluck("task_run_id", &linked).Error; err != nil {
+		log.Logger.Warn("批量读取导出记录失败", zap.Error(err))
+		reason = "读取导出记录失败"
+	} else {
+		for _, id := range linked {
+			delete(exports, id)
+		}
+	}
+	for _, run := range exports {
+		run.CanRetry = false
 		run.RetryBlockReason = reason
 	}
 }
@@ -643,6 +666,9 @@ type statsFilter struct {
 
 // newStatsFilter 将任务统计请求整理为可复用的筛选条件。
 func newStatsFilter(params *form.TaskRunStatsQuery, now time.Time) (*statsFilter, error) {
+	if params == nil {
+		params = form.NewTaskRunStatsQuery()
+	}
 	start, end, err := normalizeTaskRunStatsRange(params, now)
 	if err != nil {
 		return nil, err
@@ -652,35 +678,28 @@ func newStatsFilter(params *form.TaskRunStatsQuery, now time.Time) (*statsFilter
 
 // Apply 将任务统计的筛选条件应用到指定数据库查询。
 func (f *statsFilter) Apply(db *gorm.DB) *gorm.DB {
-	var taskCode string
-	var kind, source uint8
-	if f.params != nil {
-		taskCode = f.params.TaskCode
-		kind = f.params.Kind
-		source = f.params.Source
-	}
 	query := newListQuery().
-		addLike("task_code", taskCode).
-		addEq("kind", kind).
-		addEq("source", source)
+		addLike("task_code", f.params.TaskCode).
+		addEq("kind", f.params.Kind).
+		addEq("source", f.params.Source)
 	query.QueryBuilder.AddCondition("window_start >= ?", f.start)
 	query.QueryBuilder.AddCondition("window_start <= ?", f.end)
 	condition, args := query.Build()
-	if condition != "" {
-		return db.Where(condition, args...)
-	}
-	return db
+	return db.Where(condition, args...)
 }
 
 // DetailTimeRange 返回与当前统计窗口完全对应的执行完成时间范围。
-// 统计表以整点为窗口起点，因此范围两端需要按实际纳入的小时窗口对齐。
-func (f *statsFilter) DetailTimeRange() (time.Time, time.Time) {
+// 统计表以整点为窗口起点，范围内没有整点时两个边界均为 nil。
+func (f *statsFilter) DetailTimeRange() (*time.Time, *time.Time) {
 	start := f.start.Truncate(taskRunStatsWindow)
 	if f.start.After(start) {
 		start = start.Add(taskRunStatsWindow)
 	}
+	if start.After(f.end) {
+		return nil, nil
+	}
 	end := f.end.Truncate(taskRunStatsWindow).Add(taskRunStatsWindow - time.Second)
-	return start, end
+	return &start, &end
 }
 
 // normalizeTaskRunStatsRange 校验并补全任务运行统计的起止时间范围。
@@ -689,16 +708,11 @@ func normalizeTaskRunStatsRange(params *form.TaskRunStatsQuery, now time.Time) (
 		now = time.Now()
 	}
 
-	startValue, endValue := "", ""
-	if params != nil {
-		startValue = params.StartTime
-		endValue = params.EndTime
-	}
-	start, hasStart, err := parseOptionalStatsTime(startValue, "开始时间")
+	start, hasStart, err := parseOptionalStatsTime(params.StartTime, "开始时间")
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	end, hasEnd, err := parseOptionalStatsTime(endValue, "结束时间")
+	end, hasEnd, err := parseOptionalStatsTime(params.EndTime, "结束时间")
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}

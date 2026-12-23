@@ -133,6 +133,7 @@ export const apiCatalog = [
     ['POST', 'logout', '退出登录', '撤销会话凭证并清除 refresh_token Cookie']
   ]),
   ...api('认证会话', '/admin/v1/auth', 'Access Token', [
+    ['POST', 'activity', '上报用户操作', '仅人工操作时调用。server_time、idle_expires_at、session_expires_at 为服务端当前时间、闲置截止时间、最长登录截止时间（Unix 秒）。warning_seconds 为提前提醒秒数，0=不提醒。'],
     ['GET', 'check-token', '检查 Token']
   ]),
   ...api('认证会话', '/admin/v1/auth/session', '接口权限', [

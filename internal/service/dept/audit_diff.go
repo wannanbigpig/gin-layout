@@ -113,9 +113,6 @@ func (s *DeptService) snapshotDeptByID(id uint) (map[string]any, error) {
 		}
 		return nil, err
 	}
-	if dept.ID == 0 {
-		return nil, e.NewBusinessError(e.DepartmentNotFound)
-	}
 	roleIDs, err := model.NewDeptRoleMap().RoleIdsByDeptIds([]uint{id})
 	if err != nil {
 		return nil, err
@@ -145,9 +142,6 @@ func (s *DeptService) snapshotDeptRoleBinding(deptID uint) (map[string]any, erro
 			return nil, e.NewBusinessError(e.DepartmentNotFound)
 		}
 		return nil, err
-	}
-	if dept.ID == 0 {
-		return nil, e.NewBusinessError(e.DepartmentNotFound)
 	}
 	roleIDs, err := model.NewDeptRoleMap().RoleIdsByDeptIds([]uint{deptID})
 	if err != nil {

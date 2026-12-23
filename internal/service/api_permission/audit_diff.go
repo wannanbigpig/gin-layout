@@ -48,9 +48,6 @@ func (s *ApiService) snapshotAPIPermissionByID(id uint) (map[string]any, error) 
 		}
 		return nil, err
 	}
-	if apiModel.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
-	}
 	return map[string]any{
 		"id":          apiModel.ID,
 		"name":        apiModel.Name,

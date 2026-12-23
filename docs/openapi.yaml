@@ -927,6 +927,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Response'
+  "/admin/v1/auth/activity":
+    post:
+      tags:
+        - "auth"
+      summary: "上报用户操作"
+      description: "仅人工操作时更新当前会话闲置期限，返回服务端时间和截止时间（Unix 秒）"
+      operationId: "post_admin_v1_auth_activity"
+      security:
+        - BearerAuth: []
+      x-auth-mode: "login"
+      x-security-policy: "access_token"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
   "/admin/v1/auth/check-token":
     get:
       tags:

@@ -83,7 +83,7 @@ func (m MenuTransformer) ToCollection(page, perPage int, total int64, data []*mo
 func (m MenuTransformer) ToCollectionWithTitles(page, perPage int, total int64, data []*model.Menu, titleByMenuID map[uint]string) *Collection {
 	response := make([]any, 0, len(data))
 	for _, v := range data {
-		response = append(response, buildListMenuResource(v, resolveTitleByMenuID(v.ID, titleByMenuID)))
+		response = append(response, buildListMenuResource(v, titleByMenuID[v.ID]))
 	}
 	return NewCollection().SetPaginate(page, perPage, total).ToCollection(response)
 }
@@ -178,10 +178,6 @@ func buildListMenuResource(v *model.Menu, title string) *MenuCollectionResources
 
 // BuildMenuTree 构建菜单树，并显式注入本地化标题。
 func BuildMenuTree(data []*model.Menu, rootID uint, titleByMenuID map[uint]string) []*MenuCollectionResources {
-	if len(data) == 0 {
-		return []*MenuCollectionResources{}
-	}
-
 	present := make(map[uint]struct{}, len(data))
 	for _, item := range data {
 		if item != nil {
@@ -210,7 +206,7 @@ func BuildMenuTree(data []*model.Menu, rootID uint, titleByMenuID map[uint]strin
 		children := parentMap[parentID]
 		tree := make([]*MenuCollectionResources, 0, len(children))
 		for _, menu := range children {
-			node := buildListMenuResource(menu, resolveTitleByMenuID(menu.ID, titleByMenuID))
+			node := buildListMenuResource(menu, titleByMenuID[menu.ID])
 			node.TypeName = menu.MenuTypeMap()
 			node.AnimateEnter = menu.AnimateEnter
 			node.AnimateLeave = menu.AnimateLeave
@@ -222,12 +218,4 @@ func BuildMenuTree(data []*model.Menu, rootID uint, titleByMenuID map[uint]strin
 	}
 
 	return build(rootID)
-}
-
-// resolveTitleByMenuID 在已解析的标题映射中读取指定菜单的展示名称。
-func resolveTitleByMenuID(menuID uint, titleByMenuID map[uint]string) string {
-	if len(titleByMenuID) == 0 {
-		return ""
-	}
-	return titleByMenuID[menuID]
 }

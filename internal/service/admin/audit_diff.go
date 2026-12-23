@@ -198,9 +198,6 @@ func (s *AdminUserService) snapshotAdminUserByID(id uint) (map[string]any, error
 		}
 		return nil, err
 	}
-	if user.ID == 0 {
-		return nil, e.NewBusinessError(e.UserDoesNotExist)
-	}
 	deptIDs, err := model.NewAdminUserDeptMap().DeptIdsByUid(user.ID)
 	if err != nil {
 		return nil, err
@@ -234,9 +231,6 @@ func (s *AdminUserService) snapshotAdminUserRoleBinding(userID uint) (map[string
 			return nil, e.NewBusinessError(e.UserDoesNotExist)
 		}
 		return nil, err
-	}
-	if user.ID == 0 {
-		return nil, e.NewBusinessError(e.UserDoesNotExist)
 	}
 	roleIDs, err := model.NewAdminUserRoleMap().RoleIdsByUid(userID)
 	if err != nil {

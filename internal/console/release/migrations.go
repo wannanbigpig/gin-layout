@@ -12,10 +12,10 @@ import (
 
 // v0.11.0 的一次性基准切换逐份校验两对初始化 SQL。
 var migrationsV0110 = map[string]string{
-	"20260425000001_init_table.down.sql": "bc738f4143454be0faee919f47466c5bcea72ff9fad0d53a199dd7ab474133af",
-	"20260425000001_init_table.up.sql":   "2b46d5f55ccbadb534f925ac567ce791d6269ade7e1f788350e2e2ebdd50654c",
-	"20260425000002_init_data.down.sql":  "ba0e6ad6feba94440bdd0c113d530f6b764f982c53fb5c3cb99795cddf3edb50",
-	"20260425000002_init_data.up.sql":    "30d468d823a2e2703f1c85a9a994243d84d40f8ece97de705c1912398d0de786",
+	"20260425000001_init_table.down.sql": "93cd7916b4d0e59112ddf53a8f75ed79076509ea616d041e23d34c5ed3b730f3",
+	"20260425000001_init_table.up.sql":   "b9f02a9cd33d6a88abb26144c2c97ccc4e16eb1b09194bfe8cb8219c953c7d61",
+	"20260425000002_init_data.down.sql":  "626544e6219811a62d854b020f9ed3a712a69d785be3f044af830f97b51ad74d",
+	"20260425000002_init_data.up.sql":    "0426bdd5630b9cf066645de3d4277275d80b5e23f391c4d783798bd64590c2e9",
 }
 
 // migrationName 匹配发布检查要求的迁移文件名，提取 14 位版本号与脚本方向。

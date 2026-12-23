@@ -83,9 +83,6 @@ func normalizeOrderBy(orderBy string, allowed map[string]struct{}) (string, erro
 		res = append(res, fmt.Sprintf("%s %s", field, direction))
 	}
 
-	if len(res) == 0 {
-		return "", nil
-	}
 	return strings.Join(res, ", "), nil
 }
 
@@ -114,9 +111,6 @@ func normalizeSelectFields(fields string) (string, error) {
 		}
 		res = append(res, matches[1])
 	}
-	if len(res) == 0 {
-		return "", nil
-	}
 	return strings.Join(res, ", "), nil
 }
 
@@ -127,10 +121,8 @@ func buildListQuery[T any, M BaseModelInterface[T]](model M, condition string, a
 		return nil, err
 	}
 
-	if len(listParams.Joins) > 0 {
-		for _, join := range listParams.Joins {
-			query = query.Joins(join)
-		}
+	for _, join := range listParams.Joins {
+		query = query.Joins(join)
 	}
 
 	if condition != "" {
@@ -151,23 +143,18 @@ func buildListQuery[T any, M BaseModelInterface[T]](model M, condition string, a
 		query = query.Select(listParams.SelectFields)
 	}
 
-	if listParams.OrderBy != "" {
-		safeOrderBy, err := normalizeOrderBy(listParams.OrderBy, listParams.OrderAllowMap)
-		if err != nil {
-			return nil, err
-		}
-		if safeOrderBy != "" {
-			query = query.Order(safeOrderBy)
-		} else {
-			query = query.Order("id desc")
-		}
-	} else {
-		query = query.Order("id desc")
+	safeOrderBy, err := normalizeOrderBy(listParams.OrderBy, listParams.OrderAllowMap)
+	if err != nil {
+		return nil, err
 	}
+	if safeOrderBy == "" {
+		safeOrderBy = "id desc"
+	}
+	query = query.Order(safeOrderBy)
 
 	if listParams.AllPreLoad {
 		query = query.Preload(clause.Associations)
-	} else if len(listParams.Preload) > 0 {
+	} else {
 		for key, value := range listParams.Preload {
 			if value == nil {
 				query = query.Preload(key)
@@ -233,10 +220,8 @@ func ListPageE[T any, M BaseModelInterface[T]](model M, page, perPage int, condi
 	if err != nil {
 		return 0, nil, err
 	}
-	if len(listParams.Joins) > 0 {
-		for _, join := range listParams.Joins {
-			baseQuery = baseQuery.Joins(join)
-		}
+	for _, join := range listParams.Joins {
+		baseQuery = baseQuery.Joins(join)
 	}
 
 	total, err := countListTotal(model, baseQuery, condition, args, listParams)

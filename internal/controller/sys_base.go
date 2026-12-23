@@ -24,22 +24,12 @@ type Api struct {
 
 // Success 业务成功响应
 func (api Api) Success(c *gin.Context, data ...any) {
-	response := r.Resp()
-	if len(data) > 0 && data[0] != nil {
-		response.WithDataSuccess(c, data[0])
-		return
-	}
-	response.Success(c)
+	r.Success(c, data...)
 }
 
 // FailCode 业务失败响应（使用错误码）
 func (api Api) FailCode(c *gin.Context, code int, data ...any) {
-	response := r.Resp()
-	if len(data) > 0 && data[0] != nil {
-		response.WithData(data[0]).FailCode(c, code)
-		return
-	}
-	response.FailCode(c, code)
+	r.FailCode(c, code, data...)
 }
 
 // FailCodeByKey 业务失败响应（使用错误码 + 文案 key）。
@@ -49,12 +39,7 @@ func (api Api) FailCodeByKey(c *gin.Context, code int, key string, args ...any) 
 
 // Fail 业务失败响应（自定义错误消息）
 func (api Api) Fail(c *gin.Context, code int, message string, data ...any) {
-	response := r.Resp()
-	if len(data) > 0 && data[0] != nil {
-		response.WithData(data[0]).Fail(c, code, message)
-		return
-	}
-	response.Fail(c, code, message)
+	r.Fail(c, code, message, data...)
 }
 
 // Err 统一错误处理

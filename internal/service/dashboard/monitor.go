@@ -235,9 +235,6 @@ func (s *MonitorService) collectAppInfo() AppInfo {
 
 // countOnlineSessions 统计已成功登录、未撤销且访问令牌仍有效的会话数。
 func countOnlineSessions(db *gorm.DB) int64 {
-	if db == nil {
-		return 0
-	}
 	var count int64
 	if err := db.Table("admin_login_logs").
 		Where("deleted_at = 0 AND login_status = ? AND is_revoked = ? AND token_expires > ?", model.LoginStatusSuccess, model.IsRevokedNo, time.Now()).

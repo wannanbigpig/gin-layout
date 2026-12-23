@@ -677,9 +677,6 @@ func (s *FileResourceService) queryFolderCreatorNames(folders []*model.UploadFil
 
 // fillFolderCreatorName 将创建者名称和账号填入目录响应的创建者与上传者字段。
 func fillFolderCreatorName(node *resources.FileFolderResources, creatorNames map[uint]uploaderInfo) {
-	if node == nil || node.CreatedBy == 0 {
-		return
-	}
 	info, exists := creatorNames[node.CreatedBy]
 	if !exists {
 		return
@@ -1431,8 +1428,8 @@ func (s *FileResourceService) createFromReader(ctx context.Context, input Server
 	var reused bool
 	var operationErr error
 	storageBase := storageBaseForDriver(activeDriver, input.IsPublic == global.Yes, bucket)
-	if source == model.UploadSourceBackend && activeDriver == model.StorageDriverLocal {
-		storageBase = firstNonEmpty(cfg.Local.PrivateBasePath, cfg.Local.BasePath, storageBase)
+	if local, ok := driver.(*filestorage.LocalDriver); ok {
+		storageBase = local.BasePath(bucket)
 	}
 	err = access.RunInTransaction(db, func(tx *gorm.DB) error {
 		object, reused, err = ensureFileObject(tx, uploadFileObjectInput{
@@ -1464,11 +1461,8 @@ func (s *FileResourceService) createFromReader(ctx context.Context, input Server
 				return err
 			}
 			persistedBucket := object.Bucket
-			object.Bucket = putResult.Bucket
-			if source == model.UploadSourceBackend {
-				// 本地驱动用 private 选择磁盘目录，私有对象的数据库去重键使用空桶名。
-				object.Bucket = normalizeFileObjectBucket(activeDriver, object.Bucket)
-			}
+			// 本地桶名只用于选择目录，物理对象的去重键始终使用空桶名。
+			object.Bucket = normalizeFileObjectBucket(activeDriver, putResult.Bucket)
 			object.StoragePath = putResult.ObjectKey
 			object.ObjectKey = putResult.ObjectKey
 			object.ETag = firstNonEmpty(putResult.ETag, hash)
@@ -1632,10 +1626,7 @@ func (s *FileResourceService) uploadLocalOne(file *multipart.FileHeader, params 
 		cleanupStoredUpload(result.Path)
 		return nil, pkgErrors.NewBusinessError(pkgErrors.FileMimeTypeNotAllowed)
 	}
-	// CSV 没有独立文件头。在扩展名指定 CSV 且内容被识别为纯文本时采用同一兼容规则。
-	if detectedMIME == "text/plain" && strings.EqualFold(filepath.Ext(file.Filename), ".csv") {
-		detectedMIME = "text/csv"
-	}
+	detectedMIME = normalizeDetectedCSV(file.Filename, detectedMIME)
 	if err := validateFileUploadPolicy(cfg, file.Filename, result.Size, detectedMIME, false); err != nil {
 		cleanupStoredUpload(result.Path)
 		return nil, err
@@ -2405,6 +2396,14 @@ func normalizeUploadMimeType(mimeType, ext string, inferFromExt bool) string {
 		}
 	}
 	return cleanMime
+}
+
+// normalizeDetectedCSV 只把扩展名为 CSV 且探测为纯文本的内容按 CSV 校验。
+func normalizeDetectedCSV(filename, detected string) string {
+	if detected == "text/plain" && strings.EqualFold(filepath.Ext(filename), ".csv") {
+		return "text/csv"
+	}
+	return detected
 }
 
 // isMimeCompatible 按支持的 MIME 别名和内容兼容规则比较探测类型与声明类型。

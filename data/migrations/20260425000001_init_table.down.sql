@@ -42,6 +42,7 @@ DROP TABLE IF EXISTS `sys_export_records`;
 -- 删除任务中心相关表
 DROP TABLE IF EXISTS `task_run_stats`;
 DROP TABLE IF EXISTS `cron_task_states`;
+DROP TABLE IF EXISTS `task_outbox`;
 DROP TABLE IF EXISTS `task_run_events`;
 DROP TABLE IF EXISTS `task_runs`;
 DROP TABLE IF EXISTS `task_definitions`;

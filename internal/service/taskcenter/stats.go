@@ -23,11 +23,8 @@ type detailDecision struct {
 }
 
 // resolveDetailDecision 结合任务状态和成功记录策略决定是否保留本次执行明细。
-func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun, status uint8) detailDecision {
-	if run == nil {
-		return detailDecision{Keep: true, Mode: model.TaskDetailRecordAll}
-	}
-	if status != model.TaskRunStatusSuccess {
+func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun) detailDecision {
+	if run.Status != model.TaskRunStatusSuccess {
 		return detailDecision{Keep: true, Mode: model.TaskDetailRecordForced}
 	}
 
@@ -39,7 +36,7 @@ func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun, status uint8) detail
 		return detailDecision{Keep: true, Mode: model.TaskDetailRecordAll}
 	}
 
-	switch normalizeRecordSuccessMode(definition.RecordSuccessMode) {
+	switch definition.RecordSuccessMode {
 	case model.TaskRecordSuccessNone:
 		return detailDecision{Keep: false, Mode: model.TaskDetailRecordNone}
 	case model.TaskRecordSuccessSample:
@@ -57,20 +54,10 @@ func resolveDetailDecision(tx *gorm.DB, run *model.TaskRun, status uint8) detail
 	}
 }
 
-// normalizeRecordSuccessMode 校准成功记录策略值，未识别的值采用默认模式。
-func normalizeRecordSuccessMode(mode uint8) uint8 {
-	switch mode {
-	case model.TaskRecordSuccessSample, model.TaskRecordSuccessInterval, model.TaskRecordSuccessNone:
-		return mode
-	default:
-		return model.TaskRecordSuccessAll
-	}
-}
-
 // loadTaskDefinitionForStats 读取用于任务统计与明细保留判断的有效任务定义。
 func loadTaskDefinitionForStats(tx *gorm.DB, taskCode string) *model.TaskDefinition {
 	taskCode = strings.TrimSpace(taskCode)
-	if tx == nil || taskCode == "" {
+	if taskCode == "" {
 		return nil
 	}
 	var definition model.TaskDefinition
@@ -82,9 +69,6 @@ func loadTaskDefinitionForStats(tx *gorm.DB, taskCode string) *model.TaskDefinit
 
 // shouldForceSuccessDetail 判断取消请求、重试或人工触发等运行是否应强制保留成功明细。
 func shouldForceSuccessDetail(run *model.TaskRun, definition *model.TaskDefinition) bool {
-	if run == nil {
-		return false
-	}
 	if run.CancelRequestedAt != nil || run.RetryOfRunID > 0 || run.RetryRootRunID > 0 {
 		return true
 	}
@@ -114,7 +98,7 @@ func shouldSampleSuccess(run *model.TaskRun, rate uint8) bool {
 	if rate >= 100 {
 		return true
 	}
-	if rate == 0 || run == nil {
+	if rate == 0 {
 		return false
 	}
 	h := fnv.New32a()
@@ -128,9 +112,6 @@ func shouldSampleSuccess(run *model.TaskRun, rate uint8) bool {
 
 // shouldRecordByInterval 根据最近保留记录的时间判断是否达到下一次记录间隔。
 func shouldRecordByInterval(tx *gorm.DB, run *model.TaskRun, seconds int) bool {
-	if tx == nil || run == nil {
-		return true
-	}
 	if seconds <= 0 {
 		return true
 	}
@@ -147,17 +128,13 @@ func shouldRecordByInterval(tx *gorm.DB, run *model.TaskRun, seconds int) bool {
 	return err != nil || count == 0
 }
 
-// recordTaskRunStat 将本次任务运行汇入相应统计窗口，并返回窗口开始时间。
-func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, sampledSuccess bool) (time.Time, error) {
-	if tx == nil || run == nil || strings.TrimSpace(run.TaskCode) == "" {
+// recordTaskRunStat 按 Finish 已设置的完成时间汇总任务，并返回统计窗口开始时间。
+func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, keepDetail bool) (time.Time, error) {
+	if strings.TrimSpace(run.TaskCode) == "" {
 		return time.Time{}, nil
 	}
 
-	finishedAt := time.Now()
-	if run.FinishedAt != nil && !run.FinishedAt.IsZero() {
-		finishedAt = run.FinishedAt.Time
-	}
-	windowStart := finishedAt.Truncate(taskRunStatsWindow)
+	windowStart := run.FinishedAt.Time.Truncate(taskRunStatsWindow)
 	now := utils.FormatDate{Time: time.Now()}
 
 	stat := model.NewTaskRunStat()
@@ -183,7 +160,7 @@ func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, sampledSuccess bool) (ti
 	case model.TaskRunStatusSuccess:
 		stat.SuccessCount = 1
 		updates["success_count"] = gorm.Expr("success_count + 1")
-		if sampledSuccess {
+		if keepDetail {
 			stat.SampledSuccessCount = 1
 			updates["sampled_success_count"] = gorm.Expr("sampled_success_count + 1")
 		}
@@ -196,8 +173,6 @@ func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, sampledSuccess bool) (ti
 	case model.TaskRunStatusInterrupted:
 		stat.InterruptedCount = 1
 		updates["interrupted_count"] = gorm.Expr("interrupted_count + 1")
-	case model.TaskRunStatusFailed:
-		fallthrough
 	default:
 		stat.FailedCount = 1
 		updates["failed_count"] = gorm.Expr("failed_count + 1")
@@ -217,7 +192,7 @@ func recordTaskRunStat(tx *gorm.DB, run *model.TaskRun, sampledSuccess bool) (ti
 
 // deleteRunDetail 删除运行明细及其关联的任务事件。
 func deleteRunDetail(tx *gorm.DB, runID uint) error {
-	if tx == nil || runID == 0 {
+	if runID == 0 {
 		return nil
 	}
 	if err := tx.Where("run_id = ?", runID).Delete(&model.TaskRunEvent{}).Error; err != nil {

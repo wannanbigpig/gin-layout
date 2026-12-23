@@ -18,6 +18,7 @@ func authLoginGroup(deps *ControllerDeps) RouteGroupDef {
 		Prefix:    "auth",
 		GroupCode: "auth",
 		Routes: []RouteDef{
+			POST("activity", "上报用户操作", deps.Login.Activity).WithDesc("仅人工操作时更新当前会话闲置期限，返回服务端时间和截止时间（Unix 秒）"),
 			GET("check-token", "检查 Token", deps.Login.CheckToken).WithDesc("验证 Token 有效性"),
 		},
 	}

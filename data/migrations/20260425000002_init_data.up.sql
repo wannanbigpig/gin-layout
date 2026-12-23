@@ -538,7 +538,9 @@ VALUES ('auth.login_lock_enabled', 'true', 3, 'auth', 1, 0, 1, '', 1, 89, '是�
        ('todo.reminder_sms_enabled', 'false', 3, 'todo', 1, 0, 1, '', 1, 76, '是否启用待办提醒短信渠道，仍需用户主动开启', @init_time, @init_time, 0),
        ('todo.reminder_lead_minutes', '1440', 2, 'todo', 1, 0, 0, '', 1, 78, '待办到期前多少分钟发送站内提醒', @init_time, @init_time, 0),
        ('todo.reminder_catchup_minutes', '10080', 2, 'todo', 1, 0, 1, '', 1, 77, 'Cron 停机恢复后补发多少分钟内的逾期提醒', @init_time, @init_time, 0),
-       ('audit.sensitive_fields', '{"common":["password","pwd","passwd","pass","secret","token","access_token","refresh_token","api_key","apikey","apiKey","pin","cvv","cvc","cvv2","security_code","sms_code","otp","captcha","code_hash"],"request_header":["authorization","auth","cookie","x-api-key","x-access-token","x-auth-token","x-token"],"request_body":["phone","mobile","tel","telephone","phone_number","mobile_number","email","mail","id_card","idcard","identity","id_number","bank_card","bankcard","card_number","card_no","ssn","social_security","real_name","realname"],"response_header":["set-cookie","authorization","auth","x-api-key","refresh-exp","cookie"],"response_body":["phone","mobile","tel","telephone","phone_number","mobile_number","email","mail","id_card","idcard","identity","id_number","bank_card","bankcard","card_number","card_no","ssn","social_security"]}', 4, 'audit', 1, 1, 0, 'audit_mask', 1, 95, '数据脱敏字段配置', @init_time, @init_time, 0)
+       ('audit.sensitive_fields', '{"common":["password","pwd","passwd","pass","secret","token","access_token","refresh_token","api_key","apikey","apiKey","pin","cvv","cvc","cvv2","security_code","sms_code","otp","captcha","code_hash"],"request_header":["authorization","auth","cookie","x-api-key","x-access-token","x-auth-token","x-token"],"request_body":["phone","mobile","tel","telephone","phone_number","mobile_number","email","mail","id_card","idcard","identity","id_number","bank_card","bankcard","card_number","card_no","ssn","social_security","real_name","realname"],"response_header":["set-cookie","authorization","auth","x-api-key","refresh-exp","cookie"],"response_body":["phone","mobile","tel","telephone","phone_number","mobile_number","email","mail","id_card","idcard","identity","id_number","bank_card","bankcard","card_number","card_no","ssn","social_security"]}', 4, 'audit', 1, 1, 0, 'audit_mask', 1, 95, '数据脱敏字段配置', @init_time, @init_time, 0),
+       ('auth.session_limits', '{"access_minutes":120,"refresh_minutes":1440,"max_minutes":4320,"warning_minutes":3}',
+        4, 'auth', 1, 0, 0, '', 1, 90, '单位为分钟，闲置时长跟随访问令牌，提醒为 0 时关闭', @init_time, @init_time, 0)
 ON DUPLICATE KEY UPDATE `updated_at` = VALUES(`updated_at`);
 
 INSERT INTO `sys_storage_config` (`id`, `active_driver`, `config`, `signed_url_ttl_seconds`, `max_file_size_mb`, `allowed_mime_types`, `created_at`, `updated_at`, `deleted_at`)
@@ -655,6 +657,13 @@ SELECT `id`,
 FROM `sys_config`
 WHERE `deleted_at` = 0
   AND `config_key` IN ('auth.login_lock_enabled', 'auth.login_max_failures', 'auth.login_lock_minutes', 'task.cron_demo_enabled', 'todo.reminder_enabled', 'todo.reminder_sms_enabled', 'todo.reminder_lead_minutes', 'todo.reminder_catchup_minutes', 'audit.sensitive_fields')
+ON DUPLICATE KEY UPDATE `config_name` = VALUES(`config_name`), `updated_at` = VALUES(`updated_at`);
+
+-- 单独追加登录安全翻译，保留已有配置翻译的自增 ID。
+INSERT INTO `sys_config_i18n` (`config_id`, `locale`, `config_name`, `created_at`, `updated_at`)
+SELECT `id`, 'zh-CN', '登录安全', @init_time, @init_time FROM `sys_config` WHERE `config_key` = 'auth.session_limits' AND `deleted_at` = 0
+UNION ALL
+SELECT `id`, 'en-US', 'Login security', @init_time, @init_time FROM `sys_config` WHERE `config_key` = 'auth.session_limits' AND `deleted_at` = 0
 ON DUPLICATE KEY UPDATE `config_name` = VALUES(`config_name`), `updated_at` = VALUES(`updated_at`);
 
 INSERT INTO `sys_dict_type_i18n` (`dict_type_id`, `locale`, `type_name`, `created_at`, `updated_at`)

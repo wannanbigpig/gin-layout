@@ -107,9 +107,6 @@ func (s *RoleService) applyRoleMutation(params *roleMutation) error {
 			if err != nil {
 				return err
 			}
-			if currentRole.ID == 0 {
-				return e.NewBusinessError(e.RoleNotFound)
-			}
 			role = &currentRole
 			effectiveDataScope = resolveRoleDataScope(params.DataScope, role.DataScope)
 			err = tx.Model(&model.Role{}).

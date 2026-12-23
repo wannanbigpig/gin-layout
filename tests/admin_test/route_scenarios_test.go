@@ -93,6 +93,7 @@ var businessScenarioRoutes = []string{
 	"POST /admin/v1/admin-user/delete",
 	"POST /admin/v1/admin-user/update",
 	"GET /admin/v1/auth/check-token",
+	"POST /admin/v1/auth/activity",
 	"POST /admin/v1/auth/logout",
 	"POST /admin/v1/auth/refresh",
 	"GET /admin/v1/auth/session/list",

@@ -270,6 +270,7 @@ func recordedJob(ctx context.Context, task *scheduledTask) cron.Job {
 		}
 
 		var err error
+		var stats *taskcenter.DispatchStats
 		defer func() {
 			finishedAt := time.Now()
 			runLogger := taskLogger.With(zap.Uint("run_id", run.ID))
@@ -277,7 +278,7 @@ func recordedJob(ctx context.Context, task *scheduledTask) cron.Job {
 				runLogger.Error("定时任务执行失败", zap.Error(err))
 			}
 
-			finishInput := taskcenter.RunFinish{Error: err, FinishedAt: finishedAt}
+			finishInput := taskcenter.RunFinish{Error: err, FinishedAt: finishedAt, Dispatch: stats}
 			nextRunAt, nextRunErr := calculateNextRunAt(task.spec, finishedAt)
 			if nextRunErr != nil {
 				log.Logger.Warn("计算定时任务下次执行时间失败",
@@ -311,7 +312,7 @@ func recordedJob(ctx context.Context, task *scheduledTask) cron.Job {
 				panic(failure) // 先执行上述收尾，再交给外层 cron.Recover 记录堆栈。
 			}
 		}()
-		err = task.run(ctx)
+		stats, err = taskcenter.NewTaskCenterService().RunCron(ctx, run, task.run)
 	})
 }
 

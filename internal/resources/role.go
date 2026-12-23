@@ -14,7 +14,7 @@ type RoleResources struct {
 	IsSystem    uint8            `json:"is_system"`   // 系统内置标记，0=自定义，1=系统内置
 	Name        string           `json:"name"`        // 角色名称
 	Description string           `json:"description"` // 角色描述
-	Sort        uint16           `json:"sort"`        // 角色列表的默认展示权重，数值越大越靠前
+	Sort        uint             `json:"sort"`        // 角色列表的默认展示权重，数值越大越靠前
 	Status      uint8            `json:"status"`      // 状态，0=禁用，1=启用
 	StatusName  string           `json:"status_name"` // 状态名称
 	DataScope   uint8            `json:"data_scope"`  // 数据范围，1=全部，2=本部门及子部门，3=本部门，4=仅本人，5=自定义部门

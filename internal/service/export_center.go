@@ -4,18 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/query_builder"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
+	"github.com/wannanbigpig/gin-layout/internal/taskoutbox"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
 
@@ -528,36 +532,10 @@ func (s *ExportCenterService) listInternal(params *form.ExportRecordList) (*reso
 	}
 
 	transformer := resources.NewExportRecordTransformer()
-	if s.db != nil {
-		var total int64
-		db := s.db.Model(&model.SysExportRecord{})
-		if condition != "" {
-			db = db.Where(condition, args...)
-		}
-		if err := db.Count(&total).Error; err != nil {
-			return nil, err
-		}
-		if total == 0 {
-			return transformer.ToCollection(params.Page, params.PerPage, total, nil), nil
-		}
-
-		rows := make([]*model.SysExportRecord, 0, params.PerPage)
-		queryDB := s.db.Model(&model.SysExportRecord{}).Select(listOptionalParams.SelectFields).Order(listOptionalParams.OrderBy)
-		if condition != "" {
-			queryDB = queryDB.Where(condition, args...)
-		}
-		if err := queryDB.Scopes(recordModel.Paginate(params.Page, params.PerPage)).Find(&rows).Error; err != nil {
-			return nil, err
-		}
-		s.decorateExportRetryState(context.Background(), s.db, rows)
-		return transformer.ToCollection(params.Page, params.PerPage, total, rows), nil
-	}
-
-	db, err := model.GetDB()
+	db, err := s.baseDB()
 	if err != nil {
 		return nil, err
 	}
-
 	recordModel.SetDB(db)
 	total, collection, err := model.ListPageE(recordModel, params.Page, params.PerPage, condition, args, listOptionalParams)
 	if err != nil {
@@ -622,11 +600,12 @@ func (s *ExportCenterService) MyList(ctx context.Context, userID uint, params *f
 	if total == 0 {
 		return resources.NewMyExportRecordCollection(params.Page, params.PerPage, 0, nil), nil
 	}
-	fields := []string{"public_id", "scene", "status", "progress", "total_count", "processed_count", "file_uuid", "file_name", "file_size", "file_expires_at", "format", "created_at", "finished_at"}
+	fields := []string{"public_id", "task_run_id", "scene", "status", "progress", "total_count", "processed_count", "file_uuid", "file_name", "file_size", "file_expires_at", "format", "created_at", "finished_at"}
 	rows := make([]*model.SysExportRecord, 0, params.PerPage)
 	if err := query.Select(fields).Order(myExportRecordOrder(params.SortBy, params.SortOrder)).Scopes(model.NewSysExportRecord().Paginate(params.Page, params.PerPage)).Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	fillExportDispatchStatus(db, rows)
 	return resources.NewMyExportRecordCollection(params.Page, params.PerPage, total, rows), nil
 }
 
@@ -648,7 +627,8 @@ func myExportRecordOrder(sortBy, sortOrder uint8) string {
 
 // MyDetail 按公开标识查询指定用户自己的导出记录。
 func (s *ExportCenterService) MyDetail(ctx context.Context, userID uint, publicID string) (*resources.MyExportRecordResources, error) {
-	if userID == 0 || strings.TrimSpace(publicID) == "" {
+	publicID = strings.TrimSpace(publicID)
+	if userID == 0 || publicID == "" {
 		return nil, e.NewBusinessError(e.NotFound)
 	}
 	db, err := s.dbOrDefault(ctx)
@@ -656,37 +636,57 @@ func (s *ExportCenterService) MyDetail(ctx context.Context, userID uint, publicI
 		return nil, err
 	}
 	var record model.SysExportRecord
-	if err := db.Where("public_id = ? AND trigger_user_id = ?", strings.TrimSpace(publicID), userID).First(&record).Error; err != nil {
+	if err := db.Where("public_id = ? AND trigger_user_id = ?", publicID, userID).First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
 	}
+	fillExportDispatchStatus(db, []*model.SysExportRecord{&record})
 	return resources.NewMyExportRecordResource(&record), nil
+}
+
+// fillExportDispatchStatus 仅批量核对属主范围内仍排队的导出。发送超时后消息可能已入队，不改执行状态。
+func fillExportDispatchStatus(db *gorm.DB, rows []*model.SysExportRecord) {
+	pending := make(map[uint]*model.SysExportRecord)
+	for _, record := range rows {
+		if record.Status == model.TaskRunStatusPending && record.TaskRunID != 0 {
+			pending[record.TaskRunID] = record
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	var failed []uint
+	available, err := taskoutbox.Available(db)
+	if available {
+		err = db.Model(&model.TaskOutbox{}).
+			Where("run_id IN ? AND kind = ? AND status = ?", slices.Collect(maps.Keys(pending)), taskoutbox.Publish, taskoutbox.Failed).
+			Pluck("run_id", &failed).Error
+	}
+	if err != nil {
+		// 附加提示不可用时仍返回已有记录，避免影响同页已完成文件的下载。
+		log.Logger.Warn("无法查询个人导出投递状态", zap.Error(err))
+		return
+	}
+	for _, id := range failed {
+		pending[id].DispatchStatus = taskoutbox.Failed
+	}
 }
 
 // Detail 按内部 ID 查询导出详情，并补充当前重试状态。
 func (s *ExportCenterService) Detail(id uint) (any, error) {
 	record := model.NewSysExportRecord()
-	var db *gorm.DB
-	if s.db != nil {
-		db = s.db
-		record.SetDB(s.db)
-	} else {
-		var err error
-		db, err = model.GetDB()
-		if err != nil {
-			return nil, err
-		}
+	db, err := s.baseDB()
+	if err != nil {
+		return nil, err
 	}
+	record.SetDB(db)
 	if err := record.GetById(id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
-	}
-	if record.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	s.decorateExportRetryState(context.Background(), db, []*model.SysExportRecord{record})
 	return resources.NewExportRecordTransformer().ToStruct(record), nil
@@ -694,19 +694,13 @@ func (s *ExportCenterService) Detail(id uint) (any, error) {
 
 // decorateExportRetryState 结合执行记录、任务定义和重试链为导出记录填充重试资格与原因。
 func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *gorm.DB, records []*model.SysExportRecord) {
-	if len(records) == 0 || db == nil {
+	if len(records) == 0 {
 		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 
 	taskRunIDs := make([]uint, 0, len(records))
 	taskRunSeen := make(map[uint]struct{}, len(records))
 	for _, record := range records {
-		if record == nil {
-			continue
-		}
 		record.CanRetry = false
 		if record.TaskRunID == 0 {
 			record.RetryBlockReason = "导出记录未关联执行记录"
@@ -732,7 +726,7 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 		Where("id IN ?", taskRunIDs).
 		Find(&runs).Error; err != nil {
 		for _, record := range records {
-			if record != nil && model.IsFailedTaskStatus(record.Status) {
+			if model.IsFailedTaskStatus(record.Status) {
 				record.RetryBlockReason = "读取执行记录失败"
 			}
 		}
@@ -744,9 +738,6 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 	rootIDs := make([]uint, 0, len(runs))
 	rootSeen := make(map[uint]struct{}, len(runs))
 	for _, run := range runs {
-		if run == nil {
-			continue
-		}
 		runMap[run.ID] = run
 		if strings.TrimSpace(run.TaskCode) != "" {
 			if _, ok := taskCodeSeen[run.TaskCode]; !ok {
@@ -809,7 +800,7 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 	}
 
 	for _, record := range records {
-		if record == nil || !model.IsFailedTaskStatus(record.Status) || record.TaskRunID == 0 {
+		if !model.IsFailedTaskStatus(record.Status) || record.TaskRunID == 0 {
 			continue
 		}
 		run := runMap[record.TaskRunID]
@@ -821,7 +812,7 @@ func (s *ExportCenterService) decorateExportRetryState(ctx context.Context, db *
 		if rootID == 0 {
 			rootID = run.ID
 		}
-		canRetry, reason := evaluateExportRetryState(run, definitions[run.TaskCode], summaries[rootID])
+		canRetry, reason := evaluateExportRetryState(run.Status, definitions[run.TaskCode], summaries[rootID])
 		record.CanRetry = canRetry
 		record.RetryBlockReason = reason
 	}
@@ -835,11 +826,8 @@ type exportRetryChainSummary struct {
 }
 
 // evaluateExportRetryState 判断任务执行是否允许重试，并返回阻止重试的原因。
-func evaluateExportRetryState(run *model.TaskRun, definition *model.TaskDefinition, summary exportRetryChainSummary) (bool, string) {
-	if run == nil || run.ID == 0 {
-		return false, "执行记录不存在"
-	}
-	if !model.IsFailedTaskStatus(run.Status) {
+func evaluateExportRetryState(runStatus uint8, definition *model.TaskDefinition, summary exportRetryChainSummary) (bool, string) {
+	if !model.IsFailedTaskStatus(runStatus) {
 		return false, "仅失败、超时或中断任务允许重试"
 	}
 	if definition == nil {
@@ -948,26 +936,28 @@ func exportFinishContext(ctx context.Context) (context.Context, context.CancelFu
 	return context.WithTimeout(context.WithoutCancel(ctx), exportFinishTimeout)
 }
 
+// baseDB 优先使用导出服务注入的连接，保留调用方的事务和上下文。
+func (s *ExportCenterService) baseDB() (*gorm.DB, error) {
+	if s.db != nil {
+		return s.db, nil
+	}
+	return model.GetDB()
+}
+
 // dbOrDefault 获取导出服务绑定或默认的数据库连接，并附上调用上下文。
 func (s *ExportCenterService) dbOrDefault(ctx context.Context) (*gorm.DB, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.db != nil {
-		return s.db.WithContext(ctx), nil
-	}
-	db, err := model.GetDB()
+	db, err := s.baseDB()
 	if err != nil {
 		return nil, err
 	}
 	return db.WithContext(ctx), nil
 }
 
-// resolveExportFileName 从导出文件的可用名称字段中选择展示文件名。
+// resolveExportFileName 从已校验的导出文件中选择展示文件名。
 func resolveExportFileName(file *model.UploadFiles) string {
-	if file == nil {
-		return ""
-	}
 	for _, candidate := range []string{file.DisplayName, file.OriginName, file.Name} {
 		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
 			return trimmed

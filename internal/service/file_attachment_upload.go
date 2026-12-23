@@ -43,6 +43,9 @@ func (s *FileResourceService) UploadPrivateAttachment(ctx context.Context, uid u
 	if declared != "" && declared != "application/octet-stream" && !isMimeCompatible(detected, declared) {
 		return nil, e.NewBusinessError(e.FileMimeTypeNotAllowed)
 	}
+	if declared == "text/csv" {
+		detected = normalizeDetectedCSV(name, detected)
+	}
 	if err := s.validateFileLimit(name, header.Size, detected); err != nil {
 		return nil, err
 	}

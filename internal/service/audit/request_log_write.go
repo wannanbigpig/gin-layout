@@ -70,13 +70,9 @@ func PersistAuditLogContext(ctx context.Context, snapshot *AuditLogSnapshot) err
 //
 // 主要用于队列降级路径中聚合后的批量落库，避免每请求一次同步 INSERT 带来的写放大。
 // - 自动过滤 nil / 缺少 RequestID 的快照。
-// - 全部条目无效或 logs 为空时直接返回 nil。
+// - 全部条目无效或 snapshots 为空时直接返回 nil。
 // - 使用 GORM CreateInBatches 单批 100 条提交，DB 错误透传由调用方决定是否兜底。
 func PersistAuditLogsBatch(ctx context.Context, snapshots []*AuditLogSnapshot) error {
-	if len(snapshots) == 0 {
-		return nil
-	}
-
 	rows := make([]*model.RequestLogs, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		if snapshot == nil || snapshot.RequestID == "" {
@@ -92,25 +88,6 @@ func PersistAuditLogsBatch(ctx context.Context, snapshots []*AuditLogSnapshot) e
 	if err != nil {
 		return err
 	}
-	return persistAuditLogsBatchWithDB(ctx, db, rows)
-}
-
-// persistAuditLogWithDB 按请求标识幂等写入一条审计日志快照。
-func persistAuditLogWithDB(ctx context.Context, db *gorm.DB, snapshot *AuditLogSnapshot) error {
-	if db == nil || snapshot == nil || snapshot.RequestID == "" {
-		return nil
-	}
-	if ctx != nil {
-		db = db.WithContext(ctx)
-	}
-	return db.Clauses(requestLogIdempotentUpsert()).Create(snapshotToRequestLog(snapshot)).Error
-}
-
-// persistAuditLogsBatchWithDB 在同一事务中分批幂等写入审计日志，避免批次部分提交。
-func persistAuditLogsBatchWithDB(ctx context.Context, db *gorm.DB, rows []*model.RequestLogs) error {
-	if db == nil || len(rows) == 0 {
-		return nil
-	}
 	if ctx != nil {
 		db = db.WithContext(ctx)
 	}
@@ -119,6 +96,14 @@ func persistAuditLogsBatchWithDB(ctx context.Context, db *gorm.DB, rows []*model
 	return db.Transaction(func(tx *gorm.DB) error {
 		return tx.Clauses(requestLogIdempotentUpsert()).CreateInBatches(rows, 100).Error
 	})
+}
+
+// persistAuditLogWithDB 按请求标识幂等写入已校验的审计日志快照。
+func persistAuditLogWithDB(ctx context.Context, db *gorm.DB, snapshot *AuditLogSnapshot) error {
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+	return db.Clauses(requestLogIdempotentUpsert()).Create(snapshotToRequestLog(snapshot)).Error
 }
 
 // requestLogIdempotentUpsert 以请求 ID 作为审计事实唯一键。

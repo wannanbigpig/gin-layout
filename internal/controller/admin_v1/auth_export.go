@@ -3,17 +3,11 @@ package admin_v1
 import (
 	"context"
 	"encoding/json"
-	"errors"
-
-	"uuid"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/wannanbigpig/gin-layout/internal/controller"
-	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
-	"github.com/wannanbigpig/gin-layout/internal/queue"
-	"github.com/wannanbigpig/gin-layout/internal/service"
 	"github.com/wannanbigpig/gin-layout/internal/service/taskcenter"
 )
 
@@ -27,9 +21,7 @@ type asyncExportRequest struct {
 	hasRows   func(context.Context) (bool, error) // 按本次筛选检查是否有数据，空结果直接结束请求
 }
 
-// submitAsyncExport 统一编排异步导出："检查非空 -> 任务中心预建运行记录 -> 导出中心建记录 -> 投递队列"，
-// 空集不会创建任务；后续步骤失败则记录失败状态并按错误类型写出 HTTP 响应。两种导出共用此流程，
-// 避免两处控制器各自维护一份易漂移的编排副本。
+// submitAsyncExport 先检查可导出数据，再通过任务中心登记运行和导出记录。
 func submitAsyncExport(api controller.Api, c *gin.Context, req asyncExportRequest) {
 	if req.hasRows == nil {
 		api.FailCode(c, e.ServerErr)
@@ -56,65 +48,16 @@ func submitAsyncExport(api controller.Api, c *gin.Context, req asyncExportReques
 	}
 	req.payload["trigger_user_id"] = uid
 
-	taskID := req.taskCode + ":" + uuid.New().String()
-	rawPayload, _ := json.Marshal(req.payload)
-
-	recorder := taskcenter.NewRunRecorder()
-	// 先在任务中心预创建运行记录，供导出中心关联本次执行。
-	run, err := recorder.Enqueue(c.Request.Context(), taskcenter.RunStart{
-		TaskCode:          req.taskCode,
-		Kind:              model.TaskKindAsync,
-		Source:            model.TaskSourceManual,
-		SourceID:          taskID,
-		Queue:             req.queueName,
-		Payload:           rawPayload,
-		TriggerUserID:     uid,
-		TriggerAccount:    account,
-		CheckExportStatus: true,
-	})
+	rawPayload, err := json.Marshal(req.payload)
 	if err != nil {
 		api.Err(c, err)
 		return
 	}
-
-	exportRecord, _, err := service.NewExportCenterService().CreateRecordForTask(c.Request.Context(), service.ExportTaskBootstrapInput{
-		TaskCode:      req.taskCode,
-		TaskRunID:     run.ID,
-		TriggerUserID: uid,
-		Queue:         req.queueName,
+	exportRecord, err := taskcenter.NewTaskCenterService().SubmitExport(c.Request.Context(), taskcenter.RunStart{
+		TaskCode: req.taskCode, Queue: req.queueName, Payload: rawPayload, TriggerUserID: uid, TriggerAccount: account,
 	})
 	if err != nil {
-		_ = recorder.Finish(c.Request.Context(), run, taskcenter.RunFinish{
-			Status: model.TaskRunStatusFailed,
-			Error:  err,
-		})
-		if errors.Is(err, service.ErrExportRecordTableMissing) {
-			api.FailCode(c, e.ServiceDependencyNotReady)
-			return
-		}
 		api.Err(c, err)
-		return
-	}
-
-	req.payload["task_run_id"] = run.ID
-	req.payload["public_id"] = exportRecord.PublicID
-
-	// 再把真实导出任务投递到异步队列；worker 消费时会回写这条 run 记录的执行状态和结果。
-	// 导出类任务使用保守的重试和超时限制，避免卡住的任务永久占用并发槽。
-	_, publishErr := queue.PublishJSON(c.Request.Context(), req.taskCode, req.queueName, req.payload,
-		queue.ExportJobOptions(taskID)...,
-	)
-	if publishErr != nil {
-		_ = recorder.Finish(c.Request.Context(), run, taskcenter.RunFinish{
-			Status: model.TaskRunStatusFailed,
-			Error:  publishErr,
-		})
-		_ = service.NewExportCenterService().MarkFailed(c.Request.Context(), run.ID, model.TaskRunStatusFailed, publishErr)
-		if errors.Is(publishErr, queue.ErrPublisherUnavailable) {
-			api.FailCode(c, e.ServiceDependencyNotReady)
-			return
-		}
-		api.Err(c, publishErr)
 		return
 	}
 

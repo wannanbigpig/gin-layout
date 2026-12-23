@@ -141,6 +141,11 @@ type TaskRun struct {
 	RetryCount        int               `gorm:"-" json:"retry_count"`         // 重试链路内已人工重试次数
 	LatestRetryRunID  uint              `gorm:"-" json:"latest_retry_run_id"` // 最近一次人工重试执行记录ID
 	LatestRetryStatus uint8             `gorm:"-" json:"latest_retry_status"` // 最近一次人工重试的执行状态，0=尚无重试，1=待执行，2=执行中，3=成功，4=失败，5=已取消，6=重试中，7=超时，8=中断，9=取消中
+
+	CanCancel         bool   `gorm:"-" json:"can_cancel"`                    // 当前管理入口能否申请取消或重发停止信号
+	CancelBlockReason string `gorm:"-" json:"cancel_block_reason,omitempty"` // 无法取消的原因，允许取消时省略
+	DispatchStatus    string `gorm:"-" json:"dispatch_status,omitempty"`     // 任务入队，pending=待投递，sent=已确认，failed=重试耗尽，stopped=已停止，未登记时省略
+	CancelSyncStatus  string `gorm:"-" json:"cancel_sync_status,omitempty"`  // 取消结果通知，pending=待同步，sent=已完成，failed=重试耗尽，无通知时省略
 }
 
 // NewTaskRun 创建任务执行记录模型，并将通用模型方法绑定到该实例。

@@ -62,14 +62,16 @@ func runAdminTests(m *testing.M) int {
 	mysqlEnabled = true
 
 	testSession := &model.AdminLoginLogs{
-		UID:          adminUser.ID,
-		Username:     adminUser.Username,
-		JwtID:        claims.ID,
-		UserAgent:    "go-layout-interface-test",
-		LoginStatus:  model.LoginStatusSuccess,
-		Type:         model.LoginTypeLogin,
-		IsRevoked:    model.IsRevokedNo,
-		TokenExpires: &utils.FormatDate{Time: claims.ExpiresAt.Time},
+		SessionID:     claims.ID,
+		SessionWindow: model.SessionWindow{AccessSeconds: 7200, RefreshSeconds: 86400, IdleExpiresAt: claims.IssuedAt.Unix() + 7200, SessionExpiresAt: claims.IssuedAt.Unix() + 259200, WarningSeconds: 180},
+		UID:           adminUser.ID,
+		Username:      adminUser.Username,
+		JwtID:         claims.ID,
+		UserAgent:     "go-layout-interface-test",
+		LoginStatus:   model.LoginStatusSuccess,
+		Type:          model.LoginTypeLogin,
+		IsRevoked:     model.IsRevokedNo,
+		TokenExpires:  &utils.FormatDate{Time: claims.ExpiresAt.Time},
 	}
 	if err := db.Create(testSession).Error; err != nil {
 		_, _ = os.Stderr.WriteString("创建接口测试认证会话失败: " + err.Error() + "\n")

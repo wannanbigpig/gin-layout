@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -642,6 +644,46 @@ func normalizeFileObjectBucket(storageDriver, bucket string) string {
 	return bucket
 }
 
+// localExportBase 兼容旧导出错记默认目录的情况。只在原文件缺失时核验同一可见性目录下的对象，不改写历史记录。
+func localExportBase(db *gorm.DB, file *model.UploadFiles, base, bucket, key string) (string, error) {
+	if file.UploadSource != model.UploadSourceSystem || file.UploadScene != ExportUploadScene ||
+		bucket != bucketForDriver(model.StorageDriverLocal, filestorage.Config{}, file.IsPublic) {
+		return base, nil
+	}
+	recorded, err := resolveUploadDestination(base, key)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(recorded); !errors.Is(err, os.ErrNotExist) {
+		return base, err
+	}
+	settings, err := NewStorageConfigService().getWithDB(true, db)
+	if err != nil {
+		return "", err
+	}
+	local := filestorage.NewLocalDriver(settings.Config.Local, storageBasePath(true), storageBasePath(false))
+	if local.BasePath(bucket) == base {
+		return base, nil
+	}
+	reader, err := local.Open(db.Statement.Context, bucket, key)
+	if errors.Is(err, os.ErrNotExist) {
+		return base, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer reader.Close()
+	// 存储配置可以变更，不能仅凭相同的相对路径读取或删除其他内容。
+	hash := sha256.New()
+	if _, err := io.Copy(hash, reader); err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), file.Hash) {
+		return "", errors.New("legacy local export content does not match its stored SHA-256")
+	}
+	return local.BasePath(bucket), nil
+}
+
 // normalizeFileObjectOwnerUID 将公开对象归入共享范围，私有对象保留所属用户 ID。
 func normalizeFileObjectOwnerUID(ownerUID uint, isPublic uint8) uint {
 	if isPublic == global.Yes {
@@ -737,6 +779,13 @@ func queueFileObjectDeletion(tx *gorm.DB, file *model.UploadFiles, object *model
 	}
 	if deletion.ObjectKey == "" {
 		return 0, nil
+	}
+	if deletion.StorageDriver == model.StorageDriverLocal {
+		base, err := localExportBase(tx, file, deletion.StorageBase, deletion.Bucket, deletion.ObjectKey)
+		if err != nil {
+			return 0, err
+		}
+		deletion.StorageBase = base
 	}
 	err := tx.Create(&deletion).Error
 	return deletion.ID, err
@@ -841,7 +890,12 @@ func (s *FileResourceService) cleanupUnreferencedFileObjectWithDriver(
 		defer cancel()
 		objectKey := firstNonEmpty(object.ObjectKey, object.StoragePath)
 		if objectKey != "" {
-			if err := driver.Delete(cleanupCtx, object.Bucket, objectKey); err != nil {
+			bucket := object.Bucket
+			if object.StorageDriver == model.StorageDriverLocal {
+				// 补偿使用原写入驱动，必须恢复目录选择标记，不能把公开对象按空桶删到私有目录。
+				bucket = bucketForDriver(model.StorageDriverLocal, filestorage.Config{}, object.IsPublic)
+			}
+			if err := driver.Delete(cleanupCtx, bucket, objectKey); err != nil {
 				markErr := tx.Model(&model.UploadFileObject{}).Where("id = ?", object.ID).Updates(map[string]any{
 					"bucket":       object.Bucket,
 					"storage_path": object.StoragePath,

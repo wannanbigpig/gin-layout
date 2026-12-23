@@ -25,7 +25,7 @@ type SysConfigPayload struct {
 	IsVisible      *uint8            `form:"is_visible" json:"is_visible" label:"是否展示" binding:"omitempty,oneof=0 1"`     // 展示标记，0=隐藏，1=显示
 	ManageTab      string            `form:"manage_tab" json:"manage_tab" label:"专属配置Tab" binding:"omitempty,max=60"`     // 管理端专属配置页签标识
 	Status         *uint8            `form:"status" json:"status" label:"状态" binding:"omitempty,oneof=0 1"`               // 状态，0=禁用，1=启用
-	Sort           uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty"`                             // 系统参数列表的默认展示权重，数值越大越靠前
+	Sort           uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty,max=4294967295"`              // 系统参数列表的默认展示权重，数值越大越靠前
 	Remark         string            `form:"remark" json:"remark" label:"备注" binding:"omitempty,max=255"`                 // 管理备注
 }
 

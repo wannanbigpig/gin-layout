@@ -204,9 +204,7 @@ func (s *FileReferenceService) List(params *form.FileReferenceList) (*resources.
 	query := buildFileReferenceListQuery(params)
 	condition, args := query.Build()
 	modelRef := model.NewUploadFileReference()
-	if s.db != nil {
-		modelRef.SetDB(s.db)
-	}
+	modelRef.SetDB(s.db)
 	transformer := resources.NewFileReferenceTransformer()
 	total, rows, err := model.ListPageE(modelRef, params.Page, params.PerPage, condition, args, model.ListOptionalParams{OrderBy: "created_at DESC, id DESC"})
 	if err != nil {
@@ -234,11 +232,8 @@ func buildFileReferenceListQuery(params *form.FileReferenceList) *query_builder.
 	return query
 }
 
-// referenceListFileID 解析文件引用查询的文件 ID，优先使用 file_id，兼容旧参数 id。
+// referenceListFileID 从非空查询参数中解析文件 ID，优先使用 file_id，兼容旧参数 id。
 func referenceListFileID(params *form.FileReferenceList) uint {
-	if params == nil {
-		return 0
-	}
 	if params.FileID > 0 {
 		return params.FileID
 	}

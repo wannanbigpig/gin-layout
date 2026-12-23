@@ -1,14 +1,17 @@
 package taskcenter
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	"github.com/wannanbigpig/gin-layout/internal/pkg/query_builder"
 	"github.com/wannanbigpig/gin-layout/internal/pkg/utils"
 	"github.com/wannanbigpig/gin-layout/internal/resources"
+	baseservice "github.com/wannanbigpig/gin-layout/internal/service"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 	"gorm.io/gorm"
 )
@@ -68,6 +71,25 @@ func TestTaskRunStatsTrendDefaultWindowExcludesOldRows(t *testing.T) {
 	}
 	if trend[0].TotalCount != 3 {
 		t.Fatalf("expected trend to exclude old rows, got total %d", trend[0].TotalCount)
+	}
+}
+
+// TestTaskRunStatsNilQuery 验证摘要和趋势使用相同的默认筛选条件。
+func TestTaskRunStatsNilQuery(t *testing.T) {
+	db := newTaskCenterTestDB(t)
+	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
+	insertTaskRunStat(t, db, "demo:send", time.Now().Add(-time.Hour), 3)
+
+	summary, err := service.TaskRunStats(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trend, err := service.TaskRunStatsTrend(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalCount != 3 || len(trend) != 1 || trend[0].TotalCount != 3 {
+		t.Fatalf("unexpected default stats: summary=%+v trend=%+v", summary, trend)
 	}
 }
 
@@ -175,6 +197,62 @@ func TestTaskRunStatsReturnsMatchingDetailTimeRange(t *testing.T) {
 	}
 }
 
+// TestTaskRunStatsWithoutHourBoundary 验证未选中任何整点时不返回倒置的明细范围。
+func TestTaskRunStatsWithoutHourBoundary(t *testing.T) {
+	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: newTaskCenterTestDB(t)})
+	summary, err := service.TaskRunStats(&form.TaskRunStatsQuery{
+		StartTime: "2026-06-10 10:01:00", EndTime: "2026-06-10 10:50:00",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"detail_start_time", "detail_end_time", "detail_start_at", "detail_end_at"} {
+		if value, ok := fields[key]; !ok || value != nil {
+			t.Errorf("expected null %s, got %v", key, value)
+		}
+	}
+}
+
+// TestTaskRunFinishWindowPrecision 验证完成时间与统计窗口按相同的数据库秒精度对齐，耗时保留毫秒。
+func TestTaskRunFinishWindowPrecision(t *testing.T) {
+	db := newTaskCenterTestDB(t)
+	r := NewRecorderWithDB(db)
+	ctx := t.Context()
+	hour := time.Date(2026, 6, 10, 12, 0, 0, 0, time.Local)
+	for _, delta := range []time.Duration{-650 * time.Millisecond, -350 * time.Millisecond} {
+		run, err := r.Start(ctx, RunStart{TaskCode: "test:precision", SourceID: delta.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		finished := hour.Add(delta)
+		run.StartedAt.Time = finished.Add(-1500 * time.Millisecond)
+		if err := r.Finish(ctx, run, RunFinish{Status: model.TaskRunStatusFailed, FinishedAt: finished}); err != nil {
+			t.Fatal(err)
+		}
+		var stored model.TaskRun
+		if err := db.First(&stored, run.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !stored.FinishedAt.Equal(finished.Round(time.Second)) || stored.DurationMS != 1500 {
+			t.Errorf("finished_at=%v duration=%v", stored.FinishedAt.Time, stored.DurationMS)
+		}
+	}
+	for _, start := range []time.Time{hour.Add(-time.Hour), hour} {
+		var stat model.TaskRunStat
+		if err := db.Where("window_start = ?", start).First(&stat).Error; err != nil || stat.FailedCount != 1 {
+			t.Errorf("window=%s failed=%d err=%v", start, stat.FailedCount, err)
+		}
+	}
+}
+
 // TestListTaskRunsCanFilterByFinishedAt 验证执行记录列表可按完成时间筛选出指定区间内的记录。
 func TestListTaskRunsCanFilterByFinishedAt(t *testing.T) {
 	db := newTaskCenterTestDB(t)
@@ -240,6 +318,33 @@ func TestListTaskRunsFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	}
 }
 
+// TestListTaskRunsInTransaction 验证分页计数与排序查询共享注入事务，回滚后返回空列表。
+func TestListTaskRunsInTransaction(t *testing.T) {
+	db := newTaskCenterTestDB(t)
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	now := time.Now()
+	insertTaskRun(t, tx, 101, 0, "", now)
+	insertTaskRun(t, tx, 102, 0, "", now)
+	params := &form.TaskRunList{
+		Paginate: form.Paginate{Page: 2, PerPage: 1},
+		ListSort: form.ListSort{SortBy: "id", SortOrder: query_builder.SortAscending},
+	}
+	page, err := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: tx}).ListTaskRuns(params)
+	if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+		t.Fatal(rollbackErr)
+	}
+	if err != nil || page.Total != 2 || len(page.Data) != 1 || page.Data[0].(*resources.TaskRunListResources).ID != 102 {
+		t.Fatalf("unexpected transaction page: %+v, err=%v", page, err)
+	}
+	empty, err := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db}).ListTaskRuns(params)
+	if err != nil || empty.Total != 0 || len(empty.Data) != 0 {
+		t.Fatalf("expected empty page after rollback: %+v, err=%v", empty, err)
+	}
+}
+
 // TestTaskRunDetailFillsMissingTriggerAccountFromAdminUser 验证执行详情从管理员记录补全缺失的触发账号。
 func TestTaskRunDetailFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	db := newTaskCenterTestDB(t)
@@ -256,6 +361,16 @@ func TestTaskRunDetailFillsMissingTriggerAccountFromAdminUser(t *testing.T) {
 	}
 	if item.TriggerAccount != "super_admin" {
 		t.Fatalf("expected trigger_account to be filled, got %#v", item)
+	}
+}
+
+// TestTaskRunDetailNotFound 验证主键查询没有匹配记录时返回业务错误。
+func TestTaskRunDetailNotFound(t *testing.T) {
+	service := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: newTaskCenterTestDB(t)})
+	_, err := service.TaskRunDetail(101)
+	var businessErr *e.BusinessError
+	if !errors.As(err, &businessErr) || businessErr.GetCode() != e.NotFound {
+		t.Fatalf("expected NotFound, got %v", err)
 	}
 }
 
@@ -310,6 +425,58 @@ func TestTaskRunDetailExposesLatestRetryRunForRootFailure(t *testing.T) {
 	}
 	if item.RetryCount != 1 || item.LatestRetryRunID != 1709 || item.LatestRetryStatus != model.TaskRunStatusSuccess {
 		t.Fatalf("expected root failure to expose latest retry summary, got %#v", item)
+	}
+}
+
+// TestExportRetryFollowsRecordBinding 验证导出只能从实际关联的运行重试，普通任务不依赖导出记录。
+func TestExportRetryFollowsRecordBinding(t *testing.T) {
+	db := newTaskCenterTestDB(t)
+	if err := db.AutoMigrate(&struct {
+		model.SysExportRecord
+		ID uint `gorm:"primaryKey;autoIncrement"`
+	}{}); err != nil {
+		t.Fatal(err)
+	}
+	insertTaskDefinition(t, db, "export:request-log", model.TaskRecordSuccessAll)
+	insertTaskDefinition(t, db, "test:ordinary", model.TaskRecordSuccessAll)
+	insertTaskRunWithRetry(t, db, taskRunSeed{ID: 166, MaxRetry: 3})
+	insertTaskRunWithRetry(t, db, taskRunSeed{ID: 1709, MaxRetry: 3, RetryOfRunID: 166, RetryRootRunID: 166, RetrySeq: 1})
+	ordinary := &model.TaskRun{TaskCode: "test:ordinary", Kind: model.TaskKindAsync, Status: model.TaskRunStatusFailed}
+	if err := db.Create(ordinary).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	exporter := baseservice.NewExportCenterServiceWithDeps(baseservice.ExportCenterServiceDeps{DB: db})
+	if _, err := exporter.CreateRecord(ctx, baseservice.ExportRecordCreateInput{Scene: model.ExportSceneRequestLog, TaskRunID: 166}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
+	// 旧流程创建重试后才会改绑，改绑失败时仍应允许从原运行重试。
+	detail, err := s.TaskRunDetail(166)
+	if err != nil || !detail.(*resources.TaskRunResources).CanRetry {
+		t.Fatalf("original binding: detail=%+v err=%v", detail, err)
+	}
+	if ok, err := exporter.ReassignTaskRun(ctx, 166, 1709, "export"); err != nil || !ok {
+		t.Fatalf("reassigned=%v err=%v", ok, err)
+	}
+	list, err := s.ListTaskRuns(&form.TaskRunList{Paginate: form.Paginate{Page: 1, PerPage: 10}})
+	if err != nil || len(list.Data) != 3 {
+		t.Fatalf("list=%+v err=%v", list, err)
+	}
+	for _, record := range list.Data {
+		row := record.(*resources.TaskRunListResources)
+		want := row.ID != 166
+		if row.CanRetry != want || (!want && (row.RetryBlockReason == "" || row.LatestRetryRunID != 1709)) {
+			t.Fatalf("retry eligibility: %+v", row)
+		}
+		detail, err := s.TaskRunDetail(row.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := detail.(*resources.TaskRunResources)
+		if item.CanRetry != want || item.RetryBlockReason != row.RetryBlockReason || item.LatestRetryRunID != row.LatestRetryRunID {
+			t.Fatalf("list=%+v detail=%+v", row, item)
+		}
 	}
 }
 

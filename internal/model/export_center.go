@@ -42,6 +42,7 @@ type SysExportRecord struct {
 	ErrorMessage     string            `json:"error_message"`                                              // 错误信息
 	StartedAt        *utils.FormatDate `json:"started_at"`                                                 // 开始时间
 	FinishedAt       *utils.FormatDate `json:"finished_at"`                                                // 结束时间
+	DispatchStatus   string            `gorm:"-" json:"-"`                                                 // 仅供个人导出列表和详情展示，failed=排队时投递耗尽未确认，其他情况为空
 	CanRetry         bool              `gorm:"-" json:"can_retry"`                                         // 当前导出记录是否允许人工重试
 	RetryBlockReason string            `gorm:"-" json:"retry_block_reason"`                                // 阻止本次导出重试的原因
 }

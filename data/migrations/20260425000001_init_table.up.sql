@@ -370,6 +370,12 @@ CREATE TABLE IF NOT EXISTS `admin_login_logs`
     `created_at`         datetime                  DEFAULT NULL COMMENT '记录创建时间',
     `updated_at`         datetime                  DEFAULT NULL COMMENT '最近更新时间',
     `deleted_at`         int unsigned     NOT NULL DEFAULT '0' COMMENT '软删除时间（Unix 秒），0=未删除',
+    `session_id`         char(36)         NOT NULL DEFAULT '' COMMENT '同一设备登录期间跨令牌刷新保持不变的会话 ID，空表示未关联成功会话',
+    `idle_expires_at`    bigint           NOT NULL DEFAULT '0' COMMENT '闲置截止 Unix 秒，0=未记录',
+    `session_expires_at` bigint           NOT NULL DEFAULT '0' COMMENT '首次登录决定的绝对截止 Unix 秒，0=未记录',
+    `access_seconds`     int unsigned     NOT NULL DEFAULT '0' COMMENT '登录时确定的访问令牌及闲置时长（秒）',
+    `refresh_seconds`    int unsigned     NOT NULL DEFAULT '0' COMMENT '登录时确定的刷新令牌时长（秒）',
+    `warning_seconds`    int unsigned     NOT NULL DEFAULT '0' COMMENT '退出前提醒提前量（秒），0=不提醒',
     PRIMARY KEY (`id`),
     KEY `aall_created_at` (`created_at`),
     KEY `aall_deleted_at_created_at` (`deleted_at`, `created_at`),
@@ -378,7 +384,8 @@ CREATE TABLE IF NOT EXISTS `admin_login_logs`
     KEY `aall_uid_deleted_at_is_revoked_login_status_token_expires` (`uid`, `deleted_at`, `is_revoked`, `login_status`, `token_expires`),
     KEY `aall_jwt_id_deleted_at_is_revoked` (`jwt_id`, `deleted_at`, `is_revoked`),
     KEY `idx_refresh_session` (`refresh_token_hash`, `deleted_at`, `is_revoked`, `login_status`),
-    KEY `aall_session_list` (`deleted_at`, `login_status`, `is_revoked`, `created_at`, `id`)
+    KEY `aall_session_list` (`deleted_at`, `login_status`, `is_revoked`, `created_at`, `id`),
+    KEY `aall_uid_session_id` (`uid`, `session_id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_unicode_ci COMMENT ='一次管理员登录或令牌刷新记录，成功签发的会话同时记录撤销状态';
@@ -761,6 +768,28 @@ CREATE TABLE IF NOT EXISTS `task_run_events`
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_unicode_ci COMMENT ='一次任务运行中的一条生命周期或导出结果事件';
 
+CREATE TABLE IF NOT EXISTS `task_outbox`
+(
+    `id`              bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '投递记录主键',
+    `run_id`          bigint unsigned NOT NULL COMMENT '关联的任务运行 ID',
+    `kind`            varchar(16)     NOT NULL COMMENT '投递类型：publish=任务入队，resolved=取消结果通知',
+    `dedupe_key`      varbinary(64)   NOT NULL COMMENT '同一类型内的幂等键，按字节区分',
+    `payload`         mediumtext      NOT NULL COMMENT '执行投递所需的最小快照',
+    `status`          varchar(16)     NOT NULL DEFAULT 'pending' COMMENT '投递状态：pending=待投递或已认领，sent=已确认，failed=重试耗尽，stopped=已停止',
+    `attempts`        int unsigned    NOT NULL DEFAULT 0 COMMENT '已认领次数，0 表示尚未尝试',
+    `next_attempt_at` datetime                 DEFAULT NULL COMMENT '下次允许投递时间，NULL 表示无退避限制',
+    `lease_until`     datetime                 DEFAULT NULL COMMENT '认领截止时间，NULL 表示未被认领',
+    `last_error`      varchar(160)    NOT NULL DEFAULT '' COMMENT '最近一次失败的脱敏原因',
+    `created_at`      datetime                 DEFAULT NULL COMMENT '记录创建时间',
+    `updated_at`      datetime                 DEFAULT NULL COMMENT '最近更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `task_outbox_dedupe` (`kind`, `dedupe_key`),
+    KEY `task_outbox_run` (`run_id`, `kind`, `status`),
+    KEY `task_outbox_due` (`status`, `next_attempt_at`, `id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci COMMENT ='每条记录代表一次任务入队或一个订阅者的取消结果通知';
+
 CREATE TABLE IF NOT EXISTS `cron_task_states`
 (
     `id`               bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '记录主键',
@@ -847,6 +876,7 @@ CREATE TABLE IF NOT EXISTS `file_object_deletions`
     `storage_base` varchar(512) NOT NULL DEFAULT '' COMMENT '待清理对象所用的存储基础位置',
     `bucket` varchar(128) NOT NULL DEFAULT '' COMMENT '待清理对象所在的存储桶',
     `object_key` varchar(512) NOT NULL COMMENT '交给驱动执行删除的对象键',
+    `not_before` datetime DEFAULT NULL COMMENT '最早允许删除对象的时间，NULL 表示可立即删除',
     `created_at` datetime DEFAULT NULL COMMENT '记录创建时间',
     `updated_at` datetime DEFAULT NULL COMMENT '最近更新时间',
     PRIMARY KEY (`id`)
@@ -1267,10 +1297,12 @@ CREATE TABLE IF NOT EXISTS `work_order` (
     version INT UNSIGNED NOT NULL DEFAULT 1 COMMENT '并发控制版本，从 1 开始',
     created_at DATETIME COMMENT '创建时间',
     updated_at DATETIME COMMENT '修改时间',
+    responsible_id INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '当前申请侧责任人 ID，0=沿用原申请人',
     KEY idx_work_order_applicant (applicant_id, id),
     KEY idx_work_order_dept (dept_id, status, id),
     CONSTRAINT fk_work_order_template FOREIGN KEY (template_id) REFERENCES `workflow` (id),
-    CONSTRAINT fk_work_order_version FOREIGN KEY (template_version_id) REFERENCES `workflow_version` (id)
+    CONSTRAINT fk_work_order_version FOREIGN KEY (template_version_id) REFERENCES `workflow_version` (id),
+    KEY idx_work_order_responsible (responsible_id, status, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='一份员工申请及其当前办理进度';
 
 CREATE TABLE IF NOT EXISTS `work_order_step` (
@@ -1298,7 +1330,7 @@ CREATE TABLE IF NOT EXISTS `work_order_event` (
     order_id INT UNSIGNED NOT NULL COMMENT '关联工单 ID',
     step_id INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '关联的节点实例 ID，首次提交可为 0',
     round INT UNSIGNED NOT NULL COMMENT '申请轮次',
-    action VARCHAR(20) NOT NULL COMMENT 'submit=提交，resubmit=重新提交，claim=认领，assign=指派或转派，approve=通过，reject=驳回，return=退回，release=释放失效任职',
+    action VARCHAR(20) NOT NULL COMMENT 'submit=提交，resubmit=重新提交，claim=认领，assign=指派或转派，approve=通过，reject=驳回，return=退回，release=释放失效任职，transfer=移交申请责任',
     actor_id INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '实际操作人 ID，系统事件为 0',
     actor_name VARCHAR(100) NOT NULL DEFAULT '' COMMENT '发生时的操作人名称',
     assignee_id INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '本次动作涉及的经办人 ID，未指定为 0',

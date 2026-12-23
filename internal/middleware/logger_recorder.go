@@ -108,8 +108,11 @@ func (r *responseRecorder) cacheBody(b []byte) {
 	r.truncated = true
 }
 
-// parseResponse 解析响应数据。
+// parseResponse 优先读取统一响应的业务错误码，未记录时从已采集的 JSON 正文解析。
 func parseResponse(c *gin.Context, recorder *responseRecorder) *response.Result {
+	if code := c.GetInt(global.ContextKeyResponseCode); code != 0 {
+		return &response.Result{Code: code}
+	}
 	if recorder == nil || !recorder.captureBody || recorder.body.Len() == 0 {
 		return nil
 	}
@@ -121,9 +124,6 @@ func parseResponse(c *gin.Context, recorder *responseRecorder) *response.Result 
 		return nil
 	}
 
-	if c.Request.Method == http.MethodGet {
-		resp.Data = nil
-	}
 	return &resp
 }
 

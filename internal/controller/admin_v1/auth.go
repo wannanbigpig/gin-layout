@@ -62,7 +62,7 @@ func (api LoginController) Login(c *gin.Context) {
 		api.Err(c, err)
 		return
 	}
-	loginService.SetRefreshCookie(c, result.RefreshToken)
+	loginService.SetRefreshCookie(c, result.RefreshToken, result.RefreshExpiresAt)
 	diff := auditdiff.Marshal(auditdiff.BuildFieldDiff(nil, map[string]any{
 		"action":   "login",
 		"username": params.UserName,
@@ -120,7 +120,7 @@ func (api LoginController) SMSLogin(c *gin.Context) {
 		api.Err(c, err)
 		return
 	}
-	loginService.SetRefreshCookie(c, result.RefreshToken)
+	loginService.SetRefreshCookie(c, result.RefreshToken, result.RefreshExpiresAt)
 	middleware.SetAuditChangeDiffRaw(c, auditdiff.Marshal(auditdiff.BuildFieldDiff(nil, map[string]any{
 		"action":                "login",
 		"authentication_method": "sms",
@@ -168,7 +168,17 @@ func (api LoginController) Refresh(c *gin.Context) {
 		api.Err(c, err)
 		return
 	}
-	loginService.SetRefreshCookie(c, newRefreshToken)
+	loginService.SetRefreshCookie(c, newRefreshToken, result.RefreshExpiresAt)
+	api.Success(c, result)
+}
+
+// Activity 记录当前登录设备的用户操作并返回更新后的截止时间。
+func (api LoginController) Activity(c *gin.Context) {
+	result, err := auth.NewLoginService().RecordActivity(c.Request.Context(), auth.GetAuthPrincipal(c))
+	if err != nil {
+		api.Err(c, err)
+		return
+	}
 	api.Success(c, result)
 }
 

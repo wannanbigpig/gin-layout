@@ -72,6 +72,7 @@ type wsClient struct {
 	userID     uint                     // 此连接绑定的管理员 ID
 	sessionID  string                   // 本连接关联的访问令牌 jti，供按会话下线使用
 	claims     *token.AdminCustomClaims // 连接建立时验证过的访问令牌声明
+	deadline   time.Time                // 下次复核会话的截止时间，由输出协程维护
 	conn       *websocket.Conn          // 当前客户端的实际 WebSocket 连接
 	closeOnce  sync.Once                // 确保连接只执行一次关闭操作
 	outbound   chan any                 // 普通事件发送队列，按进入顺序写入连接
@@ -215,10 +216,15 @@ func ServeWebsocket(w http.ResponseWriter, r *http.Request, claims *token.AdminC
 		userID:    claims.UserID,
 		sessionID: claims.ID,
 		claims:    claims,
+		deadline:  auth.ConnectionDeadline(claims),
 		conn:      conn,
 		outbound:  make(chan any, wsEventQueueSize),
 		done:      make(chan struct{}),
 		snapshot:  make(chan channelSnapshot, 1),
+	}
+	if !client.deadline.After(time.Now()) {
+		client.closeWithCode(auth.SessionControlCodeExpired, "session expired")
+		return nil
 	}
 	if err := defaultHub.register(client); err != nil {
 		closeMsg := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, err.Error())
@@ -459,18 +465,13 @@ func (c *wsClient) UnsubscribeChannel(channel string) {
 	}
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
-	if c.subs != nil {
-		delete(c.subs, channel)
-	}
+	delete(c.subs, channel)
 }
 
 // IsSubscribed 检查客户端是否订阅了指定频道。
 func (c *wsClient) IsSubscribed(channel string) bool {
 	c.subMu.RLock()
 	defer c.subMu.RUnlock()
-	if c.subs == nil {
-		return false
-	}
 	_, ok := c.subs[channel]
 	return ok
 }
@@ -715,6 +716,14 @@ func (c *wsClient) runOutput(h *hub) {
 	ticker := time.NewTicker(realtimePingPeriod)
 	defer ticker.Stop()
 	defer h.unregister(c)
+	// 刷新后的闲置截止可能早于新 JWT 到期，不能等到下一轮周期反查才断开。
+	var deadlineC <-chan time.Time
+	var deadlineTimer *time.Timer
+	if !c.deadline.IsZero() {
+		deadlineTimer = time.NewTimer(time.Until(c.deadline))
+		defer deadlineTimer.Stop()
+		deadlineC = deadlineTimer.C
+	}
 	pings := 0
 	for {
 		select {
@@ -729,6 +738,14 @@ func (c *wsClient) runOutput(h *hub) {
 			if err := c.writeSnapshot(snapshot); err != nil {
 				return
 			}
+			continue
+		case <-deadlineC:
+			c.deadline = auth.ConnectionDeadline(c.claims)
+			if !c.deadline.After(time.Now()) {
+				c.closeWithCode(auth.SessionControlCodeExpired, "session expired")
+				return
+			}
+			deadlineTimer.Reset(time.Until(c.deadline))
 			continue
 		case <-ticker.C:
 		}

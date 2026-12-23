@@ -13,7 +13,7 @@ type menuPayload struct {
 	IsShow          uint8             `form:"is_show" json:"is_show" label:"是否显示" binding:"omitempty,oneof=0 1"`                              // 菜单显示，0=隐藏，1=显示
 	IsAuth          uint8             `form:"is_auth" json:"is_auth" label:"是否需要授权" binding:"omitempty,oneof=0 1"`                            // 菜单授权，0=登录可见，1=需角色授权
 	IsNewWindow     uint8             `form:"is_new_window" json:"is_new_window" label:"新窗口打开" binding:"omitempty,oneof=0 1"`                 // 打开方式，0=当前窗口，1=新窗口
-	Sort            uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty"`                                                // 同级菜单的展示顺序，数值越大越靠前
+	Sort            uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty,max=2147483647"`                                 // 同级菜单的展示顺序，数值越大越靠前
 	Type            uint8             `form:"type" json:"type" label:"菜单类型" binding:"required,oneof=1 2 3"`                                   // 节点类型，1=目录，2=菜单，3=按钮
 	Pid             uint              `form:"pid" json:"pid" label:"上级菜单" binding:"omitempty"`                                                // 上级菜单 ID，0 表示顶级菜单
 	Description     string            `form:"description" json:"description" label:"描述" binding:"omitempty,max=255"`                          // 菜单描述

@@ -125,6 +125,20 @@ func TestHubChannelSubscriberCountOnlyCountsMatchingSubscriptions(t *testing.T) 
 	}
 }
 
+// TestOutputClosesAtSessionDeadline 验证无法继续认证时按时断开连接，无需等待下一次心跳。
+func TestOutputClosesAtSessionDeadline(t *testing.T) {
+	serverConn, clientConn, cleanup := newRealtimeTestPair(t)
+	defer cleanup()
+	client := &wsClient{userID: 7, conn: serverConn, done: make(chan struct{}), deadline: time.Now().Add(10 * time.Millisecond)}
+	h := &hub{clients: map[uint]map[*wsClient]struct{}{7: {client: {}}}, totalConns: 1}
+	go client.runOutput(h)
+	_ = clientConn.SetReadDeadline(time.Now().Add(time.Second))
+	_, _, err := clientConn.ReadMessage()
+	if !websocket.IsCloseError(err, 4001) {
+		t.Fatalf("expected expired session close, got %v", err)
+	}
+}
+
 // TestHandleClientMessageRepliesPongForApplicationPing 验证客户端发送应用层 ping 时收到 pong 消息。
 func TestHandleClientMessageRepliesPongForApplicationPing(t *testing.T) {
 	serverConn, clientConn, cleanup := newRealtimeTestPair(t)

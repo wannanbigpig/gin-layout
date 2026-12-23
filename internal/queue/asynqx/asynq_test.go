@@ -6,12 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/config/autoload"
 	"github.com/wannanbigpig/gin-layout/internal/queue"
+	"github.com/wannanbigpig/gin-layout/internal/taskkit"
 )
 
 func TestAsynqClientsCloseOwnedRedisPools(t *testing.T) {
@@ -162,5 +164,30 @@ func TestNewRedisConnOptReturnsErrorWhenDefaultRedisDisabled(t *testing.T) {
 
 	if _, err := newRedisConnOpt(cfg); err == nil {
 		t.Fatal("expected error when default redis is disabled")
+	}
+}
+
+// TestManagedRedeliveryConflict 区分受管任务重发和普通自定义任务 ID 冲突。
+func TestManagedRedeliveryConflict(t *testing.T) {
+	redisServer := miniredis.RunT(t)
+	cfg := &config.Conf{Queue: autoload.QueueConfig{Enable: true, Namespace: "test", Redis: autoload.QueueRedisConfig{Host: redisServer.Host(), Port: redisServer.Port()}}}
+	client, err := NewPublisher(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.(io.Closer).Close()
+	for _, id := range []string{taskkit.NewTaskID(), "managed:old-manual"} {
+		job := queue.NewJSONJob("report:generate", "default", map[string]int{"id": 1}, queue.WithTaskID(id))
+		if _, err := client.Enqueue(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+		info, err := client.Enqueue(t.Context(), job)
+		if taskkit.Managed(id) {
+			if err != nil || info.ID != id || info.Queue != "default" {
+				t.Fatalf("duplicate managed delivery = %+v, %v", info, err)
+			}
+		} else if !errors.Is(err, asynq.ErrTaskIDConflict) {
+			t.Fatalf("expected original conflict, got %v", err)
+		}
 	}
 }

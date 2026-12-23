@@ -95,9 +95,6 @@ func (s *DeptService) Detail(id uint) (any, error) {
 		}
 		return nil, err
 	}
-	if dept.ID == 0 {
-		return nil, e.NewBusinessError(e.DepartmentNotFound)
-	}
 	return resources.NewDeptTreeTransformer().ToStruct(dept), nil
 }
 
@@ -109,9 +106,6 @@ func (s *DeptService) BindRole(params *form.DeptBindRole) error {
 			return e.NewBusinessError(e.DepartmentNotFound)
 		}
 		return err
-	}
-	if deptModel.ID == 0 {
-		return e.NewBusinessError(e.DepartmentNotFound)
 	}
 
 	roleIds, err := model.VerifyExistingIDs(model.NewRole(), params.RoleIds)

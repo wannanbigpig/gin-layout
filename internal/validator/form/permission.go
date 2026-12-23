@@ -1,10 +1,25 @@
 package form
 
+import "strconv"
+
+// PermissionSort 保留原接口的 int32 上限，最小值为数据库支持的 0。
+type PermissionSort int32
+
+// UnmarshalParam 拒绝空表单值，避免 Gin 将未填内容按显式 0 处理。
+func (s *PermissionSort) UnmarshalParam(raw string) error {
+	value, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil {
+		return err
+	}
+	*s = PermissionSort(value)
+	return nil
+}
+
 // apiBasePayload 接口权限记录的可编辑名称、说明和排序。
 type apiBasePayload struct {
-	Name        string `form:"name" json:"name" binding:"required,max=60"`                 // 权限名称
-	Description string `form:"description" json:"description" binding:"omitempty,max=255"` // 描述
-	Sort        int32  `form:"sort" json:"sort" binding:"required"`                        // 接口权限列表默认按权重降序展示，数值越大越靠前
+	Name        string          `form:"name" json:"name" binding:"required,max=60"`                 // 权限名称
+	Description string          `form:"description" json:"description" binding:"omitempty,max=255"` // 描述
+	Sort        *PermissionSort `form:"sort" json:"sort" binding:"required,gte=0"`                  // 必填，允许 0，权重越大越靠前
 }
 
 // CreatePermission 新建接口权限元数据时提交的路由信息。

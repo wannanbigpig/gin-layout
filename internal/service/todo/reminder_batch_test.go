@@ -184,6 +184,37 @@ func TestReminderDeliveredBatchStillProcessesNewTodoOnNextPage(t *testing.T) {
 	}
 }
 
+// TestReminderZeroLeadWithoutCatchup 验证关闭补偿时到点提醒仍覆盖相邻两次扫描之间的待办。
+func TestReminderZeroLeadWithoutCatchup(t *testing.T) {
+	db := newReminderTestDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	seedReminderUser(t, db, 7, model.AdminUserStatusEnabled)
+	seedReminderUser(t, db, 8, model.AdminUserStatusEnabled)
+	zero := 0
+	if _, err := NewServiceWithDB(db).UpdateReminderPreference(ctx, 7, true, true, &zero); err != nil {
+		t.Fatal(err)
+	}
+	seedReminderTodo(t, db, 7, "due between scans", model.TodoStatusPending, now.Add(30*time.Second))
+	seedReminderTodo(t, db, 7, "outside last minute", model.TodoStatusPending, now.Add(-2*time.Minute))
+	seedReminderTodo(t, db, 8, "positive lead, no catchup", model.TodoStatusPending, now.Add(-10*time.Second))
+	sender := &fakeReminderSMSSender{result: sms.SendResult{State: sms.SendStateAccepted}}
+	for _, offset := range []time.Duration{0, time.Minute, time.Minute + 2*time.Second} {
+		svc := newReminderSMSTestService(db, func() time.Time { return now.Add(offset) }, sender)
+		result, err := svc.Run(ctx, ReminderOptions{LeadTime: MaxReminderLeadMinutes * time.Minute, SMSEnabled: true})
+		if err != nil || (offset == 0 && (result.Handled != 0 || sender.calls != 0)) {
+			t.Fatalf("offset=%s result=%+v err=%v", offset, result, err)
+		}
+	}
+	if sender.calls != 1 {
+		t.Fatalf("expected one SMS, got %d", sender.calls)
+	}
+	var messages []model.SysMessage
+	if err := db.Find(&messages).Error; err != nil || len(messages) != 1 || messages[0].UserID != 7 {
+		t.Fatalf("expected one on-time notification: messages=%+v err=%v", messages, err)
+	}
+}
+
 // TestReminderBatchHonorsZeroAndThirtyDayLeadTimes 验证提前量为零时到期才提醒，设为三十天时包含该边界的待办。
 func TestReminderBatchHonorsZeroAndThirtyDayLeadTimes(t *testing.T) {
 	t.Run("zero only notifies once due", func(t *testing.T) {

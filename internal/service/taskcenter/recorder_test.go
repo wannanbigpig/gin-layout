@@ -299,14 +299,16 @@ func TestRecorderFinishFailureUpdatesCronState(t *testing.T) {
 	if stored.ErrorMessage != "boom" {
 		t.Fatalf("unexpected error message: %s", stored.ErrorMessage)
 	}
-	if stored.FinishedAt == nil || !stored.FinishedAt.Equal(finishedAt) || stored.DurationMS != float64((2*time.Hour).Milliseconds()) {
+	// 写库时间按 DATETIME 的秒精度对齐，实际执行耗时仍为完整的两小时。
+	wantFinish := finishedAt.Round(time.Second)
+	if stored.FinishedAt == nil || !stored.FinishedAt.Equal(wantFinish) || stored.DurationMS != float64((2*time.Hour).Milliseconds()) {
 		t.Fatalf("unexpected completion time or duration: %+v", stored)
 	}
 	var stat model.TaskRunStat
 	if err := db.Where("task_code = ?", run.TaskCode).First(&stat).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !stat.WindowStart.Equal(finishedAt.Truncate(time.Hour)) || stat.FailedCount != 1 {
+	if !stat.WindowStart.Equal(wantFinish.Truncate(time.Hour)) || stat.FailedCount != 1 || stat.DurationTotalMS != stored.DurationMS {
 		t.Fatalf("unexpected failed run statistics: %+v", stat)
 	}
 
@@ -316,6 +318,10 @@ func TestRecorderFinishFailureUpdatesCronState(t *testing.T) {
 	}
 	if state.LastRunID != run.ID || state.LastStatus != model.TaskRunStatusFailed {
 		t.Fatalf("unexpected cron state: %#v", state)
+	}
+	if state.LastFinishedAt == nil || !state.LastFinishedAt.Equal(wantFinish) ||
+		state.LastStatsWindowStart == nil || !state.LastStatsWindowStart.Equal(stat.WindowStart.Time) {
+		t.Fatalf("cron state differs from run and statistics: %+v", state)
 	}
 	if state.LastError != "boom" {
 		t.Fatalf("unexpected cron state error: %s", state.LastError)

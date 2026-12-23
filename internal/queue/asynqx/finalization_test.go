@@ -538,6 +538,45 @@ func TestDeliveryFailureBeforeStartMovesBothRecords(t *testing.T) {
 	}
 }
 
+// TestRetryFailureBeforeStartExcludesPreviousAttempt 验证新投递未登记启动时，终态及统计不计入上一轮执行和退避耗时。
+func TestRetryFailureBeforeStartExcludesPreviousAttempt(t *testing.T) {
+	db := newFinalizationDB(t)
+	ctx := t.Context()
+	r := taskcenter.NewRecorderWithDB(db)
+	run, err := r.Start(ctx, taskcenter.RunStart{TaskCode: jobs.TypeExportRequestLog, SourceID: "before-start", Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 5, 10, 12, 0, 0, 0, time.Local)
+	if err := db.Model(run).UpdateColumn("started_at", start).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := service.NewExportCenterServiceWithDeps(service.ExportCenterServiceDeps{DB: db})
+	if _, err := s.CreateRecord(ctx, service.ExportRecordCreateInput{Scene: model.ExportSceneRequestLog, TaskRunID: run.ID}); err != nil {
+		t.Fatal(err)
+	}
+	first := taskcenter.RunFinish{Status: model.TaskRunStatusRetrying, Error: context.DeadlineExceeded, FinishedAt: start.Add(time.Second)}
+	if err := finishActiveAsynqTask(ctx, db, run.TaskCode, run.SourceID, 1, first); err != nil {
+		t.Fatal(err)
+	}
+	next := taskcenter.RunFinish{Error: context.DeadlineExceeded, FinishedAt: start.Add(30 * time.Minute)}
+	if err := finishActiveAsynqTask(ctx, db, run.TaskCode, run.SourceID, 2, next); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.TaskRun
+	if err := db.First(&stored, run.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var stats model.TaskRunStat
+	if err := db.First(&stats).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != model.TaskRunStatusTimeout || stored.Attempt != 2 || stored.StartedAt != nil || stored.DurationMS != 0 ||
+		stats.TotalCount != 1 || stats.DurationTotalMS != 0 || stats.DurationMaxMS != 0 {
+		t.Fatalf("run=%+v stats=%+v", stored, stats)
+	}
+}
+
 func TestFailureCallbackClosesUnclaimedExport(t *testing.T) {
 	for _, wrapperFinished := range []bool{false, true} {
 		t.Run(map[bool]string{false: "timeout before claim", true: "claim error after wrapper finish"}[wrapperFinished], func(t *testing.T) {

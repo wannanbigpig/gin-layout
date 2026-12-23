@@ -39,7 +39,7 @@ func BoolValue(key string, fallback bool) bool {
 	if err != nil {
 		return fallback
 	}
-	value, err := strconv.ParseBool(item.ConfigValue)
+	value, err := strconv.ParseBool(strings.TrimSpace(item.ConfigValue))
 	if err != nil {
 		return fallback
 	}

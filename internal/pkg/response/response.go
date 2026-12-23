@@ -168,6 +168,9 @@ func (r *Response) json(c *gin.Context) {
 	// 计算请求耗时
 	r.result.Cost = time.Since(c.GetTime(global.ContextKeyRequestStartTime)).String()
 	r.result.RequestId = c.GetString(global.ContextKeyRequestID)
+	if r.result.Code != 0 {
+		c.Set(global.ContextKeyResponseCode, r.result.Code)
+	}
 	c.AbortWithStatusJSON(r.httpCode, r.result)
 }
 
@@ -196,11 +199,7 @@ func FailCodeByKey(c *gin.Context, code int, key string, args ...any) {
 
 // Fail 业务失败响应（便捷方法）
 func Fail(c *gin.Context, code int, message string, data ...any) {
-	if len(data) > 0 && data[0] != nil {
-		Resp().WithData(data[0]).Fail(c, code, message)
-		return
-	}
-	Resp().Fail(c, code, message)
+	Resp().Fail(c, code, message, data...)
 }
 
 // emptyObject 返回统一响应中表示空数据的对象。

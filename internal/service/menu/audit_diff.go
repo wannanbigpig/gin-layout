@@ -182,9 +182,6 @@ func (s *MenuService) snapshotMenuByID(id uint) (map[string]any, error) {
 		}
 		return nil, err
 	}
-	if menuModel.ID == 0 {
-		return nil, e.NewBusinessError(e.MenuNotFound)
-	}
 	titleI18n, err := model.NewMenuI18n().LocaleTitleMapByMenuID(menuModel.ID)
 	if err != nil {
 		return nil, err

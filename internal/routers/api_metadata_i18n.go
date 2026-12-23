@@ -190,6 +190,7 @@ var builtInAPIEnglishTitles = map[string]string{
 	"查看存储敏感信息":          "View Sensitive Storage Information",
 	"标记消息已读":            "Mark Message as Read",
 	"删除个人消息":            "Delete Personal Notification",
+	"上报用户操作":            "Report user activity",
 	"检查 Token":          "Check Token",
 	"测试存储配置":            "Test Storage Configuration",
 	"测试短信发送":            "Test SMS Delivery",
@@ -299,7 +300,8 @@ var builtInAPIEnglishDescriptions = map[string]string{
 	"获取登录验证码":                                 "Get login captcha",
 	"通过 HttpOnly refresh_token Cookie 刷新访问令牌": "Refresh the access token using the HttpOnly refresh_token cookie",
 	"通过一次性 WebSocket ticket 建立认证连接":           "Establish an authenticated connection using a one-time WebSocket ticket",
-	"验证 Token 有效性":                            "Validate the token",
+	"仅人工操作时更新当前会话闲置期限，返回服务端时间和截止时间（Unix 秒）": "Update the idle deadline on user interaction and return server time and deadlines in Unix seconds",
+	"验证 Token 有效性": "Validate the token",
 }
 
 // builtInTitleI18n 为内置 API 标题查找对应的多语言文本。

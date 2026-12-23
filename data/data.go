@@ -44,12 +44,7 @@ func InitData() error {
 		}
 	}
 
-	if len(errs) > 0 {
-		initErr = errors.Join(errs...)
-		return initErr
-	}
-
-	initErr = nil
+	initErr = errors.Join(errs...)
 	return initErr
 }
 
@@ -58,11 +53,7 @@ func Shutdown() error {
 	initMu.Lock()
 	defer initMu.Unlock()
 
-	var firstErr error
-
-	if err := CloseRedis(); err != nil && firstErr == nil {
-		firstErr = err
-	}
+	firstErr := CloseRedis()
 	if err := CloseMysql(); err != nil && firstErr == nil {
 		firstErr = err
 	}

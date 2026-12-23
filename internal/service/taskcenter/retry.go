@@ -27,10 +27,10 @@ const exportManualRetryLimit = 3
 
 // manualRetryLimit 确定手动重试次数上限，导出任务采用专门的上限。
 func manualRetryLimit(run *model.TaskRun) int {
-	if run != nil && IsExportTaskCode(run.TaskCode) {
+	if IsExportTaskCode(run.TaskCode) {
 		return exportManualRetryLimit
 	}
-	if run != nil && run.MaxRetry > 0 {
+	if run.MaxRetry > 0 {
 		return run.MaxRetry
 	}
 	return 1
@@ -38,9 +38,6 @@ func manualRetryLimit(run *model.TaskRun) int {
 
 // retryRootRunID 获取重试链的根运行 ID，首次运行以自身为根。
 func retryRootRunID(run *model.TaskRun) uint {
-	if run == nil {
-		return 0
-	}
 	if run.RetryRootRunID > 0 {
 		return run.RetryRootRunID
 	}
@@ -127,16 +124,6 @@ func loadTaskRetryChainSummaries(ctx context.Context, db *gorm.DB, rootRunIDs []
 	result := make(map[uint]retryChainSummary, len(rootRunIDs))
 	if len(rootRunIDs) == 0 {
 		return result, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if db == nil {
-		var err error
-		db, err = model.GetDB()
-		if err != nil {
-			return result, err
-		}
 	}
 
 	// 按人工重试链汇总最大序号、活动运行数和最近运行。

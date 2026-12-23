@@ -18,7 +18,7 @@ type Role struct {
 	IsSystem                uint8               `json:"is_system" gorm:"column:is_system;type:tinyint unsigned;not null;default:0;comment:是否系统保留对象"`                              // 系统保留标志，0=普通记录，1=系统保留记录
 	Name                    string              `json:"name" gorm:"column:name;type:varchar(60);not null;default:'';comment:角色名称"`                                                // 角色名称
 	Description             string              `json:"description" gorm:"column:description;type:varchar(255);not null;default:'';comment:描述"`                                   // 角色用途说明
-	Sort                    uint                `json:"sort" gorm:"column:sort;type:mediumint unsigned;not null;default:0;comment:排序"`                                            // 角色列表的默认展示权重，数值越大越靠前
+	Sort                    uint                `json:"sort" gorm:"column:sort;type:mediumint;not null;default:0;comment:排序"`                                                     // 角色列表的默认展示权重，数值越大越靠前
 	MenuList                []RoleMenuMap       `json:"menu_list,omitempty" gorm:"foreignkey:role_id;references:id;comment:菜单列表"`                                                 // 角色直接获授权的菜单节点
 	DeptList                []RoleDataScopeDept `json:"dept_list,omitempty" gorm:"foreignkey:role_id;references:id;comment:数据权限部门列表"`                                             // 自定义数据权限允许访问的部门
 	Status                  uint8               `json:"status" gorm:"column:status;type:tinyint unsigned;not null;default:1;comment:是否启用状态,1启用，0禁用"`                              // 状态，0=禁用，1=启用

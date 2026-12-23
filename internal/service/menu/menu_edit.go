@@ -118,9 +118,6 @@ func (s *MenuService) applyMenuMutation(params *menuMutation) (*model.Menu, erro
 			}
 			return nil, err
 		}
-		if menu.ID == 0 {
-			return nil, e.NewBusinessError(e.MenuNotFound)
-		}
 		editContext.originPids = menu.Pids
 		editContext.originPid = menu.Pid
 		editContext.originFullPath = menu.FullPath
@@ -210,9 +207,6 @@ func (s *MenuService) resolveMenuHierarchy(tx *gorm.DB, menu *model.Menu, params
 			return e.NewBusinessError(e.ParentMenuNotExists)
 		}
 		return err
-	}
-	if parentMenu.ID == 0 {
-		return e.NewBusinessError(e.ParentMenuNotExists)
 	}
 	// 父菜单不能是按钮类型
 	if parentMenu.Type == model.BUTTON {

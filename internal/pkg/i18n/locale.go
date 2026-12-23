@@ -2,7 +2,6 @@ package i18n
 
 import (
 	"encoding/json"
-	"sort"
 	"strings"
 )
 
@@ -18,10 +17,6 @@ const (
 // NormalizeLocale 归一化语言标签，仅支持项目当前定义的语言集合。
 func NormalizeLocale(locale string) string {
 	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(locale), "_", "-"))
-	if normalized == "" {
-		return DefaultLocale
-	}
-
 	switch {
 	case strings.HasPrefix(normalized, "zh"):
 		return LocaleZhCN
@@ -34,17 +29,8 @@ func NormalizeLocale(locale string) string {
 
 // ParseAcceptLanguage 从 Accept-Language 请求头中解析语言。
 func ParseAcceptLanguage(headerValue string) string {
-	if strings.TrimSpace(headerValue) == "" {
-		return DefaultLocale
-	}
-
 	for item := range strings.SplitSeq(headerValue, ",") {
-		segment := strings.TrimSpace(item)
-		if segment == "" {
-			continue
-		}
-
-		tag, _, _ := strings.Cut(segment, ";")
+		tag, _, _ := strings.Cut(item, ";")
 		tag = strings.TrimSpace(tag)
 		if tag == "" {
 			continue
@@ -79,10 +65,6 @@ func ParseLocaleMap(raw string) map[string]string {
 
 // MarshalLocaleMap 将多语言 map 序列化为 JSON 字符串。
 func MarshalLocaleMap(data map[string]string) string {
-	if len(data) == 0 {
-		return ""
-	}
-
 	normalized := make(map[string]string, len(data))
 	for key, value := range data {
 		trimmedValue := strings.TrimSpace(value)
@@ -105,27 +87,15 @@ func MarshalLocaleMap(data map[string]string) string {
 // ResolveLocalizedText 根据请求语言从多语言文案中解析最终展示文本。
 func ResolveLocalizedText(defaultText string, i18nRaw string, locale string) string {
 	translations := ParseLocaleMap(i18nRaw)
-	if len(translations) > 0 {
-		if text := strings.TrimSpace(translations[NormalizeLocale(locale)]); text != "" {
-			return text
-		}
-		if text := strings.TrimSpace(translations[LocaleZhCN]); text != "" {
-			return text
-		}
-		if text := strings.TrimSpace(translations[LocaleEnUS]); text != "" {
-			return text
-		}
-
-		keys := make([]string, 0, len(translations))
-		for key := range translations {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if text := strings.TrimSpace(translations[key]); text != "" {
-				return text
-			}
-		}
+	// ParseLocaleMap 已去除空白，并将所有键归一为项目支持的两种语言。
+	if text := translations[NormalizeLocale(locale)]; text != "" {
+		return text
+	}
+	if text := translations[LocaleZhCN]; text != "" {
+		return text
+	}
+	if text := translations[LocaleEnUS]; text != "" {
+		return text
 	}
 
 	return strings.TrimSpace(defaultText)
@@ -150,15 +120,16 @@ func MergeLocaleJSON(existingRaw string, incoming map[string]string, locale stri
 		}
 	}
 
-	defaultTitle := strings.TrimSpace(next[LocaleZhCN])
+	raw := MarshalLocaleMap(next)
+	defaultTitle := next[LocaleZhCN]
 	if defaultTitle == "" {
-		defaultTitle = strings.TrimSpace(trimmedFallback)
+		defaultTitle = trimmedFallback
 	}
 	if defaultTitle == "" {
-		defaultTitle = ResolveLocalizedText("", MarshalLocaleMap(next), normalizedLocale)
+		defaultTitle = ResolveLocalizedText("", raw, normalizedLocale)
 	}
 
-	return MarshalLocaleMap(next), defaultTitle
+	return raw, defaultTitle
 }
 
 // ToErrorLanguage 将请求语言转换为错误文案模块使用的语言代码。

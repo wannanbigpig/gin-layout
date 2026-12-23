@@ -56,6 +56,14 @@ func TestDisabledExportRejectsNewSubmissionAndKeepsQueuedRun(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	}
 	setStatus(model.TaskStatusEnabled)
+	// 模拟启用导出队列的部署，消息由当前用例的发布器接收。
+	t.Cleanup(config.UpdateConfigForTesting(func(cfg *config.Conf) {
+		cfg.Queue.Enable = true
+		if cfg.Queue.Queues == nil {
+			cfg.Queue.Queues = map[string]int{}
+		}
+		cfg.Queue.Queues[jobs.ExportQueueName] = 1
+	}))
 	publisher := &exportTestPublisher{}
 	t.Cleanup(queue.SetPublisherForTesting(publisher))
 	folder := createRestoreTestFolder(t, db, uniqueTestName("export-stop"), uniqueTestName("export-stop"), 0, false)
@@ -69,6 +77,7 @@ func TestDisabledExportRejectsNewSubmissionAndKeepsQueuedRun(t *testing.T) {
 	publicID := decodeResult(t, resp).Data.(map[string]any)["public_id"]
 	require.NoError(t, db.Where("public_id = ?", publicID).Take(&record).Error)
 	t.Cleanup(func() {
+		assert.NoError(t, db.Where("run_id = ?", record.TaskRunID).Delete(&model.TaskOutbox{}).Error)
 		assert.NoError(t, db.Delete(&record).Error)
 		assert.NoError(t, db.Where("run_id = ?", record.TaskRunID).Delete(&model.TaskRunEvent{}).Error)
 		assert.NoError(t, db.Delete(&model.TaskRun{}, record.TaskRunID).Error)
@@ -76,6 +85,9 @@ func TestDisabledExportRejectsNewSubmissionAndKeepsQueuedRun(t *testing.T) {
 	var pending model.TaskRun
 	require.NoError(t, db.Take(&pending, record.TaskRunID).Error)
 	require.Equal(t, model.TaskRunStatusPending, pending.Status)
+	var delivery model.TaskOutbox
+	require.NoError(t, db.Where("run_id = ?", record.TaskRunID).Take(&delivery).Error)
+	require.Equal(t, "sent", delivery.Status)
 
 	setStatus(model.TaskStatusDisabled)
 	resp = postRequest(route, &body)

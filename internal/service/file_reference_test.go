@@ -6,10 +6,27 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
+	"github.com/wannanbigpig/gin-layout/internal/resources"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
+
+func TestFileDetailDistinguishesNoReferencesFromQueryFailure(t *testing.T) {
+	db := newFileResourceSQLiteDB(t)
+	file := model.UploadFiles{OriginName: "report.csv"}
+	require.NoError(t, db.Create(&file).Error)
+	svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
+	detail, err := svc.Detail(file.ID)
+	require.NoError(t, err)
+	require.Empty(t, detail.(*resources.FileResourceResources).References)
+	require.NoError(t, db.Migrator().DropTable(&model.UploadFileReference{}))
+	detail, err = svc.Detail(file.ID)
+	require.ErrorContains(t, err, "upload_file_references")
+	require.Nil(t, detail)
+}
 
 // TestExtractFileUUID 验证从相对路径和完整 URL 提取文件 UUID，无效 UUID 返回空字符串。
 func TestExtractFileUUID(t *testing.T) {

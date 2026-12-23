@@ -19,7 +19,7 @@ type SysDictTypeList struct {
 type SysDictTypePayload struct {
 	TypeNameI18n map[string]string `form:"type_name_i18n" json:"type_name_i18n" label:"字典类型名称多语言" binding:"required"` // 以语言标签为键的字典类型名称，更新时只写入提交的语言
 	Status       *uint8            `form:"status" json:"status" label:"状态" binding:"omitempty,oneof=0 1"`             // 状态，0=禁用，1=启用
-	Sort         uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty"`                           // 字典列表的默认展示权重，数值越大越靠前
+	Sort         uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty,max=4294967295"`            // 字典列表的默认展示权重，数值越大越靠前
 	Remark       string            `form:"remark" json:"remark" label:"备注" binding:"omitempty,max=255"`               // 管理备注
 }
 
@@ -104,7 +104,7 @@ type SysDictItemPayload struct {
 	TagType   string            `form:"tag_type" json:"tag_type" label:"标签类型" binding:"omitempty,max=30"`        // 前端渲染字典项时使用的标签样式名
 	IsDefault *uint8            `form:"is_default" json:"is_default" label:"是否默认" binding:"omitempty,oneof=0 1"` // 默认选项，0=否，1=是
 	Status    *uint8            `form:"status" json:"status" label:"状态" binding:"omitempty,oneof=0 1"`           // 状态，0=禁用，1=启用
-	Sort      uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty"`                         // 字典列表的默认展示权重，数值越大越靠前
+	Sort      uint              `form:"sort" json:"sort" label:"排序" binding:"omitempty,max=4294967295"`          // 字典列表的默认展示权重，数值越大越靠前
 	Remark    string            `form:"remark" json:"remark" label:"备注" binding:"omitempty,max=255"`             // 管理备注
 }
 

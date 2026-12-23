@@ -210,10 +210,7 @@ func buildCasbinPolicyRows(subject string, policy [][]string) []casbinPolicyRule
 		if len(item) == 0 {
 			continue
 		}
-		row := casbinPolicyRule{Ptype: "p", V0: subject}
-		if len(item) > 0 {
-			row.V1 = item[0]
-		}
+		row := casbinPolicyRule{Ptype: "p", V0: subject, V1: item[0]}
 		if len(item) > 1 {
 			row.V2 = item[1]
 		}

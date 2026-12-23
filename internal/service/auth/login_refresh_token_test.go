@@ -49,15 +49,21 @@ func TestRefreshByTokenRotatesRefreshToken(t *testing.T) {
 		Status:                  model.AdminUserStatusEnabled,
 		IsSuperAdmin:            global.Yes,
 	}
-	claims := service.newAdminCustomClaims(user)
+	claims, window, err := service.startSession(user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	accessToken, err := service.generateAccessToken(claims)
 	if err != nil {
 		t.Fatalf("generate access token failed: %v", err)
 	}
-	loginLog, refreshToken, err := service.issueRefreshToken(user, claims, accessToken, LoginLogInfo{IP: "127.0.0.1"}, model.LoginTypeLogin)
+	loginLog, refreshToken, err := service.issueRefreshToken(user, claims, window, accessToken, LoginLogInfo{IP: "127.0.0.1"}, model.LoginTypeLogin)
 	if err != nil {
 		t.Fatalf("issue refresh token failed: %v", err)
 	}
+	// 模拟签发一段时间后刷新，防止把刷新当作用户操作。
+	window.IdleExpiresAt -= 600
+	loginLog.SessionWindow = window
 	loginLog.SetDB(db)
 	if err := loginLog.Create(); err != nil {
 		t.Fatalf("create login log failed: %v", err)
@@ -69,6 +75,9 @@ func TestRefreshByTokenRotatesRefreshToken(t *testing.T) {
 	}
 	if result == nil || result.AccessToken == "" || result.TokenType != tokenTypeBearer || result.ExpiresAt == 0 {
 		t.Fatalf("unexpected token response: %#v", result)
+	}
+	if result.Session.SessionWindow != window || result.Session.SessionID != loginLog.SessionID || window.AccessSeconds != 7200 || window.RefreshSeconds != 86400 || window.WarningSeconds != 180 || window.SessionExpiresAt-claims.IssuedAt.Unix() != 259200 {
+		t.Fatalf("refresh changed session limits: %+v", result.Session)
 	}
 	if result.PreviousSessionID != claims.ID {
 		t.Fatalf("expected previous session %s, got %s", claims.ID, result.PreviousSessionID)
@@ -122,12 +131,15 @@ func TestRefreshByTokenRejectsDisabledUser(t *testing.T) {
 		Username:                "admin",
 		Status:                  model.AdminUserStatusEnabled,
 	}
-	claims := service.newAdminCustomClaims(user)
+	claims, window, err := service.startSession(user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	accessToken, err := service.generateAccessToken(claims)
 	if err != nil {
 		t.Fatalf("generate access token failed: %v", err)
 	}
-	loginLog, refreshToken, err := service.issueRefreshToken(user, claims, accessToken, LoginLogInfo{}, model.LoginTypeLogin)
+	loginLog, refreshToken, err := service.issueRefreshToken(user, claims, window, accessToken, LoginLogInfo{}, model.LoginTypeLogin)
 	if err != nil {
 		t.Fatalf("issue refresh token failed: %v", err)
 	}
@@ -209,12 +221,15 @@ func TestRefreshByTokenOnlyOneUseSucceedsWithSQLite(t *testing.T) {
 		Status:                  model.AdminUserStatusEnabled,
 		IsSuperAdmin:            global.Yes,
 	}
-	claims := service.newAdminCustomClaims(user)
+	claims, window, err := service.startSession(user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	accessToken, err := service.generateAccessToken(claims)
 	if err != nil {
 		t.Fatalf("generate access token failed: %v", err)
 	}
-	loginLog, refreshToken, err := service.issueRefreshToken(user, claims, accessToken, LoginLogInfo{}, model.LoginTypeLogin)
+	loginLog, refreshToken, err := service.issueRefreshToken(user, claims, window, accessToken, LoginLogInfo{}, model.LoginTypeLogin)
 	if err != nil {
 		t.Fatalf("issue refresh token failed: %v", err)
 	}
@@ -230,6 +245,39 @@ func TestRefreshByTokenOnlyOneUseSucceedsWithSQLite(t *testing.T) {
 		if _, _, err := service.RefreshByToken(refreshToken, LoginLogInfo{}); err == nil {
 			t.Fatalf("expected refresh attempt %d to reject the consumed token", attempt)
 		}
+	}
+}
+
+func TestRefreshCannotExtendIdleOrAbsoluteLimit(t *testing.T) {
+	restore := config.UpdateConfigForTesting(func(cfg *config.Conf) { cfg.Jwt.SecretKey = testkit.SecretKey("session-window") })
+	defer restore()
+	db := newRefreshTokenTestDB(t)
+	insertRefreshTestUser(t, db, model.AdminUserStatusEnabled)
+	s := NewLoginServiceWithDeps(LoginServiceDeps{LoginLogDB: db})
+	user := &model.AdminUser{ContainsDeleteBaseModel: model.ContainsDeleteBaseModel{BaseModel: model.BaseModel{ID: 1}}, Username: "admin"}
+	for _, field := range []string{"idle_expires_at", "session_expires_at"} {
+		t.Run(field, func(t *testing.T) {
+			claims, w, err := s.startSession(user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, refresh, err := s.issueRefreshToken(user, claims, w, "", LoginLogInfo{}, model.LoginTypeLogin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(row).UpdateColumn(field, time.Now().Unix()).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.RefreshByToken(refresh, LoginLogInfo{}); err == nil {
+				t.Fatal("expired session was refreshed")
+			}
+			if revoked, err := s.isTokenRevokedInLog(claims.ID); err != nil || !revoked {
+				t.Fatalf("expired session still accepted: %v", err)
+			}
+		})
 	}
 }
 
@@ -262,6 +310,11 @@ func newRefreshTokenTestDB(t *testing.T) *gorm.DB {
 		username text,
 		jwt_id text,
 		session_id text not null default '',
+        idle_expires_at integer not null default 0,
+        session_expires_at integer not null default 0,
+        access_seconds integer not null default 0,
+        refresh_seconds integer not null default 0,
+        warning_seconds integer not null default 0,
 		access_token text,
 		refresh_token text,
 		token_hash text,

@@ -32,6 +32,16 @@ func TestBoolValueFromCache(t *testing.T) {
 	}
 }
 
+// TestBoolValueWithWhitespace 验证读取布尔值时与写入校验一样忽略首尾空白。
+func TestBoolValueWithWhitespace(t *testing.T) {
+	t.Cleanup(setRuntimeCacheForTest([]model.SysConfig{
+		{ConfigKey: TodoReminderEnabledConfigKey, ConfigValue: " false\n", Status: 1},
+	}))
+	if BoolValue(TodoReminderEnabledConfigKey, true) {
+		t.Fatal("disabled reminders must not fall back to enabled")
+	}
+}
+
 // TestIntValueFromCache 验证从缓存读取的整数字符串会转换为整数。
 func TestIntValueFromCache(t *testing.T) {
 	restore := setRuntimeCacheForTest([]model.SysConfig{

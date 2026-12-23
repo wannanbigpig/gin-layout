@@ -13,6 +13,8 @@ const (
 	ContextKeyLocale = "locale"
 	// ContextKeyRequestID 标识本次请求，供日志和响应关联。
 	ContextKeyRequestID = "requestId"
+	// ContextKeyResponseCode 记录统一响应的业务错误码，供不采集正文的请求审计使用。
+	ContextKeyResponseCode = "responseCode"
 	// ContextKeyRequestStartTime 记录请求起始时间，供计算耗时。
 	ContextKeyRequestStartTime = "requestStartTime"
 	// ContextKeyAuditChangeDiff 在请求与审计写入之间传递业务变更差异。

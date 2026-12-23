@@ -94,13 +94,8 @@ func (tr TreeResource[T, R]) BuildTree(data []T, pidFn func(T) uint, idFn func(T
 
 	var build func(uint) []R
 	build = func(parentID uint) []R {
-		children, ok := parentMap[parentID]
-		if !ok {
-			return nil
-		}
-
 		var tree []R
-		for _, v := range children {
+		for _, v := range parentMap[parentID] {
 			resource := tr.ToStruct(v)
 			resource.SetChildren(build(idFn(v)))
 			tree = append(tree, resource)

@@ -51,9 +51,6 @@ func (s *MenuService) Delete(id uint) error {
 		}
 		return err
 	}
-	if menu.ID == 0 {
-		return e.NewBusinessError(e.MenuNotFound)
-	}
 	if menu.ChildrenNum > 0 {
 		return e.NewBusinessError(e.MenuHasChildren)
 	}
@@ -126,9 +123,6 @@ func (s *MenuService) Detail(id uint, _ string) (any, error) {
 		}
 		return nil, err
 	}
-	if menu.ID == 0 {
-		return nil, e.NewBusinessError(e.MenuNotFound)
-	}
 	titleI18n, err := model.NewMenuI18n().LocaleTitleMapByMenuID(menu.ID)
 	if err != nil {
 		return nil, err
@@ -153,13 +147,7 @@ func (s *MenuService) buildListCondition(params *form.ListMenu, includeStatus bo
 func (s *MenuService) loadLocalizedTitles(menus []*model.Menu, locale string) (map[uint]string, error) {
 	menuIDs := make([]uint, 0, len(menus))
 	for _, menu := range menus {
-		if menu == nil {
-			continue
-		}
 		menuIDs = append(menuIDs, menu.ID)
-	}
-	if len(menuIDs) == 0 {
-		return map[uint]string{}, nil
 	}
 	return model.NewMenuI18n().LocalizedTitleMapByMenuIDs(menuIDs, menuLocalePriority(locale))
 }

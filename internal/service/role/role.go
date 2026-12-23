@@ -107,9 +107,6 @@ func (s *RoleService) Delete(id uint) error {
 		}
 		return err
 	}
-	if role.ID == 0 {
-		return e.NewBusinessError(e.RoleNotFound)
-	}
 	return s.executeDeleteTransaction(role, id)
 }
 
@@ -121,9 +118,6 @@ func (s *RoleService) Detail(id uint) (any, error) {
 			return nil, e.NewBusinessError(e.RoleNotFound)
 		}
 		return nil, err
-	}
-	if role.ID == 0 {
-		return nil, e.NewBusinessError(e.RoleNotFound)
 	}
 	resource := resources.NewRoleTransformer().ToStruct(role)
 	menuIDs, err := access.NewRoleMenuAssignmentService().NormalizeMenuIDs(resource.MenuList)
@@ -143,9 +137,6 @@ func (s *RoleService) GetRoleMenus(roleId uint) ([]string, error) {
 			return nil, e.NewBusinessError(e.RoleNotFound)
 		}
 		return nil, err
-	}
-	if role.ID == 0 {
-		return nil, e.NewBusinessError(e.RoleNotFound)
 	}
 
 	menuIDs, err := access.NewUserPermissionSyncService().RoleMenuIDs([]uint{roleId})

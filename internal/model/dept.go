@@ -16,7 +16,7 @@ type Department struct {
 	Name                    string        `json:"name" gorm:"column:name;type:varchar(60);not null;default:'';comment:部门名称"`                   // 部门名称
 	Description             string        `json:"description" gorm:"column:description;type:varchar(255);not null;default:'';comment:描述"`      // 部门职能说明
 	Level                   uint8         `json:"level" gorm:"column:level;type:tinyint unsigned;not null;default:1;comment:层级"`               // 部门在组织树中的层级，顶级部门为 1
-	Sort                    uint          `json:"sort" gorm:"column:sort;type:mediumint unsigned;not null;default:0;comment:排序"`               // 同级部门的展示顺序，数值越大越靠前
+	Sort                    uint          `json:"sort" gorm:"column:sort;type:int;size:32;not null;default:0;comment:排序"`                      // 同级部门的展示顺序，数值越大越靠前
 	ChildrenNum             uint          `json:"children_num" gorm:"column:children_num;type:int unsigned;not null;default:0;comment:子集数量"`   // 直属子节点数量
 	UserNumber              uint          `json:"user_number" gorm:"column:user_number;type:int unsigned;not null;default:0;comment:用户数量"`     // 直接归属该部门的管理员人数
 	RoleList                []DeptRoleMap `json:"role_list" gorm:"foreignKey:dept_id;references:id"`                                           // 部门直接绑定的角色关系

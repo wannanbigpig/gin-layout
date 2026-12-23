@@ -35,9 +35,6 @@ func RecordDailyRequestStatContext(ctx context.Context, snapshot *AuditLogSnapsh
 
 // recordDailyRequestStat 将本次 HTTP 请求的状态与耗时汇入当天的请求统计。
 func recordDailyRequestStat(db *gorm.DB, snapshot *AuditLogSnapshot, now time.Time) error {
-	if db == nil || snapshot == nil || snapshot.RequestID == "" {
-		return nil
-	}
 	if snapshot.RequestKind != model.RequestKindHTTP {
 		return nil
 	}
@@ -60,7 +57,7 @@ func recordDailyRequestStat(db *gorm.DB, snapshot *AuditLogSnapshot, now time.Ti
 		Date:                   statDate,
 		TotalRequests:          1,
 		ErrorRequests:          errorRequestIncrement(snapshot),
-		TotalDurationMs:        uint64(durationMs),
+		TotalDurationMs:        durationMs,
 		HttpStatusDistribution: marshalCountMap(httpStatusDistribution),
 		BizStatusDistribution:  marshalCountMap(bizStatusDistribution),
 		CreatedAt:              now,
@@ -90,9 +87,6 @@ func recordDailyRequestStat(db *gorm.DB, snapshot *AuditLogSnapshot, now time.Ti
 
 // assignDurationBucket 按耗时选择统计区间，标记本次请求所属的耗时桶。
 func assignDurationBucket(stat *model.DailyRequestStats, durationMs uint64) {
-	if stat == nil {
-		return
-	}
 	switch {
 	case durationMs < 100:
 		stat.DurationLt100ms = 1
@@ -109,9 +103,6 @@ func assignDurationBucket(stat *model.DailyRequestStats, durationMs uint64) {
 
 // errorRequestIncrement 根据业务操作结果和 HTTP 响应状态计算错误请求计数的增量。
 func errorRequestIncrement(snapshot *AuditLogSnapshot) uint64 {
-	if snapshot == nil {
-		return 0
-	}
 	if snapshot.OperationStatus != 0 || snapshot.ResponseStatus >= http.StatusBadRequest {
 		return 1
 	}
@@ -132,19 +123,13 @@ func marshalCountMap(values map[string]uint64) string {
 
 // mergeDistributionExpr 生成按状态码累加 JSON 分布计数的数据库表达式，状态码为零时保留原值。
 func mergeDistributionExpr(db *gorm.DB, column string, status int) any {
-	if status == 0 {
+	if status == 0 || db.Dialector.Name() != "mysql" {
 		return gorm.Expr(column)
 	}
-	key := strconv.Itoa(status)
-	switch {
-	case db != nil && db.Dialector != nil && db.Dialector.Name() == "mysql":
-		jsonPath := "$.\"" + key + "\""
-		return gorm.Expr(
-			"JSON_SET(COALESCE(NULLIF("+column+", ''), '{}'), ?, COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(NULLIF("+column+", ''), '{}'), ?)) AS UNSIGNED), 0) + 1)",
-			jsonPath,
-			jsonPath,
-		)
-	default:
-		return gorm.Expr(column)
-	}
+	jsonPath := "$.\"" + strconv.Itoa(status) + "\""
+	return gorm.Expr(
+		"JSON_SET(COALESCE(NULLIF("+column+", ''), '{}'), ?, COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(NULLIF("+column+", ''), '{}'), ?)) AS UNSIGNED), 0) + 1)",
+		jsonPath,
+		jsonPath,
+	)
 }

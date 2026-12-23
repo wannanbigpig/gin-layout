@@ -12,9 +12,19 @@ const query = (name, type, required, description, example, queryEncoding) => ({
   ...(queryEncoding && { queryEncoding })
 })
 const body = (name, type, required, description, example) => parameter(name, 'Body', type, required, description, example)
+const sortBody = (max, required = false) => body('sort', 'integer', required, '排序值，0 至 ' + max + '，越大越靠前', 100)
 const path = (name, type, required, description, example) => parameter(name, 'Path', type, required, description, example)
 const header = (name, type, required, description, example) => parameter(name, 'Header', type, required, description, example)
 
+const sessionTiming = {
+  session_id: 'fc7d04ea-85b3-45f1-a533-98dd1db13bc0',
+  server_time: 1790805600,
+  idle_expires_at: 1790812800,
+  session_expires_at: 1791064800,
+  access_seconds: 7200,
+  refresh_seconds: 86400,
+  warning_seconds: 180
+}
 const paginate = [
   query('page', 'integer', false, '页码，从 1 开始', 1),
   query('per_page', 'integer', false, '每页条数，最大 200', 10)
@@ -42,7 +52,18 @@ const collection = (item, extra = {}) => success({ total: 1, per_page: 10, curre
 const dictValueDescription = '内置数字字典填写整数，自定义字典和 HTTP 方法填写文本'
 const apiAuthModeDescription = '接口鉴权，0=不校验访问令牌（端点可另验刷新 Cookie 或 WebSocket 票据），1=仅校验访问令牌，2=校验访问令牌及接口权限'
 const runStatusDescription = '运行状态，1=等待，2=执行中，3=成功，4=失败，5=取消，6=等待重试，7=超时，8=中断'
+const exportDeliveryDescription = '仅当导出仍在等待（status=1）且自动投递次数耗尽时，返回 dispatch_status=failed，表示投递未确认。请提供 public_id 联系管理员核对，避免重复提交。'
+const taskStatsQuery = [
+  query('task_code', 'string', false, '任务编码', 'cron:file-access-flush'),
+  query('kind', 'integer', false, '任务类型，1=异步，2=定时', 2),
+  query('source', 'integer', false, '任务来源，1=队列，2=定时调度，3=手动触发', 3),
+  ...taskDateRange
+]
+const taskDeliveryDescription = 'status 表示执行结果。can_cancel 表示任务中心可否申请取消或重发信号，操作还需 task:cancel 权限。受限原因见 cancel_block_reason。dispatch_status 表示队列投递，pending=待投递，sent=已入队，failed=投递未确认（已耗尽自动尝试次数），stopped=已停止投递。cancel_sync_status 表示取消结果通知，pending=待同步，sent=已同步，failed=同步失败。无对应投递记录时省略该状态。示例中的任务在协作取消期间先执行成功，最终结果仍待通知。'
 const fileTypeDescription = '文件类别，1=图片，2=PDF，3=Word，4=Excel，5=PPT，6=压缩包，7=文本，8=音频，9=视频，10=其他'
+
+const dashboardLogin = { last_login: '2026-09-16 09:12:00', last_ip: '127.0.0.1' }
+const dashboardStorage = { total_count: 10, total_size_bytes: 524288, by_type: [{ file_type: 1, count: 10, size_bytes: 524288 }] }
 
 const samples = {
   admin: { id: 10000, username: 'zhangsan', nickname: '张三', phone_number: '138****8000', email: 'z***@example.com', status: 1, status_name: '启用', dept_id: 0, departments: [{ id: 3, name: '运营部', pid: 1 }], role_list: [], created_at: '2026-09-16 10:20:30' },
@@ -72,11 +93,19 @@ const samples = {
   requestLog: { id: 31, request_id: 'req_01J8ABCD', method: 'POST', request_kind: 1, execution_time_scope: 1, base_url: '/admin/v1/product/update', operation_name: '更新产品', operator_account: 'zhangsan', operation_status: 0, is_high_risk: 0, execution_time_us: 23840, created_at: '2026-09-16 10:20:30' },
   loginLog: { id: 18, username: 'zhangsan', ip: '127.0.0.1', os: 'macOS', browser: 'Chrome', login_status: 1, login_status_name: '成功', is_revoked: 1, revoked_code: 6, revoked_code_name: '本人变更登录凭据（密码或手机号）', created_at: '2026-09-16 10:20:30' },
   task: { id: 4, code: 'cron:file-access-flush', name: '文件访问时间回写', kind: 2, record_success_mode: 3, status: 1, allow_manual: 1, allow_retry: 0, cron_spec: '0 * * * * *' },
-  taskRun: { id: 42, task_code: 'cron:file-access-flush', kind: 2, source: 3, status: 3, detail_record_mode: 3, started_at: '2026-09-16 10:20:30', finished_at: '2026-09-16 10:20:31', cancel_requested_at: null, duration_ms: 862 },
+  businessTask: { id: 9, code: 'report:preview', name: '生成报表预览', kind: 1, queue: 'default', record_success_mode: 1, status: 1, allow_manual: 0, allow_retry: 1, business_submit_only: true },
+  taskRun: {
+    id: 42, task_code: 'report:preview', kind: 1, source: 1, source_id: 'managed:ac49c8d6-cfd2-4377-a8af-485e7be70e95', queue: 'default', status: 3, detail_record_mode: 3,
+    can_cancel: false, cancel_block_reason: '任务已完成或状态已变化，无法取消', dispatch_status: 'sent', cancel_sync_status: 'pending',
+    started_at: '2026-09-06 10:20:30', finished_at: '2026-09-06 10:20:35', cancel_requested_at: '2026-09-06 10:20:34', duration_ms: 5000
+  },
   cronState: { task_code: 'cron:file-access-flush', last_status: 3, last_sync_status: 3, last_run_at: '2026-09-16 03:00:00', next_run_at: '2026-09-17 03:00:00' }
 }
 
 const adminListParams = [...sortedPage('id', 'username', 'nickname', 'created_at', 'updated_at'), query('username', 'string', false, '登录账号', 'zhangsan'), query('nickname', 'string', false, '昵称', '张三'), query('status', 'integer', false, '状态：0=禁用，1=启用', 1), query('dept_id', 'integer', false, '部门 ID', 1)]
+
+const menuNode = { id: 10, name: 'Product', path: '/business/product', component_key: 'product:index', pid: 0, type: 2, status: 1, is_show: 1, is_auth: 1 }
+const menuTitles = { 'zh-CN': '产品管理', 'en-US': 'Products' }
 
 const families = [
   {
@@ -94,22 +123,20 @@ const families = [
       query('is_auth', 'integer', false, apiAuthModeDescription, 2),
       query('is_effective', 'integer', false, '接口是否有效：0=否，1=是', 1)
     ],
-    create: [body('name', 'string', true, '接口名称', '产品列表'), body('description', 'string', false, '接口说明', '查询产品分页列表'), body('sort', 'integer', true, '排序值', 100)]
+    create: [body('name', 'string', true, '接口名称', '产品列表'), body('description', 'string', false, '接口说明', '查询产品分页列表'), sortBody(2147483647, true)]
   },
   {
-    prefix: '/admin/v1/menu/', sample: samples.menu,
-    list: [...paginate, query('keyword', 'string', false, '标题、名称或编码关键词', '产品'), query('is_auth', 'integer', false, '是否鉴权：0=否，1=是', 1), query('status', 'integer', false, '状态：0=禁用，1=启用', 1)],
-    create: [body('title_i18n', 'object', true, '多语言标题', { 'zh-CN': '产品管理', 'en-US': 'Products' }), body('type', 'integer', true, '菜单类型：1=目录，2=菜单，3=按钮', 2), body('name', 'string', false, '前端路由名称', 'Product'), body('path', 'string', false, '前端路由地址', '/product'), body('code', 'string', false, '按钮权限标识，type=3 时必填', 'product:list'), body('api_list', 'integer[]', false, '绑定的接口 ID', [12, 13]), body('status', 'integer', false, '状态：0=禁用，1=启用', 1)]
+    prefix: '/admin/v1/menu/', sample: { ...menuNode, title_i18n: menuTitles, api_list: [12, 13] },
+    create: [body('title_i18n', 'object', true, '多语言标题', { 'zh-CN': '产品管理', 'en-US': 'Products' }), body('type', 'integer', true, '菜单类型：1=目录，2=菜单，3=按钮', 2), body('name', 'string', false, '前端路由名称', 'Product'), body('path', 'string', false, '前端路由地址', '/product'), body('code', 'string', false, '按钮权限标识，type=3 时必填', 'product:list'), body('api_list', 'integer[]', false, '绑定的接口 ID', [12, 13]), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), sortBody(2147483647)]
   },
   {
     prefix: '/admin/v1/role/', sample: samples.role,
     list: [...sortedPage('id', 'name', 'code', 'sort', 'created_at', 'updated_at'), query('name', 'string', false, '角色名称', '运营'), query('code', 'string', false, '角色编码', 'operator'), query('status', 'integer', false, '状态：0=禁用，1=启用', 1)],
-    create: [body('name', 'string', true, '角色名称', '运营管理员'), body('code', 'string', false, '角色编码', 'operator'), body('description', 'string', false, '角色说明', '负责日常运营'), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), body('data_scope', 'integer', false, '数据范围：1~5', 2), body('menu_list', 'integer[]', false, '菜单 ID 列表', [10, 11]), body('dept_ids', 'integer[]', false, '部门 ID 列表', [1])]
+    create: [body('name', 'string', true, '角色名称', '运营管理员'), body('code', 'string', false, '角色编码', 'operator'), body('description', 'string', false, '角色说明', '负责日常运营'), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), body('data_scope', 'integer', false, '数据范围：1~5', 2), body('menu_list', 'integer[]', false, '菜单 ID 列表', [10, 11]), body('dept_ids', 'integer[]', false, '部门 ID 列表', [1]), sortBody(8388607)]
   },
   {
     prefix: '/admin/v1/department/', sample: samples.department,
-    list: [...paginate, query('name', 'string', false, '部门名称', '总部'), query('pid', 'integer', false, '上级部门 ID', 0)],
-    create: [body('name', 'string', true, '部门名称', '研发部'), body('pid', 'integer', false, '上级部门 ID，0 表示根节点', 1), body('description', 'string', false, '部门说明', '产品研发团队'), body('sort', 'integer', false, '排序值', 100)]
+    create: [body('name', 'string', true, '部门名称', '研发部'), body('pid', 'integer', false, '上级部门 ID，0 表示根节点', 1), body('description', 'string', false, '部门说明', '产品研发团队'), sortBody(2147483647)]
   },
   {
     prefix: '/admin/v1/product/', sample: samples.product,
@@ -119,17 +146,17 @@ const families = [
   {
     prefix: '/admin/v1/system/config/', sample: samples.config,
     list: [...sortedPage('id', 'config_key', 'group_code', 'sort', 'updated_at'), query('config_key', 'string', false, '参数键名', 'system.name'), query('config_name', 'string', false, '参数名称', '系统名称'), query('group_code', 'string', false, '参数分组', 'base'), query('value_type', 'integer', false, '配置值类型，1=文本，2=数字，3=布尔，4=JSON', 1), query('status', 'integer', false, '状态：0=禁用，1=启用', 1)],
-    create: [body('config_key', 'string', true, '参数键名', 'system.name'), body('config_name_i18n', 'object', true, '多语言参数名称', { 'zh-CN': '系统名称', 'en-US': 'System name' }), body('config_value', 'string', false, '参数值', 'Gin Layout'), body('value_type', 'integer', true, '配置值类型，1=文本，2=数字，3=布尔，4=JSON', 1), body('group_code', 'string', false, '参数分组', 'base'), body('status', 'integer', false, '状态：0=禁用，1=启用', 1)]
+    create: [body('config_key', 'string', true, '参数键名', 'system.name'), body('config_name_i18n', 'object', true, '多语言参数名称', { 'zh-CN': '系统名称', 'en-US': 'System name' }), body('config_value', 'string', false, '参数值', 'Gin Layout'), body('value_type', 'integer', true, '配置值类型，1=文本，2=数字，3=布尔，4=JSON', 1), body('group_code', 'string', false, '参数分组', 'base'), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), sortBody(4294967295)]
   },
   {
     prefix: '/admin/v1/system/dict/type/', sample: samples.dictType,
     list: [...sortedPage('id', 'type_code', 'sort', 'updated_at'), query('type_code', 'string', false, '字典类型编码', 'sales_channel'), query('type_name', 'string', false, '字典类型名称', '销售渠道'), query('status', 'integer', false, '状态：0=禁用，1=启用', 1)],
-    create: [body('type_code', 'string', true, '字典类型编码', 'sales_channel'), body('type_name_i18n', 'object', true, '多语言名称', { 'zh-CN': '销售渠道', 'en-US': 'Sales channel' }), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), body('sort', 'integer', false, '排序值', 100)]
+    create: [body('type_code', 'string', true, '字典类型编码', 'sales_channel'), body('type_name_i18n', 'object', true, '多语言名称', { 'zh-CN': '销售渠道', 'en-US': 'Sales channel' }), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), sortBody(4294967295)]
   },
   {
     prefix: '/admin/v1/system/dict/item/', sample: samples.dictItem,
     list: [...sortedPage('id', 'value', 'sort', 'updated_at'), query('type_code', 'string', true, '字典类型编码', 'sales_channel'), query('label', 'string', false, '字典标签', '直营网店'), query('value', 'integer|string', false, dictValueDescription, 'web'), query('status', 'integer', false, '状态：0=禁用，1=启用', 1)],
-    create: [body('type_code', 'string', true, '字典类型编码', 'sales_channel'), body('label_i18n', 'object', true, '多语言标签', { 'zh-CN': '直营网店', 'en-US': 'Online store' }), body('value', 'integer|string', true, dictValueDescription, 'web'), body('color', 'string', false, '展示颜色', '#22c55e'), body('is_default', 'integer', false, '是否默认：0=否，1=是', 0), body('status', 'integer', false, '状态：0=禁用，1=启用', 1)]
+    create: [body('type_code', 'string', true, '字典类型编码', 'sales_channel'), body('label_i18n', 'object', true, '多语言标签', { 'zh-CN': '直营网店', 'en-US': 'Online store' }), body('value', 'integer|string', true, dictValueDescription, 'web'), body('color', 'string', false, '展示颜色', '#22c55e'), body('is_default', 'integer', false, '是否默认：0=否，1=是', 0), body('status', 'integer', false, '状态：0=禁用，1=启用', 1), sortBody(4294967295)]
   }
 ]
 
@@ -154,7 +181,7 @@ const updateParameters = {
     ...idBody,
     body('name', 'string', true, '接口名称的中文原文，编辑时取列表的 name_zh_cn，最长 60 字符', '接口列表'),
     body('description', 'string', false, '接口说明的中文原文，编辑时取列表的 description_zh_cn，可为空', '获取接口权限列表'),
-    body('sort', 'integer', true, '排序值，不能为 0', 100)
+    sortBody(2147483647, true)
   ],
   '/admin/v1/menu/': [
     ...idBody,
@@ -173,7 +200,7 @@ const updateParameters = {
     body('is_external_links', 'integer', false, '是否外链：0=否，1=是', 0),
     body('redirect', 'string', false, '重定向地址', ''),
     body('status', 'integer', false, '状态：0=禁用，1=启用', 1),
-    body('sort', 'integer', false, '排序值', 100),
+    sortBody(2147483647),
     body('description', 'string', false, '菜单说明', ''),
     body('animate_enter', 'string', false, '进入动画类名', ''),
     body('animate_leave', 'string', false, '离开动画类名', ''),
@@ -184,7 +211,7 @@ const updateParameters = {
     body('name', 'string', true, '角色名称；角色编码创建后不能修改', '运营管理员'),
     body('description', 'string', false, '角色说明', '负责日常运营'),
     body('status', 'integer', false, '状态：0=禁用，1=启用', 1),
-    body('sort', 'integer', false, '排序值', 100),
+    sortBody(8388607),
     body('data_scope', 'integer', false, '数据范围：1=全部，2=本部门及子部门，3=本部门，4=本人，5=自定义部门', 2),
     body('menu_list', 'integer[]', false, '真实授权菜单或按钮 ID 列表', [10, 11]),
     body('dept_ids', 'integer[]', false, '自定义部门 ID 列表，data_scope=5 时使用', [])
@@ -194,7 +221,7 @@ const updateParameters = {
     body('name', 'string', true, '部门名称', '研发部'),
     body('pid', 'integer', false, '上级部门 ID，0=根部门', 0),
     body('description', 'string', false, '部门说明', '产品研发团队'),
-    body('sort', 'integer', false, '排序值', 100)
+    sortBody(2147483647)
   ],
   '/admin/v1/product/': [
     ...idBody,
@@ -215,14 +242,14 @@ const updateParameters = {
     body('is_visible', 'integer', false, '是否展示：0=否，1=是', 1),
     body('manage_tab', 'string', false, '专属配置页签', ''),
     body('status', 'integer', false, '状态：0=禁用，1=启用', 1),
-    body('sort', 'integer', false, '排序值', 100),
+    sortBody(4294967295),
     body('remark', 'string', false, '备注，最长 255 字符', '')
   ],
   '/admin/v1/system/dict/type/': [
     ...idBody,
     body('type_name_i18n', 'object', true, '多语言名称，按提交的语言合并；类型编码创建后不能修改', { 'zh-CN': '销售渠道', 'en-US': 'Sales channel' }),
     body('status', 'integer', false, '状态：0=禁用，1=启用', 1),
-    body('sort', 'integer', false, '排序值', 100),
+    sortBody(4294967295),
     body('remark', 'string', false, '备注，最长 255 字符', '')
   ],
   '/admin/v1/system/dict/item/': [
@@ -234,7 +261,7 @@ const updateParameters = {
     body('tag_type', 'string', false, '标签类型', 'success'),
     body('is_default', 'integer', false, '是否默认：0=否，1=是', 0),
     body('status', 'integer', false, '状态：0=禁用，1=启用', 1),
-    body('sort', 'integer', false, '排序值', 100),
+    sortBody(4294967295),
     body('remark', 'string', false, '备注，最长 255 字符', '')
   ]
 }
@@ -294,7 +321,7 @@ const positionFields = [
   body('code', 'string', true, '岗位唯一编码，最长 60 字符', 'content_editor'),
   body('name', 'string', true, '岗位名称，最长 60 字符', '内容编辑'),
   body('status', 'integer', false, '岗位状态，0=停用，1=启用', 1),
-  body('sort', 'integer', false, '排序权重，数值大者优先', 10),
+  body('sort', 'integer', false, '排序权重，0 至 16777215，越大越靠前', 10),
   body('remark', 'string', false, '岗位说明，最长 255 字符', '维护部门文章')
 ]
 
@@ -460,22 +487,24 @@ const specials = {
     }
   }),
   'GET /admin/v1/login-captcha': noParams(success({ id: 'b37d3e28-baf6-4280-913c-46f292a58b8e', b64s: 'data:image/png;base64,...', answer: '' })),
-  'POST /admin/v1/login': jsonPost([body('username', 'string', true, '用户名，3~20 位', 'super_admin'), body('password', 'string', true, '密码，6~32 位', 'ChangeMe123!'), body('captcha', 'string', true, '验证码内容', '8m2k'), body('captcha_id', 'string', true, '验证码接口返回的 id', 'b37d3e28-baf6-4280-913c-46f292a58b8e')], success({ access_token: '<access_token>', token_type: 'Bearer', expires_at: 1790812800 })),
+  'POST /admin/v1/login': jsonPost([body('username', 'string', true, '用户名，3~20 位', 'super_admin'), body('password', 'string', true, '密码，6~32 位', 'ChangeMe123!'), body('captcha', 'string', true, '验证码内容', '8m2k'), body('captcha_id', 'string', true, '验证码接口返回的 id', 'b37d3e28-baf6-4280-913c-46f292a58b8e')], success({ access_token: '<access_token>', token_type: 'Bearer', expires_at: 1790812800, session: sessionTiming })),
   'GET /admin/v1/login/options': noParams(success({ sms_login_enabled: true })),
   'POST /admin/v1/login/sms/send-code': jsonPost([body('country_code', 'string', true, '国家代码：86 或 +86', '86'), body('phone_number', 'string', true, '登录手机号', '13800138000'), body('captcha', 'string', true, '图形验证码', '8m2k'), body('captcha_id', 'string', true, '验证码接口返回的 id', 'b37d3e28-baf6-4280-913c-46f292a58b8e')], success({ challenge_id: 'b37d3e28-baf6-4280-913c-46f292a58b8e', retry_after: 60, expires_in: 300 })),
-  'POST /admin/v1/login/sms': jsonPost([body('country_code', 'string', true, '国家代码：86 或 +86', '86'), body('phone_number', 'string', true, '登录手机号', '13800138000'), body('challenge_id', 'string', true, '发送验证码返回的 challenge_id', 'b37d3e28-baf6-4280-913c-46f292a58b8e'), body('sms_code', 'string', true, '6 位短信验证码', '123456')], success({ access_token: '<access_token>', token_type: 'Bearer', expires_at: 1790812800 })),
+  'POST /admin/v1/login/sms': jsonPost([body('country_code', 'string', true, '国家代码：86 或 +86', '86'), body('phone_number', 'string', true, '登录手机号', '13800138000'), body('challenge_id', 'string', true, '发送验证码返回的 challenge_id', 'b37d3e28-baf6-4280-913c-46f292a58b8e'), body('sms_code', 'string', true, '6 位短信验证码', '123456')], success({ access_token: '<access_token>', token_type: 'Bearer', expires_at: 1790812800, session: sessionTiming })),
   'GET /admin/v1/file/:uuid': queryGet([path('uuid', 'string', true, '文件 UUID', 'a73d42cfe53b4d19b8d65470a1c5ad89')], 'Binary file stream'),
   'POST /admin/v1/auth/refresh': {
     ...noParams(success({
       access_token: '<access_token>',
       token_type: 'Bearer',
       expires_at: 1790812800,
+      session: sessionTiming,
       previous_session_id: 'fc7d04ea-85b3-45f1-a533-98dd1db13bc0'
     })),
     parameters: [header('X-Requested-With', 'string', true, 'Cookie 接口的 CSRF 防护标记', 'XMLHttpRequest')],
     source: 'cookie'
   },
   'POST /admin/v1/auth/logout': { ...noParams(success({})), parameters: [header('X-Requested-With', 'string', true, 'Cookie 接口的 CSRF 防护标记', 'XMLHttpRequest')], source: 'cookie' },
+  'POST /admin/v1/auth/activity': noParams(success(sessionTiming)),
   'GET /admin/v1/auth/check-token': noParams(success(true)),
   'GET /admin/v1/auth/session/list': queryGet([...sortedPage('uid', 'token_expires', 'created_at'), query('uid', 'integer', false, '用户 ID', 1), query('username', 'string', false, '登录账号', 'zhangsan'), query('ip', 'string', false, '登录 IP', '127.0.0.1'), query('is_revoked', 'integer', false, '是否撤销：0=否，1=是', 0), ...dateRange], collection({ id: 1, uid: 1, username: 'zhangsan', jwt_id: 'session_01J8', ip: '127.0.0.1', os: 'macOS', browser: 'Chrome', is_revoked: 0 })),
   'POST /admin/v1/auth/session/revoke': jsonPost([body('id', 'integer', true, '会话 ID', 1), body('reason', 'string', false, '撤销原因', '账号安全处理')]),
@@ -524,10 +553,62 @@ const specials = {
   'POST /admin/v1/todo/delete': jsonPost([body('id', 'integer', true, '待办 ID', 12)]),
   'POST /admin/v1/todo/reminder-preference': jsonPost([body('in_app_enabled', 'boolean', true, '是否开启站内提醒', true), body('sms_enabled', 'boolean', true, '是否开启短信提醒', false), body('lead_minutes', 'integer', false, '提前提醒分钟数，0~43200；0=到期时提醒，不传保留已有值', 1440)], success({ in_app_enabled: true, sms_enabled: false, sms_available: true, lead_minutes: 1440 })),
   'POST /admin/v1/admin-user/avatar/upload': { parameters: [body('file', 'file', true, '头像文件', '@avatar.png')], requestBody: { file: '@avatar.png' }, responseExample: success({ avatar: '/uploads/avatar/a73d42cf.png' }), contentType: 'multipart/form-data', source: 'form' },
-  'GET /admin/v1/dashboard/overview': noParams(success({ metrics: [{ key: 1, title: '活跃用户', value: 42, type: 'success' }, { key: 2, title: '请求总量', value: 1462, type: 'success' }, { key: 3, title: '异常告警', value: 2, type: 'danger' }, { key: 4, title: '任务完成率', value: 98.5, suffix: '%', type: 'primary' }], activities: [] })),
-  'GET /admin/v1/dashboard/statistics': queryGet([query('start_date', 'string', false, '开始日期，YYYY-MM-DD', '2026-09-15'), query('end_date', 'string', false, '结束日期，YYYY-MM-DD', '2026-09-16')], success({ window_days: 2, window_start: '2026-09-15', window_end: '2026-09-16T23:59:59+08:00', errors: { total: 3, categories: [{ key: 1, title: 'HTTP 4xx', count: 2 }, { key: 2, title: 'HTTP 5xx', count: 1 }, { key: 3, title: '业务失败', count: 1 }] }, summary: { total_requests: 2742, total_errors: 3, total_logins: 78 }, trend: { days: [{ date: '2026-09-15', login_count: 36, request_count: 1280, error_count: 1 }, { date: '2026-09-16', login_count: 42, request_count: 1462, error_count: 2 }] } })),
-  'GET /admin/v1/dashboard/monitor': noParams(success({ cpu_percent: 18.6, memory_percent: 42.1, goroutines: 83, uptime_seconds: 86400 })),
-  'GET /admin/v1/dashboard/personal': noParams(success({ login_at: '2026-09-16 23:24:26', login_ip: '127.0.0.1', quick_entries: [samples.menu], recent_activities: [samples.requestLog] })),
+  'GET /admin/v1/dashboard/overview': noParams(success({
+    metrics: [
+      { key: 1, title: '活跃用户', value: 42, suffix: '', compare: '较昨日', change: '+5.0%', type: 'success' },
+      { key: 2, title: '请求总量', value: 1462, suffix: '', compare: '较昨日', change: '+14.2%', type: 'success' },
+      { key: 3, title: '异常告警', value: 2, suffix: '', compare: '较昨日', change: '+100.0%', type: 'danger' },
+      { key: 4, title: '任务完成率', value: 98.5, suffix: '%', compare: '计划完成', change: '+0.0%', type: 'primary' }
+    ],
+    user_login: dashboardLogin, activities: [], storage: dashboardStorage,
+    trend: {
+      dates: ['09-10', '09-11', '09-12', '09-13', '09-14', '09-15', '09-16'],
+      requests: [832, 856, 921, 1040, 1104, 1280, 1462], errors: [0, 0, 1, 2, 0, 1, 2], logins: [24, 18, 26, 30, 32, 36, 42]
+    },
+    error_codes: [{ status_code: 404, count: 1 }, { status_code: 500, count: 1 }]
+  })),
+  'GET /admin/v1/dashboard/statistics': {
+    description: '趋势和耗时按所选自然日统计，最多 90 天。errors.total 是失败请求数，HTTP 和业务错误可重叠，各自最多返回 10 项。存储量为当前值。',
+    ...queryGet([query('start_date', 'string', false, '开始日期，YYYY-MM-DD', '2026-09-15'), query('end_date', 'string', false, '结束日期，YYYY-MM-DD', '2026-09-16')], success({
+      window_days: 2, window_start: '2026-09-15', window_end: '2026-09-16T23:59:59+08:00', generated_at: '2026-09-16T16:12:00+08:00',
+      summary: { total_requests: 2742, total_errors: 3, total_logins: 78, avg_response_ms: 96.4, storage_total_count: 10, storage_total_size_bytes: 524288 },
+      trend: { days: [
+        { date: '2026-09-15', login_count: 36, request_count: 1280, error_count: 1 },
+        { date: '2026-09-16', login_count: 42, request_count: 1462, error_count: 2 }
+      ] },
+      response_time: { avg_ms: 96.4, buckets: [
+        { label: 'lt_100ms', lower_ms: 0, upper_ms: 100, count: 2016 },
+        { label: '100_300ms', lower_ms: 100, upper_ms: 300, count: 604 },
+        { label: '300_1000ms', lower_ms: 300, upper_ms: 1000, count: 108 },
+        { label: '1s_3s', lower_ms: 1000, upper_ms: 3000, count: 12 },
+        { label: 'gt_3s', lower_ms: 3000, count: 2 }
+      ] },
+      errors: {
+        total: 3, categories: [{ key: 1, title: 'HTTP 4xx', count: 2 }, { key: 2, title: 'HTTP 5xx', count: 1 }, { key: 3, title: '业务失败', count: 3 }],
+        status_codes: [{ status_code: 404, count: 2 }, { status_code: 500, count: 1 }],
+        biz_status_codes: [{ status_code: 404, count: 2 }, { status_code: 500, count: 1 }]
+      },
+      storage: dashboardStorage
+    }))
+  },
+  'GET /admin/v1/dashboard/monitor': noParams(success({
+    host: {
+      cpu: { usage_percent: 18.6, cores: 4 },
+      memory: { total: 8589934592, used: 3221225472, available: 5368709120, usage_percent: 37.5 },
+      disk: { total: 107374182400, used: 21474836480, free: 85899345920, usage_percent: 20 },
+      load: { load1: 0.4, load5: 0.6, load15: 0.5 },
+      uptime: 86400, hostname: 'app-01', os: 'linux', platform: 'ubuntu', updated_at: '2026-09-16T16:12:00+08:00'
+    },
+    runtime: { goroutines: 83, heap_alloc: 16777216, heap_inuse: 18874368, heap_sys: 25165824, heap_released: 4194304, gc_cycles: 120, gc_pause_total_ns: 10420000, go_version: 'go1.26.0' },
+    app: {
+      online_sessions: 21, ws_online: 17, queue_pending: 0, queue_retrying: 0, queue_running: 0, queue_stats: [],
+      audit: { accepted: 1462, sampled_out: 0, queue_enqueued: 1462, queue_fallback: 0, fallback_buffered: 0, persisted: 1462, persist_failures: 0, permanent_dropped: 0, overflow_dropped: 0, stats_failures: 0, fallback_pending: 0, storage_unavailable: false }
+    }
+  })),
+  'GET /admin/v1/dashboard/personal': noParams(success({
+    user_login: dashboardLogin, activities: [],
+    summary: { today_operations: 0, today_failures: 0, today_changes: 0, unread_notifications: 2 }
+  })),
   'GET /admin/v1/admin-user/get-full-phone': queryGet(idQuery, success({ phone_number: '13800138000' })),
   'GET /admin/v1/admin-user/get-full-email': queryGet(idQuery, success({ email: 'zhangsan@example.com' })),
   'GET /admin/v1/position/list': queryGet([...paginate, query('keyword', 'string', false, '岗位名称或编码关键词', '编辑'), query('status', 'integer', false, '岗位状态，0=停用，1=启用', 1)], collection(positionSample)),
@@ -540,7 +621,16 @@ const specials = {
   'GET /admin/v1/admin-user/positions': queryGet([query('user_id', 'integer', true, '待查看岗位的管理员 ID', 10000)], success({ direct_roles: [], departments: [{ dept_id: 3, dept_name: '运营部', department_roles: [], positions: [positionOption], can_assign_positions: true, can_assign_role_positions: true }], can_assign_role_positions: true })),
   'POST /admin/v1/admin-user/bind-position': jsonPost([body('user_id', 'integer', true, '管理员 ID', 10000), body('dept_id', 'integer', true, '该人员所属部门 ID', 3), body('position_ids', 'integer[]', true, '该部门内的岗位集合，传 [] 解除该部门全部任岗', [7])]),
   'POST /admin/v1/admin-user/bind-role': jsonPost([body('user_id', 'integer', true, '管理员 ID，默认账号 ID 1 的角色绑定不可修改', 10000), body('role_ids', 'integer[]', true, '直接绑定的角色 ID 列表。传 [] 清空直接绑定，保留部门和岗位继承角色。漏传或传 null 会报参数错误', [])]),
+  'GET /admin/v1/department/list': queryGet([
+    query('name', 'string', false, '部门名称', '总部'),
+    query('pid', 'integer', false, '上级部门 ID，0 表示顶级部门', 0)
+  ], success([{ id: 1, name: '总部', pid: 0, sort: 100, level: 1, children_num: 0, role_list: [] }])),
   'POST /admin/v1/department/bind-role': jsonPost([body('dept_id', 'integer', true, '部门 ID', 1), body('role_ids', 'integer[]', true, '角色 ID 列表', [2])]),
+  'GET /admin/v1/menu/list': queryGet([
+    query('keyword', 'string', false, '标题、路径模糊匹配或编码精确匹配', '产品'),
+    query('is_auth', 'integer', false, '是否鉴权：0=否，1=是', 1),
+    query('status', 'integer', false, '状态：0=禁用，1=启用', 1)
+  ], success([{ ...menuNode, title: menuTitles['zh-CN'] }])),
   'POST /admin/v1/menu/update-all-menu-permissions': noParams(success({})),
   'GET /admin/v1/system/config/value': queryGet([query('config_key', 'string', true, '参数键名', 'system.name')], success({ result: 'Gin Layout' })),
   'POST /admin/v1/system/config/refresh': noParams(success({})),
@@ -601,9 +691,15 @@ const specials = {
   'POST /admin/v1/system/notification/delete': jsonPost([body('id', 'integer', true, '当前用户的消息 ID', 15)]),
   'POST /admin/v1/system/notification/read-all': jsonPost([body('category', 'string', false, '只标记指定分类；不传表示全部', 'system')]),
   'POST /admin/v1/system/notification/send': jsonPost([body('title', 'string', true, '消息标题', '系统维护通知'), body('message', 'string', true, '消息内容', '系统将于今晚 23:00 维护'), body('category', 'string', false, '消息分类', 'system'), body('audience_type', 'integer', true, '接收对象，1=所有用户，2=指定用户', 2), body('user_ids', 'integer[]', false, 'audience_type=2 时必填', [1, 2]), body('action_url', 'string', false, '操作链接', '/dashboard')], success({ batch_id: 'msg_01J8', recipient_count: 2 })),
-  'GET /admin/v1/system/export/list': queryGet([...paginate, query('scene', 'integer', false, '导出场景，1=请求日志，2=文件列表', 1), query('status', 'integer', false, runStatusDescription, 3), query('public_id', 'string', false, '导出记录公开标识，UUID', samples.exportRecord.public_id), query('sort_by', 'integer', false, '排序字段，1=创建时间，2=结束时间，3=文件大小', 1), query('sort_order', 'integer', false, '排序方向，1=升序，2=降序', 2)], collection(samples.exportRecord, { summary: exportSummarySample })),
+  'GET /admin/v1/system/export/list': {
+    description: exportDeliveryDescription,
+    ...queryGet([...paginate, query('scene', 'integer', false, '导出场景，1=请求日志，2=文件列表', 1), query('status', 'integer', false, runStatusDescription, 3), query('public_id', 'string', false, '导出记录公开标识，UUID', samples.exportRecord.public_id), query('sort_by', 'integer', false, '排序字段，1=创建时间，2=结束时间，3=文件大小', 1), query('sort_order', 'integer', false, '排序方向，1=升序，2=降序', 2)], collection(samples.exportRecord, { summary: exportSummarySample }))
+  },
   'GET /admin/v1/system/export/summary': noParams(success(exportSummarySample)),
-  'GET /admin/v1/system/export/detail': queryGet([query('public_id', 'string', true, '当前用户导出记录的公开标识，UUID', samples.exportRecord.public_id)], success(samples.exportRecord)),
+  'GET /admin/v1/system/export/detail': {
+    description: exportDeliveryDescription,
+    ...queryGet([query('public_id', 'string', true, '当前用户导出记录的公开标识，UUID', samples.exportRecord.public_id)], success(samples.exportRecord))
+  },
   'GET /admin/v1/system/storage/config': noParams(success({ active_driver: 'local', config: { local: { root: './storage' }, aliyun_oss: { endpoint: 'oss-cn-hangzhou.aliyuncs.com', bucket: 'example-bucket' } } })),
   'GET /admin/v1/system/storage/secret': queryGet([query('driver', 'string', true, '存储驱动，目前仅 aliyun_oss', 'aliyun_oss'), query('field', 'string', true, '敏感字段，目前仅 access_key_secret', 'access_key_secret')], success({ value: '******' })),
   'POST /admin/v1/system/storage/config': jsonPost([body('active_driver', 'string', true, '当前驱动：local/aliyun_oss', 'aliyun_oss'), body('config', 'object', true, '驱动配置', { aliyun_oss: { endpoint: 'oss-cn-hangzhou.aliyuncs.com', bucket: 'example-bucket', access_key_id: '<access_key_id>', access_key_secret: '<access_key_secret>' } })]),
@@ -620,17 +716,39 @@ const specials = {
   'POST /admin/v1/log/request/mask-config': jsonPost([body('common', 'string[]', false, '请求和响应共同脱敏字段', ['password', 'token']), body('request_header', 'string[]', false, '请求头脱敏字段', ['authorization']), body('request_body', 'string[]', false, '请求体脱敏字段', ['password']), body('response_header', 'string[]', false, '响应头脱敏字段', []), body('response_body', 'string[]', false, '响应体脱敏字段', ['access_token'])]),
   'GET /admin/v1/log/login/list': queryGet([...sortedPage('id', 'username', 'execution_time', 'created_at'), query('username', 'string', false, '登录账号', 'zhangsan'), query('login_status', 'integer', false, '登录状态：0=失败，1=成功', 1), query('ip', 'string', false, '登录 IP', '127.0.0.1'), ...dateRange], collection(samples.loginLog)),
   'GET /admin/v1/log/login/detail': queryGet(idQuery, success(samples.loginLog)),
-  'GET /admin/v1/task/list': queryGet([...sortedPage('id', 'code', 'name', 'updated_at'), query('code', 'string', false, '任务编码', 'cron:file-access-flush'), query('name', 'string', false, '任务名称', '系统清理'), query('kind', 'integer', false, '任务类型，1=异步，2=定时', 2), query('status', 'integer', false, '状态：0=禁用，1=启用', 1), query('allow_manual', 'integer', false, '是否允许手动触发', 1)], collection(samples.task)),
-  'POST /admin/v1/task/trigger': jsonPost([body('task_code', 'string', true, '任务编码', 'cron:file-access-flush'), body('queue', 'string', false, '队列名', 'default'), body('task_id', 'string', false, '幂等任务 ID', 'manual-20260916-001'), body('payload', 'object', false, '任务载荷', { dry_run: true }), body('confirm', 'string', false, '高风险任务确认文本', 'CONFIRM'), body('reason', 'string', false, '触发原因', '人工验证')], success({ run_id: 42, task_id: 'manual-20260916-001', queue: '', type: 'cron:file-access-flush' })),
-  'POST /admin/v1/task/record-policy': jsonPost([body('task_code', 'string', true, '任务编码', 'cron:file-access-flush'), body('record_success_mode', 'integer', true, '成功明细记录策略，1=全量，2=按比例采样，3=按时间间隔，4=不记录', 2), body('record_success_rate', 'integer', false, '抽样比例，0~100', 10), body('record_success_interval_seconds', 'integer', false, '间隔记录秒数', 300), body('record_detail_on_manual', 'integer', false, '手动任务记录详情：0/1', 1), body('record_detail_on_failure', 'integer', false, '失败任务记录详情：0/1', 1)]),
-  'POST /admin/v1/task/operation-config': jsonPost([body('task_code', 'string', true, '任务编码', 'cron:file-access-flush'), body('status', 'integer', true, '状态：0=禁用，1=启用', 1), body('allow_manual', 'integer', true, '是否允许手动触发：0/1', 1), body('allow_retry', 'integer', true, '是否允许重试：0/1', 1), body('cron_spec', 'string', false, '含秒字段的 Cron 表达式', '0 * * * * *')]),
-  'GET /admin/v1/task/run/list': queryGet([...sortedPage('id', 'task_code', 'duration_ms', 'started_at', 'finished_at'), query('task_code', 'string', false, '任务编码', 'cron:file-access-flush'), query('kind', 'integer', false, '任务类型，1=异步，2=定时', 2), query('source', 'integer', false, '任务来源，1=队列，2=定时调度，3=手动触发', 3), query('status', 'integer', false, runStatusDescription + '，9=取消中', 3), query('detail_record_mode', 'integer', false, '明细模式，1=全量，2=采样，3=强制记录，4=不记录', 3), query('time_basis', 'integer', false, '时间口径，1=创建时间，2=结束时间', 1), ...taskDateRange], collection(samples.taskRun)),
-  'GET /admin/v1/task/run/stats': queryGet([query('task_code', 'string', false, '任务编码', 'cron:file-access-flush'), query('kind', 'integer', false, '任务类型，1=异步，2=定时', 2), query('source', 'integer', false, '任务来源，1=队列，2=定时调度，3=手动触发', 3), ...taskDateRange], success({ task_code: 'cron:file-access-flush', kind: 2, source: 3, detail_time_basis: 2, detail_start_time: '2026-09-01 00:00:00', detail_end_time: '2026-09-07 23:59:59', detail_start_at: '2026-09-01T00:00:00+08:00', detail_end_at: '2026-09-07T23:59:59+08:00', total_count: 120, success_count: 116, failed_count: 3, canceled_count: 1, timeout_count: 0, interrupted_count: 0, sampled_success_count: 101, duration_total_ms: 6400, duration_max_ms: 130, duration_avg_ms: 53.33, success_rate: 96.67 })),
-  'GET /admin/v1/task/run/stats/trend': queryGet([query('task_code', 'string', false, '任务编码', 'cron:file-access-flush'), query('kind', 'integer', false, '任务类型，1=异步，2=定时', 2), ...taskDateRange], success([{ date: '2026-09-15', success: 18, failed: 1 }, { date: '2026-09-16', success: 21, failed: 0 }])),
-  'GET /admin/v1/task/run/detail': queryGet(idQuery, success(samples.taskRun)),
-  'GET /admin/v1/task/run/events': queryGet([query('run_id', 'integer', true, '任务运行 ID', 42)], success([{ id: 1, run_id: 42, event_type: 2, message: '任务开始执行', created_at: '2026-09-16 10:20:30' }, { id: 2, run_id: 42, event_type: 9, message: '任务取消请求', created_at: '2026-09-16 10:20:34' }])),
+  'GET /admin/v1/task/list': {
+    description: '注册型异步任务的定义返回只读标记 business_submit_only=true，表示只能从业务入口提交，优先于历史 allow_manual 配置。其他任务省略该标记，内置导出仍从对应业务页面发起。',
+    ...queryGet([...sortedPage('id', 'code', 'name', 'updated_at'), query('code', 'string', false, '任务编码', samples.businessTask.code), query('name', 'string', false, '任务名称', samples.businessTask.name), query('kind', 'integer', false, '任务类型，1=异步，2=定时', 1), query('status', 'integer', false, '状态，0=禁用，1=启用', 1), query('allow_manual', 'integer', false, '手动触发配置，0=禁止，1=允许', 0)], collection(samples.businessTask))
+  },
+  'POST /admin/v1/task/trigger': jsonPost([body('task_code', 'string', true, '已启用并允许手动触发的任务编码。可手动触发投递型 Cron 扫描。通过 taskkit.RegisterAsync 注册的异步任务仅从业务入口提交', 'cron:file-access-flush'), body('queue', 'string', false, '队列名', 'default'), body('task_id', 'string', false, '异步任务的队列标识或手动 Cron 的来源标识。前次 Cron 结束后使用同一 ID 仍可再次执行。子任务由 Submit 按任务编码、业务键和版本去重。managed: 前缀由框架保留', 'manual-20260916-001'), body('payload', 'object', false, '任务载荷', { dry_run: true }), body('confirm', 'string', false, '高风险任务确认文本', 'CONFIRM'), body('reason', 'string', false, '触发原因', '人工验证')], success({ run_id: 42, task_id: 'manual-20260916-001', queue: '', type: 'cron:file-access-flush' })),
+  'POST /admin/v1/task/record-policy': jsonPost([body('task_code', 'string', true, '任务编码', 'cron:file-access-flush'), body('record_success_mode', 'integer', true, '成功明细记录策略，1=全量，2=按比例采样，3=按时间间隔，4=不记录', 2), body('record_success_rate', 'integer', false, '抽样比例，0~100', 10), body('record_success_interval_seconds', 'integer', false, '间隔记录秒数', 300), body('record_detail_on_manual', 'integer', false, '手动任务记录详情：0/1', 1), body('record_detail_on_failure', 'integer', false, '失败任务记录详情：0/1', 1)], success({ ...samples.task, record_success_mode: 2, record_success_rate: 10, record_success_interval_seconds: 300, record_detail_on_manual: 1, record_detail_on_failure: 1 })),
+  'POST /admin/v1/task/operation-config': jsonPost([body('task_code', 'string', true, '任务编码', samples.businessTask.code), body('status', 'integer', true, '状态，0=禁用，1=启用', 1), body('allow_manual', 'integer', true, '手动触发，0=禁止，1=允许。business_submit_only=true 或内置导出任务只允许传 0', 0), body('allow_retry', 'integer', true, '人工重试，0=禁止，1=允许', 1), body('cron_spec', 'string', false, '仅定时任务填写含秒字段的 Cron 表达式', '')], success(samples.businessTask)),
+  'GET /admin/v1/task/run/list': {
+    description: taskDeliveryDescription,
+    ...queryGet([...sortedPage('id', 'task_code', 'duration_ms', 'started_at', 'finished_at'), query('task_code', 'string', false, '任务编码', samples.taskRun.task_code), query('kind', 'integer', false, '任务类型，1=异步，2=定时', 1), query('source', 'integer', false, '任务来源，1=队列，2=定时调度，3=手动触发', 1), query('status', 'integer', false, runStatusDescription + '，9=取消中', 3), query('detail_record_mode', 'integer', false, '明细模式，1=全量，2=采样，3=强制记录，4=不记录', 3), query('time_basis', 'integer', false, '时间口径，1=创建时间，2=结束时间', 1), ...taskDateRange], collection(samples.taskRun))
+  },
+  'GET /admin/v1/task/run/stats': {
+    description: '查询执行记录时保留筛选条件，传 time_basis=detail_time_basis（2=结束时间），将 detail_start_at 和 detail_end_at 传给 start_time 和 end_time。边界均为空时无可下钻的统计窗口。',
+    ...queryGet(taskStatsQuery, success({ task_code: 'cron:file-access-flush', kind: 2, source: 3, detail_time_basis: 2, detail_start_time: '2026-09-01 00:00:00', detail_end_time: '2026-09-07 23:59:59', detail_start_at: '2026-09-01T00:00:00+08:00', detail_end_at: '2026-09-07T23:59:59+08:00', total_count: 120, success_count: 116, failed_count: 3, canceled_count: 1, timeout_count: 0, interrupted_count: 0, sampled_success_count: 101, duration_total_ms: 6400, duration_max_ms: 130, duration_avg_ms: 53.33, success_rate: 96.67 }))
+  },
+  'GET /admin/v1/task/run/stats/trend': {
+    description: 'window_start 为统计窗口起点。window_size 为 1 时按小时，超过 24 小时的范围按天汇总，值为 2。',
+    ...queryGet(taskStatsQuery, success([
+      { window_start: '2026-09-01 00:00:00', window_size: 2, total_count: 50, success_count: 48, failed_count: 1, canceled_count: 1, timeout_count: 0, interrupted_count: 0, sampled_success_count: 41, duration_total_ms: 2600, duration_max_ms: 92 },
+      { window_start: '2026-09-02 00:00:00', window_size: 2, total_count: 70, success_count: 68, failed_count: 2, canceled_count: 0, timeout_count: 0, interrupted_count: 0, sampled_success_count: 60, duration_total_ms: 3800, duration_max_ms: 130 }
+    ]))
+  },
+  'GET /admin/v1/task/run/detail': {
+    description: taskDeliveryDescription,
+    ...queryGet([query('id', 'integer', true, '任务运行 ID', 42)], success(samples.taskRun))
+  },
+  'GET /admin/v1/task/run/events': queryGet([query('run_id', 'integer', true, '任务运行 ID', 42)], success([
+    { id: 1, run_id: 42, event_type: 2, message: '任务开始执行', created_at: samples.taskRun.started_at },
+    { id: 2, run_id: 42, event_type: 9, message: '任务取消请求', created_at: samples.taskRun.cancel_requested_at },
+    { id: 3, run_id: 42, event_type: 3, message: '任务执行成功', created_at: samples.taskRun.finished_at }
+  ])),
   'POST /admin/v1/task/run/retry': jsonPost([body('run_id', 'integer', true, '任务运行 ID', 42)], success({ run_id: 43, task_id: 'export:request-log:retry:42:1', queue: 'export', type: 'export:request-log', retry_from_run: 42, retry_root_run: 42, retry_seq: 1 })),
-  'POST /admin/v1/task/run/cancel': jsonPost([body('run_id', 'integer', true, '任务运行 ID。排队任务删除成功后返回状态 5。正在执行且等待 Worker 确认时返回状态 9，可再次发送取消信号；已结束时返回实际终态', 42), body('reason', 'string', false, '取消原因；重发时沿用首次申请原因', '任务已不再需要')], success({ run_id: 42, task_id: 'export:request-log:42', status: 9, canceled_by: 1, canceled_by_account: 'admin', cancel_reason: '任务已不再需要' })),
+  'POST /admin/v1/task/run/cancel': jsonPost([body('run_id', 'integer', true, '异步任务运行 ID。需 task:cancel 权限且任务允许从任务中心取消。待执行或等待重试时取消生效返回状态 5。等待 Worker 确认时返回状态 9，可重发取消信号。协作取消期间若任务先结束，以实际终态为准', 42), body('reason', 'string', false, '取消原因。重发时沿用首次申请人和原因', '任务已不再需要')], success({ run_id: 42, task_id: samples.taskRun.source_id, status: 9, canceled_by: 1, canceled_by_account: 'admin', cancel_reason: '任务已不再需要' })),
   'GET /admin/v1/task/cron/state': queryGet([...sortedPage('id', 'task_code', 'next_run_at', 'updated_at'), query('task_code', 'string', false, '任务编码', 'cron:file-access-flush'), query('last_status', 'integer', false, runStatusDescription, 3)], collection(samples.cronState)),
   'GET /admin/v1/task/cron/incidents': queryGet([
     query('page', 'integer', false, '页码', 1),

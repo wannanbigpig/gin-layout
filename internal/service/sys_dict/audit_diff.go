@@ -163,9 +163,6 @@ func (s *SysDictService) deleteType(id uint) error {
 		}
 		return err
 	}
-	if dictType.ID == 0 {
-		return e.NewBusinessError(e.NotFound)
-	}
 	if dictType.IsProtected() {
 		return e.NewBusinessError(e.InvalidParameter)
 	}
@@ -213,9 +210,6 @@ func (s *SysDictService) deleteItem(id uint) error {
 		}
 		return err
 	}
-	if item.ID == 0 {
-		return e.NewBusinessError(e.NotFound)
-	}
 	if item.IsProtected() {
 		return e.NewBusinessError(e.InvalidParameter)
 	}
@@ -234,9 +228,6 @@ func (s *SysDictService) snapshotTypeByID(id uint) (map[string]any, error) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
-	}
-	if dictType.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	return snapshotDictType(dictType)
 }
@@ -276,9 +267,6 @@ func (s *SysDictService) snapshotItemByID(id uint) (map[string]any, error) {
 			return nil, e.NewBusinessError(e.NotFound)
 		}
 		return nil, err
-	}
-	if item.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
 	}
 	return snapshotDictItem(item)
 }

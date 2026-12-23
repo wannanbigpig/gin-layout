@@ -49,6 +49,9 @@ func (s *ApiService) Options(params *form.PermissionOptions, locale ...string) (
 
 // Update 更新 API 权限。
 func (s *ApiService) Update(params *form.UpdatePermission) error {
+	if params == nil || params.Sort == nil || *params.Sort < 0 {
+		return e.NewBusinessError(e.InvalidParameter)
+	}
 	apiModel := model.NewApi()
 	if err := apiModel.GetById(params.Id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -56,16 +59,13 @@ func (s *ApiService) Update(params *form.UpdatePermission) error {
 		}
 		return err
 	}
-	if apiModel.ID == 0 {
-		return e.NewBusinessError(e.NotFound)
-	}
 	if err := validateAuthModeUpdate(apiModel.IsAuth, params.IsAuth); err != nil {
 		return err
 	}
 	data := map[string]any{
 		"name":        params.Name,
 		"description": params.Description,
-		"sort":        params.Sort,
+		"sort":        int32(*params.Sort),
 	}
 	db, err := apiModel.GetDB()
 	if err != nil {

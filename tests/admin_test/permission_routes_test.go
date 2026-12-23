@@ -101,23 +101,25 @@ func TestPermissionEnglishSortEditPreservesChineseSource(t *testing.T) {
 	require.Equal(t, api.Name, english["name_zh_cn"])
 	require.Equal(t, "", english["description_zh_cn"])
 
-	payload, err := json.Marshal(map[string]any{
-		"id":          api.ID,
-		"name":        english["name_zh_cn"],
-		"description": english["description_zh_cn"],
-		"sort":        27,
-	})
-	require.NoError(t, err)
-	body := string(payload)
-	updated := performRequestWithHeaders(http.MethodPost, "/admin/v1/permission/update", &body, authorization, map[string]string{"Accept-Language": "en-US"})
-	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
-	chinese := list("zh-CN")
-	require.Equal(t, api.Name, chinese["name"])
-	require.Equal(t, "", chinese["description"])
-	require.Equal(t, float64(27), chinese["sort"])
-	english = list("en-US")
-	require.Equal(t, "API Permission List", english["name"])
-	require.Equal(t, "List API permissions", english["description"])
+	for _, sort := range []int{27, 0} {
+		payload, err := json.Marshal(map[string]any{
+			"id":          api.ID,
+			"name":        english["name_zh_cn"],
+			"description": english["description_zh_cn"],
+			"sort":        sort,
+		})
+		require.NoError(t, err)
+		body := string(payload)
+		updated := performRequestWithHeaders(http.MethodPost, "/admin/v1/permission/update", &body, authorization, map[string]string{"Accept-Language": "en-US"})
+		require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+		chinese := list("zh-CN")
+		require.Equal(t, api.Name, chinese["name"])
+		require.Equal(t, "", chinese["description"])
+		require.Equal(t, float64(sort), chinese["sort"])
+		english = list("en-US")
+		require.Equal(t, "API Permission List", english["name"])
+		require.Equal(t, "List API permissions", english["description"])
+	}
 }
 
 func TestPermissionOptionsPageAfterFirstTwoHundred(t *testing.T) {

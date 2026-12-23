@@ -328,7 +328,11 @@ func (s CommonService) GetFileAccessPath(fileUUID string, variant string, checkA
 		return FileAccessResult{RedirectURL: signedURL}, nil
 	}
 
-	filePath, err := resolveUploadDestination(firstNonEmpty(storageBase, storageBasePath(uploadFile.IsPublic == global.Yes)), objectKey)
+	storageBase, err = localExportBase(db, uploadFile, firstNonEmpty(storageBase, storageBasePath(uploadFile.IsPublic == global.Yes)), bucket, objectKey)
+	if err != nil {
+		return FileAccessResult{}, err
+	}
+	filePath, err := resolveUploadDestination(storageBase, objectKey)
 	if err != nil {
 		return FileAccessResult{}, e.NewBusinessError(e.FileAccessDenied)
 	}

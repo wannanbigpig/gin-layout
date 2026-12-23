@@ -56,10 +56,9 @@ type AdminUserTransformer struct {
 
 // SetCustomFields 填充管理员资源的映射字段和关联字段。
 func (r *AdminUserResources) SetCustomFields(data *model.AdminUser) {
-	// 初始化 RoleList 和 Departments 为空切片，确保字段总是存在
-	r.RoleList = []uint{}
-	r.Departments = []department{}
 	if data == nil {
+		r.RoleList = []uint{}
+		r.Departments = []department{}
 		return
 	}
 	// 设置映射字段
@@ -67,21 +66,17 @@ func (r *AdminUserResources) SetCustomFields(data *model.AdminUser) {
 	r.StatusName = data.StatusMap()
 	// 头像URL原样返回
 	r.Avatar = data.Avatar
-	// 如果 RoleList 有数据，则提取 RoleId
-	if len(data.RoleList) > 0 {
-		r.RoleList = lo.Map(data.RoleList, func(m model.AdminUserRoleMap, _ int) uint {
-			return m.RoleId
-		})
-	}
-	// 如果 Department 有数据，则转换为 department 结构，并设置默认部门 ID
+	r.RoleList = lo.Map(data.RoleList, func(m model.AdminUserRoleMap, _ int) uint {
+		return m.RoleId
+	})
+	r.Departments = lo.Map(data.Department, func(d model.Department, _ int) department {
+		return department{
+			ID:   d.ID,
+			Name: d.Name,
+			Pid:  d.Pid,
+		}
+	})
 	if len(data.Department) > 0 {
-		r.Departments = lo.Map(data.Department, func(d model.Department, _ int) department {
-			return department{
-				ID:   d.ID,
-				Name: d.Name,
-				Pid:  d.Pid,
-			}
-		})
 		// 默认部门取第一个部门
 		r.DeptId = data.Department[0].ID
 	}

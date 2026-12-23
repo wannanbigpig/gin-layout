@@ -16,11 +16,13 @@ const (
 
 // TokenResponse Token响应体。
 type TokenResponse struct {
-	PreviousSessionID string `json:"previous_session_id,omitempty"` // 刷新前访问令牌的 jti，用于定位被替换的会话
-	AccessToken       string `json:"access_token"`                  // 客户端访问管理接口时携带的访问令牌
-	RefreshToken      string `json:"-"`                             // 由控制器写入刷新 Cookie，JSON 响应中省略
-	TokenType         string `json:"token_type"`                    // Bearer 表示在 Authorization 请求头中携带访问令牌
-	ExpiresAt         int64  `json:"expires_at"`                    // 访问令牌过期时刻，Unix 秒
+	Session           SessionTiming `json:"session"`                       // 设备会话的时限与服务端时钟
+	RefreshExpiresAt  int64         `json:"-"`                             // 刷新令牌实际截止 Unix 秒，控制 Cookie 有效期
+	PreviousSessionID string        `json:"previous_session_id,omitempty"` // 刷新前访问令牌的 jti，用于定位被替换的会话
+	AccessToken       string        `json:"access_token"`                  // 客户端访问管理接口时携带的访问令牌
+	RefreshToken      string        `json:"-"`                             // 由控制器写入刷新 Cookie，JSON 响应中省略
+	TokenType         string        `json:"token_type"`                    // Bearer 表示在 Authorization 请求头中携带访问令牌
+	ExpiresAt         int64         `json:"expires_at"`                    // 访问令牌过期时刻，Unix 秒
 }
 
 // RefreshClaims 保存刷新令牌里的账号身份及关联的令牌标识。

@@ -59,23 +59,24 @@ type ExportRecordResources struct {
 // MyExportRecordResources 仅包含用户查找、识别及下载自己的导出所需的字段。
 // 任务执行 ID、队列与原始异常属于运维诊断数据，不进入个人接口。
 type MyExportRecordResources struct {
-	PublicID       string            `json:"public_id"`       // 对外使用的导出记录 UUID
-	ExportName     string            `json:"export_name"`     // 按导出场景生成的展示名称
-	Scene          uint8             `json:"scene"`           // 导出场景，0=未指定，1=请求日志，2=文件列表
-	Status         uint8             `json:"status"`          // 执行状态，1=待执行，2=执行中，3=成功，4=失败，5=已取消，6=重试中，7=超时，8=中断
-	Stage          uint8             `json:"stage"`           // 展示阶段，1=排队，2=生成文件，3=已完成，4=失败，5=已取消，6=重新排队，7=超时，8=中断，9=已过期，10=可下载
-	Progress       uint8             `json:"progress"`        // 完成百分比，执行中最高为 99，成功时为 100
-	TotalCount     uint64            `json:"total_count"`     // 本次导出需要处理的记录数
-	ProcessedCount uint64            `json:"processed_count"` // 本次导出已处理的记录数
-	FileUUID       string            `json:"file_uuid"`       // 用于访问导出文件的 UUID
-	FileName       string            `json:"file_name"`       // 文件名称
-	FileSize       uint64            `json:"file_size"`       // 导出文件的大小，单位为字节
-	FileExpiresAt  *utils.FormatDate `json:"file_expires_at"` // 导出文件的到期时间，没有设置到期时间时为 null
-	FileExpired    bool              `json:"file_expired"`    // 已关联文件并到达文件到期时间时为 true
-	DownloadReady  bool              `json:"download_ready"`  // 任务成功、已关联文件并且文件未过期时为 true
-	Format         uint8             `json:"format"`          // 导出文件格式，0=未指定，1=CSV
-	CreatedAt      utils.FormatDate  `json:"created_at"`      // 记录创建时间
-	FinishedAt     *utils.FormatDate `json:"finished_at"`     // 执行结束时间
+	DispatchStatus string            `json:"dispatch_status,omitempty"` // 仅在排队时提示投递异常，failed=自动投递耗尽未确认，不代表导出执行失败
+	PublicID       string            `json:"public_id"`                 // 对外使用的导出记录 UUID
+	ExportName     string            `json:"export_name"`               // 按导出场景生成的展示名称
+	Scene          uint8             `json:"scene"`                     // 导出场景，0=未指定，1=请求日志，2=文件列表
+	Status         uint8             `json:"status"`                    // 执行状态，1=待执行，2=执行中，3=成功，4=失败，5=已取消，6=重试中，7=超时，8=中断
+	Stage          uint8             `json:"stage"`                     // 展示阶段，1=排队，2=生成文件，3=已完成，4=失败，5=已取消，6=重新排队，7=超时，8=中断，9=已过期，10=可下载
+	Progress       uint8             `json:"progress"`                  // 完成百分比，执行中最高为 99，成功时为 100
+	TotalCount     uint64            `json:"total_count"`               // 本次导出需要处理的记录数
+	ProcessedCount uint64            `json:"processed_count"`           // 本次导出已处理的记录数
+	FileUUID       string            `json:"file_uuid"`                 // 用于访问导出文件的 UUID
+	FileName       string            `json:"file_name"`                 // 文件名称
+	FileSize       uint64            `json:"file_size"`                 // 导出文件的大小，单位为字节
+	FileExpiresAt  *utils.FormatDate `json:"file_expires_at"`           // 导出文件的到期时间，没有设置到期时间时为 null
+	FileExpired    bool              `json:"file_expired"`              // 已关联文件并到达文件到期时间时为 true
+	DownloadReady  bool              `json:"download_ready"`            // 任务成功、已关联文件并且文件未过期时为 true
+	Format         uint8             `json:"format"`                    // 导出文件格式，0=未指定，1=CSV
+	CreatedAt      utils.FormatDate  `json:"created_at"`                // 记录创建时间
+	FinishedAt     *utils.FormatDate `json:"finished_at"`               // 执行结束时间
 }
 
 // MyExportSummaryResources 仅统计当前用户的导出记录状态。
@@ -106,6 +107,7 @@ func NewMyExportRecordResource(data *model.SysExportRecord) *MyExportRecordResou
 	}
 	return &MyExportRecordResources{
 		PublicID:       data.PublicID,
+		DispatchStatus: data.DispatchStatus,
 		ExportName:     base.ExportName,
 		Scene:          data.Scene,
 		Status:         data.Status,

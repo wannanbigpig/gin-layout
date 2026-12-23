@@ -8,10 +8,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wannanbigpig/gin-layout/internal/global"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	"github.com/wannanbigpig/gin-layout/internal/validator/form"
 )
+
+func TestRootFileSearchIncludesVisibleDescendantsInListAndExport(t *testing.T) {
+	db := newFileResourceSQLiteDB(t)
+	parent := model.UploadFileFolder{Name: "first", LogicalPath: "/first"}
+	require.NoError(t, db.Create(&parent).Error)
+	child := model.UploadFileFolder{ParentID: parent.ID, Name: "second", LogicalPath: "/first/second"}
+	hidden := model.UploadFileFolder{Name: "hidden", LogicalPath: "/hidden", IsHidden: global.Yes}
+	require.NoError(t, db.Create(&child).Error)
+	require.NoError(t, db.Create(&hidden).Error)
+	require.NoError(t, db.Create(&[]model.UploadFiles{
+		{FolderID: child.ID, OriginName: "report.csv"},
+		{FolderID: hidden.ID, OriginName: "report.csv"},
+		{OriginName: "other.txt"},
+	}).Error)
+	root := uint(0)
+	params := &form.FileResourceList{
+		Paginate: form.Paginate{Page: 1, PerPage: 10}, FolderID: &root, OriginName: "report", IncludeSubfolder: global.Yes,
+	}
+	svc := NewFileResourceServiceWithDeps(FileResourceServiceDeps{DB: db})
+	page, err := svc.List(params)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total)
+	hasRows, err := svc.HasFileListExportRows(context.Background(), params)
+	require.NoError(t, err)
+	require.True(t, hasRows)
+	content, _, err := svc.GenerateFileListExportCSV(params)
+	require.NoError(t, err)
+	rows, err := csv.NewReader(bytes.NewReader(content)).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, fmt.Sprint(child.ID), rows[1][9])
+
+	params.IncludeSubfolder = global.No
+	page, err = svc.List(params)
+	require.NoError(t, err)
+	require.Zero(t, page.Total)
+}
 
 // TestStreamFileListExportCSVMatchesListHiddenFilterAndUsesStableCursor 同一创建时间的文件跨批次导出时，CSV 行数应与隐藏目录筛选条件一致。
 func TestStreamFileListExportCSVMatchesListHiddenFilterAndUsesStableCursor(t *testing.T) {

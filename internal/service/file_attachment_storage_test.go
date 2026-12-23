@@ -66,3 +66,29 @@ func TestArticleAttachmentUsesConfiguredPrivateRootAndOwnerScopedReuse(t *testin
 	require.ErrorAs(t, err, &denied)
 	require.Equal(t, e.NotFound, denied.GetCode())
 }
+
+func TestPrivateCSVAttachmentHonorsCSVOnlyPolicy(t *testing.T) {
+	cfg := filestorage.Config{
+		Local:             filestorage.LocalConfig{PrivateBasePath: t.TempDir()},
+		AllowedExtensions: []string{"csv"}, AllowedMimeTypes: []string{"text/csv"},
+	}
+	store := NewFileResourceServiceWithDeps(FileResourceServiceDeps{
+		DB: newFileResourceSQLiteDB(t),
+		ActiveStorageResolver: func(context.Context) (filestorage.Driver, filestorage.Config, string, error) {
+			return filestorage.NewLocalDriver(cfg.Local, "", ""), cfg, model.StorageDriverLocal, nil
+		},
+	})
+	for _, scene := range []string{"article", "work_order"} {
+		header := newMultipartFileHeader(t, scene+".csv", []byte("id,name\n1,example\n"))
+		header.Header.Set("Content-Type", "text/csv; charset=utf-8")
+		file, err := store.UploadPrivateAttachment(context.Background(), 7, scene, header)
+		require.NoError(t, err)
+		require.Equal(t, "text/csv", file.MimeType)
+	}
+	header := newMultipartFileHeader(t, "bad.csv", []byte("<html>invalid</html>"))
+	header.Header.Set("Content-Type", "text/csv")
+	_, err := store.UploadPrivateAttachment(context.Background(), 7, "article", header)
+	var reject *e.BusinessError
+	require.ErrorAs(t, err, &reject)
+	require.Equal(t, e.FileMimeTypeNotAllowed, reject.GetCode())
+}

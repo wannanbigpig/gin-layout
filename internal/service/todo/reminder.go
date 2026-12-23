@@ -105,6 +105,10 @@ func (s *ReminderService) Run(ctx context.Context, options ReminderOptions) (Rem
 
 	now := s.now()
 	windowStart := now.Add(-options.CatchupWindow)
+	if options.CatchupWindow == 0 {
+		// 默认按分钟扫描。即使关闭历史补偿，也要覆盖上个整分以来到期的零提前量待办。
+		windowStart = now.Truncate(time.Minute).Add(-time.Minute)
+	}
 	windowEnd := now.Add(options.LeadTime)
 	lastID := uint(0)
 	for {
@@ -123,7 +127,7 @@ func (s *ReminderService) Run(ctx context.Context, options ReminderOptions) (Rem
 		if len(items) == 0 {
 			break
 		}
-		candidates, err := loadReminderCandidates(db, items, now, options.SMSEnabled)
+		candidates, err := loadReminderCandidates(db, items, now, options)
 		if err != nil {
 			return result, err
 		}
@@ -141,7 +145,7 @@ func (s *ReminderService) Run(ctx context.Context, options ReminderOptions) (Rem
 				}
 				continue
 			}
-			handled, smsQueued, err := s.notifyWithDeliveryState(ctx, db, item, now, options.SMSEnabled, candidate.delivered)
+			handled, smsQueued, err := s.notifyWithDeliveryState(ctx, db, item, now, options, candidate.delivered)
 			if err != nil {
 				return result, err
 			}
@@ -182,9 +186,17 @@ type reminderCandidate struct {
 	delivered    reminderDeliveryState // 当前提醒周期中各渠道已有的投递记录
 }
 
+// matchesLeadTime 按个人提前量筛选扫描结果，关闭补偿时仅为到点提醒保留上个扫描周期。
+func (o ReminderOptions) matchesLeadTime(dueAt, now time.Time, leadMinutes int) bool {
+	if o.CatchupWindow == 0 && leadMinutes > 0 && dueAt.Before(now) {
+		return false
+	}
+	return !dueAt.After(now.Add(time.Duration(leadMinutes) * time.Minute))
+}
+
 // loadReminderCandidates 批量预查偏好和周期投递记录；只有缺少已开启渠道的待办才进入逐条事务。
 // 消息软删除和短信失败/未知等状态均保留幂等身份，不能再次生成同周期投递。
-func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time, smsEnabled bool) (map[uint]*reminderCandidate, error) {
+func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time, options ReminderOptions) (map[uint]*reminderCandidate, error) {
 	preferencesByUser := make(map[uint]reminderSMSPreference)
 	userIDs := make([]uint, 0, len(items))
 	for _, item := range items {
@@ -209,7 +221,7 @@ func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time,
 		}
 	}
 	phoneAvailable := make(map[uint]bool)
-	if smsEnabled {
+	if options.SMSEnabled {
 		smsUserIDs := make([]uint, 0, len(userIDs))
 		for _, userID := range userIDs {
 			if preferencesByUser[userID].SMSEnabled {
@@ -232,13 +244,13 @@ func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time,
 	messageTargets, smsTargets := make(map[string]*reminderCandidate), make(map[string]*reminderCandidate)
 	for _, item := range items {
 		preference := preferencesByUser[item.AssigneeID]
-		if item.DueAt == nil || item.DueAt.Time.After(now.Add(time.Duration(preference.LeadMinutes)*time.Minute)) {
+		if item.DueAt == nil || !options.matchesLeadTime(item.DueAt.Time, now, preference.LeadMinutes) {
 			continue
 		}
 		candidate := &reminderCandidate{
 			userID:       item.AssigneeID,
 			inAppEnabled: preference.InAppEnabled,
-			smsEnabled:   smsEnabled && preference.SMSEnabled && phoneAvailable[item.AssigneeID],
+			smsEnabled:   options.SMSEnabled && preference.SMSEnabled && phoneAvailable[item.AssigneeID],
 		}
 		candidates[item.ID] = candidate
 		cycle := fmt.Sprintf("v1:%d:%d:%d", item.ID, item.DueAt.Time.Unix(), todoReminderType(item.DueAt.Time, now))
@@ -284,11 +296,11 @@ func loadReminderCandidates(db *gorm.DB, items []*model.UserTodo, now time.Time,
 
 // notify 根据待办及当前时间处理一次提醒，返回处理及短信排队情况。
 func (s *ReminderService) notify(ctx context.Context, db *gorm.DB, item *model.UserTodo, now time.Time, smsEnabled bool) (bool, bool, error) {
-	return s.notifyWithDeliveryState(ctx, db, item, now, smsEnabled, reminderDeliveryState{})
+	return s.notifyWithDeliveryState(ctx, db, item, now, ReminderOptions{SMSEnabled: smsEnabled}, reminderDeliveryState{})
 }
 
 // notifyWithDeliveryState 结合已投递状态及用户偏好，在事务内按需生成站内提醒和短信发件记录。
-func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.DB, item *model.UserTodo, now time.Time, smsEnabled bool, delivered reminderDeliveryState) (bool, bool, error) {
+func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.DB, item *model.UserTodo, now time.Time, options ReminderOptions, delivered reminderDeliveryState) (bool, bool, error) {
 	if item == nil || item.DueAt == nil {
 		return false, false, nil
 	}
@@ -315,7 +327,7 @@ func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.
 		if err != nil {
 			return err
 		}
-		if current.DueAt.Time.After(now.Add(time.Duration(preference.LeadMinutes) * time.Minute)) {
+		if !options.matchesLeadTime(current.DueAt.Time, now, preference.LeadMinutes) {
 			return nil
 		}
 		if preference.InAppEnabled {
@@ -327,7 +339,7 @@ func (s *ReminderService) notifyWithDeliveryState(ctx context.Context, db *gorm.
 			}
 			handled = true
 		}
-		if smsEnabled && preference.SMSEnabled && fullPhone != "" {
+		if options.SMSEnabled && preference.SMSEnabled && fullPhone != "" {
 			if !delivered.sms {
 				smsQueued, err = persistTodoSMSDelivery(tx, current, now)
 				if err != nil {

@@ -277,6 +277,10 @@ func TestGeneratedCleanupWaitsForObjectReference(t *testing.T) {
 				require.NoError(t, db.Unscoped().Where("file_object_id = ?", object.ID).Delete(&model.UploadFiles{}).Error)
 				require.NoError(t, db.Delete(&object).Error)
 			})
+			// 本地对象用空桶去重，落盘位置由公开性和实际存储目录决定。
+			require.Empty(t, object.Bucket)
+			require.Equal(t, driver.BasePath("public"), object.StorageBase)
+			require.FileExists(t, filepath.Join(object.StorageBase, object.ObjectKey))
 			// 文件最终登记时目录已删除，触发补偿。另一事务同时在对象行下登记回收站引用。
 			require.NoError(t, db.Delete(&folder).Error)
 			writer := db.WithContext(t.Context()).Begin(&sql.TxOptions{Isolation: tc.isolation})
@@ -301,10 +305,11 @@ func TestGeneratedCleanupWaitsForObjectReference(t *testing.T) {
 			}
 			var count int64
 			require.NoError(t, db.Model(&model.UploadFileObject{}).Where("id = ?", object.ID).Count(&count).Error)
-			exists, err := driver.Exists(t.Context(), object.Bucket, object.ObjectKey)
+			exists, err := driver.Exists(t.Context(), "public", object.ObjectKey)
 			require.NoError(t, err)
 			require.Equal(t, tc.keep, count == 1)
 			require.Equal(t, tc.keep, exists)
+			require.NoFileExists(t, filepath.Join(driver.BasePath("private"), object.ObjectKey))
 			if tc.keep {
 				var stored model.UploadFileObject
 				require.NoError(t, db.First(&stored, object.ID).Error)

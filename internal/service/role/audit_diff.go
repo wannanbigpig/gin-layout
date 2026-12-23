@@ -122,9 +122,6 @@ func (s *RoleService) snapshotRoleByID(id uint) (map[string]any, error) {
 		}
 		return nil, err
 	}
-	if role.ID == 0 {
-		return nil, e.NewBusinessError(e.RoleNotFound)
-	}
 	menuIDs, err := model.NewRoleMenuMap().MenuIdsByRoleIds([]uint{id})
 	if err != nil {
 		return nil, err

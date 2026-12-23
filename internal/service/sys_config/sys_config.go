@@ -88,9 +88,6 @@ func (s *SysConfigService) Detail(id uint, locale string) (any, error) {
 		}
 		return nil, err
 	}
-	if config.ID == 0 {
-		return nil, e.NewBusinessError(e.NotFound)
-	}
 	translations, err := model.NewSysConfigI18n().LocaleNameMapByConfigID(config.ID)
 	if err != nil {
 		return nil, err
@@ -253,6 +250,11 @@ func loadConfigForUpdate(tx *gorm.DB, id uint) (*model.SysConfig, error) {
 
 // prepareConfigMutation 校验专属配置和稳定字段，读取锁定记录的当前值并填充可编辑字段。
 func prepareConfigMutation(tx *gorm.DB, config *model.SysConfig, params *form.SysConfigPayload) error {
+	if params.ConfigKey == SessionLimitsKey && (config.ConfigKey != SessionLimitsKey || params.ManageTab != "" ||
+		params.Status != nil && *params.Status != 1 || params.IsSensitive != nil && *params.IsSensitive != 0 ||
+		params.IsVisible != nil && *params.IsVisible != 0) {
+		return e.NewBusinessError(e.InvalidParameter)
+	}
 	if isDedicatedManagedConfig(config) {
 		return e.NewBusinessError(e.AuthorizationErr)
 	}
@@ -319,22 +321,13 @@ func isDedicatedManagedConfigKey(key string) bool {
 func (s *SysConfigService) fillLocalizedNames(configs []*model.SysConfig, locale string) {
 	ids := make([]uint, 0, len(configs))
 	for _, config := range configs {
-		if config == nil {
-			continue
-		}
 		ids = append(ids, config.ID)
-	}
-	if len(ids) == 0 {
-		return
 	}
 	nameMap, err := model.NewSysConfigI18n().LocalizedNameMapByConfigIDs(ids, service.LocalePriority(locale))
 	if err != nil {
 		return
 	}
 	for _, config := range configs {
-		if config == nil {
-			continue
-		}
 		config.ConfigName = nameMap[config.ID]
 	}
 }
@@ -342,9 +335,6 @@ func (s *SysConfigService) fillLocalizedNames(configs []*model.SysConfig, locale
 // maskSensitiveValues 将返回给调用方的敏感配置值替换为掩码。
 func (s *SysConfigService) maskSensitiveValues(configs []*model.SysConfig) {
 	for _, config := range configs {
-		if config == nil {
-			continue
-		}
 		if config.IsSensitive == 1 {
 			config.ConfigValue = maskedConfigValue
 		}
@@ -378,6 +368,9 @@ func validateConfigValue(valueType uint8, value string) error {
 // validateKnownConfigValue 校验具有专门取值约束的内置配置。
 func validateKnownConfigValue(key, value string) error {
 	switch strings.TrimSpace(key) {
+	case SessionLimitsKey:
+		_, err := parseSessionLimits(value)
+		return err
 	case TodoReminderLeadMinutesKey, TodoReminderCatchupMinutesKey:
 		minutes, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || minutes < 0 || minutes > TodoReminderMaxMinutes {

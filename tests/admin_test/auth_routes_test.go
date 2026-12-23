@@ -81,6 +81,91 @@ func TestCheckTokenWithAuthorization(t *testing.T) {
 	assert.Equal(t, true, data["result"])
 }
 
+func TestLoginSessionConfig(t *testing.T) {
+	requireWritableDB(t)
+	row := model.NewSysConfig()
+	if err := row.FindByKey("auth.session_limits"); err != nil {
+		t.Fatal(err)
+	}
+	update := func(value string) int {
+		body, _ := json.Marshal(map[string]any{"id": row.ID, "config_key": row.ConfigKey, "config_name_i18n": map[string]string{"zh-CN": "登录安全"}, "config_value": value, "group_code": "auth", "value_type": 4, "sort": row.Sort, "remark": row.Remark})
+		payload := string(body)
+		return postRequest("/admin/v1/system/config/update", &payload).Code
+	}
+	defer func() { assert.Equal(t, 200, update(row.ConfigValue)) }()
+	assert.Equal(t, 400, update(`{"access_minutes":2,"refresh_minutes":60,"max_minutes":90,"warning_minutes":2}`))
+	assert.Equal(t, 200, update(`{"access_minutes":2,"refresh_minutes":60,"max_minutes":30,"warning_minutes":0}`))
+	user := findAdminUserByUsername(t, "super_admin")
+	service := auth.NewLoginService()
+	marker := uniqueTestName("session-settings")
+	db, err := model.GetDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Unscoped().Where("user_agent = ?", marker).Delete(&model.AdminLoginLogs{})
+	result, err := service.LoginWithVerifiedUser(user, auth.LoginLogInfo{UserAgent: marker}, model.LoginTypeSMS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, int64(120), result.Session.AccessSeconds)
+	assert.Equal(t, int64(3600), result.Session.RefreshSeconds)
+	assert.Equal(t, int64(0), result.Session.WarningSeconds)
+	assert.Equal(t, result.ExpiresAt, result.Session.IdleExpiresAt)
+	assert.Equal(t, result.Session.SessionExpiresAt, result.RefreshExpiresAt)
+	assert.Equal(t, 200, update(row.ConfigValue))
+	next, _, err := service.RefreshByToken(result.RefreshToken, auth.LoginLogInfo{UserAgent: marker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, result.Session.SessionWindow, next.Session.SessionWindow)
+}
+
+func TestSessionActivityAndTimeout(t *testing.T) {
+	requireWritableDB(t)
+	db, err := model.GetDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := findAdminUserByUsername(t, "super_admin")
+	claims := token.NewAdminCustomClaims(user)
+	access, err := token.Generate(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	row := &model.AdminLoginLogs{UID: user.ID, Username: user.Username, JwtID: claims.ID, SessionID: claims.ID, LoginStatus: model.LoginStatusSuccess,
+		SessionWindow: model.SessionWindow{AccessSeconds: 7200, RefreshSeconds: 86400, IdleExpiresAt: now + 120, SessionExpiresAt: now + 259200, WarningSeconds: 180}}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatal(err)
+	}
+	defer db.Unscoped().Delete(row)
+	request := func(method, path string) *httptest.ResponseRecorder {
+		return performRequest(method, "/admin/v1/auth/"+path, nil, "Bearer "+access)
+	}
+	assert.Equal(t, 200, request("GET", "check-token").Code)
+	var before model.AdminLoginLogs
+	if err := db.First(&before, row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, row.IdleExpiresAt, before.IdleExpiresAt)
+	assert.Equal(t, min(claims.ExpiresAt.Unix(), row.IdleExpiresAt), auth.ConnectionDeadline(&claims).Unix())
+	resp := request("POST", "activity")
+	if !assert.Equal(t, 200, resp.Code, resp.Body.String()) {
+		return
+	}
+	timing := decodeResult(t, resp).Data.(map[string]any)
+	assert.Equal(t, claims.ID, timing["session_id"])
+	assert.GreaterOrEqual(t, int64(timing["idle_expires_at"].(float64)), now+7200)
+	assert.Equal(t, float64(row.SessionExpiresAt), timing["session_expires_at"])
+	assert.Equal(t, min(claims.ExpiresAt.Unix(), int64(timing["idle_expires_at"].(float64))), auth.ConnectionDeadline(&claims).Unix())
+	if err := db.Model(row).UpdateColumn("idle_expires_at", now).Error; err != nil {
+		t.Fatal(err)
+	}
+	assert.False(t, auth.ConnectionDeadline(&claims).After(time.Now()))
+	assert.Equal(t, 401, request("POST", "activity").Code)
+	assert.Equal(t, 401, request("GET", "check-token").Code)
+}
+
 func TestRateLimitUsesVerifiedSessionAcrossIPs(t *testing.T) {
 	tree := routers.AppRouteTree().UseMiddleware(middleware.RateLimit(1, time.Minute, true))
 	// 每次运行使用独立的路由前缀，避免复用同一测试 Redis 中尚未过期的额度。

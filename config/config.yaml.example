@@ -44,9 +44,9 @@ app:
 #  cors_max_age: 43200              # 预检请求缓存时间（秒），默认 43200（12小时）
 #  cors_credentials: false          # 是否允许携带凭证（cookies等），默认 false
 jwt:
-  ttl: 1800
+  ttl: 7200
   refresh_ttl: 0                 # 已废弃：旧版自动刷新阈值，新双 Token 方案不使用
-  refresh_token_ttl: 604800
+  refresh_token_ttl: 86400
   refresh_cookie_name: refresh_token
   refresh_cookie_path: /admin/v1/auth
   refresh_cookie_domain: ""

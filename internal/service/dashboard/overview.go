@@ -299,10 +299,6 @@ func buildUserLogin(db *gorm.DB, uid uint) (UserLogin, error) {
 
 // requestStatsForRange 汇总指定日期范围内的请求数和错误数。
 func requestStatsForRange(db *gorm.DB, start time.Time, end time.Time) (int64, int64, error) {
-	if db == nil {
-		return 0, 0, nil
-	}
-
 	// 从日汇总表读取的请求总量与错误量。
 	type statSum struct {
 		TotalRequests int64 // 所选日期范围的 HTTP 请求总数
@@ -466,7 +462,7 @@ func buildTrendDataRange(db *gorm.DB, start time.Time, end time.Time) (*TrendDat
 		return nil, err
 	}
 
-	dateExpr := requestLogDateExpr(db)
+	dateExpr := statsDateExpr(db, "created_at")
 
 	// 查询每日登录数
 	var loginCounts []dayCount
@@ -510,7 +506,7 @@ func requestTrendFromStats(db *gorm.DB, start time.Time, end time.Time) (map[str
 		RequestCount int64  // 当日请求总数
 		ErrorCount   int64  // 当日错误请求总数
 	}
-	dateExpr := dailyRequestStatsDateExpr(db)
+	dateExpr := statsDateExpr(db, "date")
 	var rows []row
 	if err := db.Table("daily_request_stats").
 		Select(dateExpr+" AS date, COALESCE(SUM(total_requests), 0) AS request_count, COALESCE(SUM(error_requests), 0) AS error_count").
@@ -530,38 +526,16 @@ func requestTrendFromStats(db *gorm.DB, start time.Time, end time.Time) (map[str
 	return requests, errors, nil
 }
 
-// requestLogDateExpr 按数据库方言生成从日志创建时间提取日期的 SQL 表达式。
-func requestLogDateExpr(db *gorm.DB) string {
-	if db == nil || db.Dialector == nil {
-		panic("requestLogDateExpr: db or db.Dialector is nil")
-	}
-
-	switch db.Dialector.Name() {
+// statsDateExpr 按数据库方言将指定的固定日期列格式化为日统计分组键。
+func statsDateExpr(db *gorm.DB, column string) string {
+	switch driver := db.Dialector.Name(); driver {
 	case "sqlite":
-		return "strftime('%Y-%m-%d', created_at)"
+		return "strftime('%Y-%m-%d', " + column + ")"
 	case "mysql":
-		// DSN 启用 parseTime=true 后，DATE() 会被驱动转为 time.Time，Scan 到 string 字段时会被
-		// database/sql 用 RFC3339Nano 序列化为 "2006-01-02T00:00:00+08:00"，无法匹配下方按
-		// "2006-01-02" 构造的 map key。MySQL 下使用 DATE_FORMAT 直接返回字符串规避此行为。
-		return "DATE_FORMAT(created_at, '%Y-%m-%d')"
+		// 开启 parseTime 后 DATE() 可能被扫描为 RFC3339 时间，必须返回与 statsDateKey 一致的日期字符串。
+		return "DATE_FORMAT(" + column + ", '%Y-%m-%d')"
 	default:
-		panic(fmt.Sprintf("requestLogDateExpr: unsupported database driver: %s", db.Dialector.Name()))
-	}
-}
-
-// dailyRequestStatsDateExpr 按数据库方言生成日报日期的 SQL 分组表达式。
-func dailyRequestStatsDateExpr(db *gorm.DB) string {
-	if db == nil || db.Dialector == nil {
-		panic("dailyRequestStatsDateExpr: db or db.Dialector is nil")
-	}
-
-	switch db.Dialector.Name() {
-	case "sqlite":
-		return "strftime('%Y-%m-%d', date)"
-	case "mysql":
-		return "DATE_FORMAT(date, '%Y-%m-%d')"
-	default:
-		panic(fmt.Sprintf("dailyRequestStatsDateExpr: unsupported database driver: %s", db.Dialector.Name()))
+		panic(fmt.Sprintf("statsDateExpr: unsupported database driver: %s", driver))
 	}
 }
 
@@ -586,10 +560,6 @@ var responseTimeBucketDefs = []struct {
 
 // buildResponseTimeStats 聚合 daily_request_stats 的请求耗时分桶与平均耗时（输出毫秒）。
 func buildResponseTimeStats(db *gorm.DB, start time.Time, end time.Time) *ResponseTimeStats {
-	if db == nil {
-		return nil
-	}
-
 	// 从日汇总表读取的耗时分桶计数和总耗时。
 	type row struct {
 		TotalRequests       int64 // 参与耗时统计的请求总数
@@ -646,9 +616,6 @@ func buildResponseTimeStats(db *gorm.DB, start time.Time, end time.Time) *Respon
 
 // buildErrorCodeStats 聚合指定时间窗口内 HTTP 错误 response_status 分布，按数量降序取 TOP10。
 func buildErrorCodeStats(db *gorm.DB, start time.Time, end time.Time, all ...bool) []ErrorCodeBucket {
-	if db == nil {
-		return nil
-	}
 	var rows []statusDistributionRow
 	if err := db.Table("daily_request_stats").
 		Select("http_status_distribution AS distribution").
@@ -712,9 +679,6 @@ func sortErrorCodeBuckets(buckets []ErrorCodeBucket) {
 
 // buildStorageStats 统计 upload_files 表中存活文件的总量、总大小，并按 file_type 聚合。
 func buildStorageStats(db *gorm.DB) *StorageStats {
-	if db == nil {
-		return nil
-	}
 	stats := &StorageStats{ByType: []StorageTypeBucket{}}
 
 	var summary struct {

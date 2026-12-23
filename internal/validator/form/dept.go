@@ -5,7 +5,7 @@ type deptPayload struct {
 	Name        string `form:"name" json:"name" label:"部门名称" binding:"required,max=60"`               // 部门名称
 	Pid         uint   `form:"pid" json:"pid" label:"上级部门" binding:"omitempty"`                       // 上级部门 ID，0 表示顶级部门
 	Description string `form:"description" json:"description" label:"描述" binding:"omitempty,max=255"` // 部门描述
-	Sort        uint   `form:"sort" json:"sort" label:"排序" binding:"omitempty"`                       // 同级部门的展示顺序，数值越大越靠前
+	Sort        uint   `form:"sort" json:"sort" label:"排序" binding:"omitempty,max=2147483647"`        // 同级部门的展示顺序，数值越大越靠前
 }
 
 // CreateDept 新建部门时提交的组织属性。

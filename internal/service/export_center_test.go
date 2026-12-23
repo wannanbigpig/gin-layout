@@ -229,6 +229,14 @@ func TestExportCenterServiceCreateListDetailAndSuccess(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected error when listing export records without owner trigger_user_id, got nil")
 	}
+	internal, err := svc.listInternal(&form.ExportRecordList{
+		Paginate:      form.Paginate{Page: 1, PerPage: 10},
+		TriggerUserID: &record.TriggerUserID,
+		Status:        model.TaskRunStatusSuccess,
+	})
+	if err != nil || internal.Total != 1 || len(internal.Data) != 1 {
+		t.Fatalf("unexpected internal export list: %+v, err=%v", internal, err)
+	}
 
 	list, err := svc.MyList(context.Background(), record.TriggerUserID, &form.ExportRecordList{
 		Paginate: form.Paginate{Page: 1, PerPage: 10},

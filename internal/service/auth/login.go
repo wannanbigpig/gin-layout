@@ -253,7 +253,10 @@ func (s *LoginService) Login(username, password string, logInfo LoginLogInfo) (*
 		return nil, err
 	}
 
-	claims := s.newAdminCustomClaims(adminUser)
+	claims, window, err := s.startSession(adminUser)
+	if err != nil {
+		return nil, err
+	}
 	accessToken, err := s.generateAccessToken(claims)
 	if err != nil {
 		logInfo.ExecutionTime = int(time.Since(startTime).Milliseconds())
@@ -264,7 +267,7 @@ func (s *LoginService) Login(username, password string, logInfo LoginLogInfo) (*
 	}
 
 	logInfo.ExecutionTime = int(time.Since(startTime).Milliseconds())
-	loginLog, refreshToken, err := s.issueRefreshToken(adminUser, claims, accessToken, logInfo, model.LoginTypeLogin)
+	loginLog, refreshToken, err := s.issueRefreshToken(adminUser, claims, window, accessToken, logInfo, model.LoginTypeLogin)
 	if err != nil {
 		return nil, e.NewBusinessError(e.TokenGenerateFailed)
 	}
@@ -275,12 +278,19 @@ func (s *LoginService) Login(username, password string, logInfo LoginLogInfo) (*
 		log.Logger.Warn("清理登录失败计数失败", zap.String("username", username), zap.Error(err))
 	}
 
+	return loginResponse(loginLog, accessToken, refreshToken), nil
+}
+
+// loginResponse 使用本次落库的会话截止时间构造两种登录方式的响应。
+func loginResponse(row *model.AdminLoginLogs, accessToken, refreshToken string) *TokenResponse {
 	return &TokenResponse{
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-		TokenType:    tokenTypeBearer,
-		ExpiresAt:    claims.ExpiresAt.Unix(),
-	}, nil
+		Session:          sessionTiming(row),
+		RefreshExpiresAt: row.RefreshExpires.Unix(),
+		AccessToken:      accessToken,
+		RefreshToken:     refreshToken,
+		TokenType:        tokenTypeBearer,
+		ExpiresAt:        row.TokenExpires.Unix(),
+	}
 }
 
 // LoginWithVerifiedUser 为已通过其他认证因子校验的用户签发登录会话。
@@ -296,13 +306,16 @@ func (s *LoginService) LoginWithVerifiedUser(adminUser *model.AdminUser, logInfo
 	if adminUser.Status != model.AdminUserStatusEnabled {
 		return nil, e.NewBusinessError(e.UserDisable)
 	}
-	claims := s.newAdminCustomClaims(adminUser)
+	claims, window, err := s.startSession(adminUser)
+	if err != nil {
+		return nil, err
+	}
 	accessToken, err := s.generateAccessToken(claims)
 	if err != nil {
 		return nil, e.NewBusinessError(e.TokenGenerateFailed)
 	}
 	logInfo.ExecutionTime = int(time.Since(startTime).Milliseconds())
-	loginLog, refreshToken, err := s.issueRefreshToken(adminUser, claims, accessToken, logInfo, loginType)
+	loginLog, refreshToken, err := s.issueRefreshToken(adminUser, claims, window, accessToken, logInfo, loginType)
 	if err != nil {
 		return nil, e.NewBusinessError(e.TokenGenerateFailed)
 	}
@@ -312,7 +325,7 @@ func (s *LoginService) LoginWithVerifiedUser(adminUser *model.AdminUser, logInfo
 	if err := s.clearLoginFailState(adminUser.Username, nil); err != nil && !isTableNotFoundErr(err) {
 		log.Logger.Warn("清理登录失败计数失败", zap.String("username", adminUser.Username), zap.Error(err))
 	}
-	return &TokenResponse{AccessToken: accessToken, RefreshToken: refreshToken, TokenType: tokenTypeBearer, ExpiresAt: claims.ExpiresAt.Unix()}, nil
+	return loginResponse(loginLog, accessToken, refreshToken), nil
 }
 
 // validateUser 验证用户信息。

@@ -67,31 +67,46 @@ var RevokedCodeDict modelDict.Dict = map[uint8]string{
 	RevokedCodePasswordChangeAdmin: "管理员修改密码",
 }
 
+// SessionWindow 保存首次登录时的时限快照，令牌轮换期间只允许用户操作推迟闲置截止时间。
+type SessionWindow struct {
+	IdleExpiresAt    int64 `json:"idle_expires_at"`    // 闲置截止 Unix 秒，0=未记录
+	SessionExpiresAt int64 `json:"session_expires_at"` // 最长登录截止 Unix 秒，0=未记录
+	AccessSeconds    int64 `json:"access_seconds"`     // 访问令牌和闲置有效期（秒）
+	RefreshSeconds   int64 `json:"refresh_seconds"`    // 刷新令牌有效期（秒）
+	WarningSeconds   int64 `json:"warning_seconds"`    // 退出提前提醒秒数，0=关闭
+}
+
+// Expired 检查会话是否已到任一截止时间，旧记录的零值由迁移回填。
+func (w SessionWindow) Expired(now int64) bool {
+	return w.IdleExpiresAt > 0 && now >= w.IdleExpiresAt || w.SessionExpiresAt > 0 && now >= w.SessionExpiresAt
+}
+
 // AdminLoginLogs 登录日志表
 type AdminLoginLogs struct {
-	ContainsDeleteBaseModel                   // 记录主键、时间戳和软删除标记
-	UID                     uint              `json:"uid"`                // 登录账号所属管理员 ID，0=未关联管理员
-	Username                string            `json:"username"`           // 登录账号
-	JwtID                   string            `json:"jwt_id"`             // JWT唯一标识(jti claim)
-	SessionID               string            `json:"-"`                  // 同一设备登录期间跨令牌刷新保持不变的会话 ID，空表示无记录
-	AccessToken             string            `json:"access_token"`       // 登录时签发的访问令牌密文
-	RefreshToken            string            `json:"refresh_token"`      // 会话刷新令牌密文
-	TokenHash               string            `json:"token_hash"`         // Token的SHA256哈希值
-	RefreshTokenHash        string            `json:"refresh_token_hash"` // Refresh Token的哈希值
-	IP                      string            `json:"ip"`                 // 登录IP(支持IPv6)
-	UserAgent               string            `json:"user_agent"`         // 用户代理（浏览器/设备信息）
-	OS                      string            `json:"os"`                 // 操作系统
-	Browser                 string            `json:"browser"`            // 浏览器
-	ExecutionTime           int               `json:"execution_time"`     // 登录耗时（毫秒）
-	LoginStatus             uint8             `json:"login_status"`       // 登录结果，0=失败，1=成功
-	LoginFailReason         string            `json:"login_fail_reason"`  // 登录失败原因，成功时为空
-	Type                    uint8             `json:"type"`               // 登录操作，1=密码登录，2=刷新令牌，3=短信验证码登录
-	IsRevoked               uint8             `json:"is_revoked"`         // 会话撤销标志，0=未撤销，1=已撤销
-	RevokedCode             uint8             `json:"revoked_code"`       // 撤销原因，0=未记录，1=主动退出，2=系统强制下线，3=令牌刷新，4=禁用用户或设备，5=其他，6=本人变更登录凭据，7=管理员修改密码
-	RevokedReason           string            `json:"revoked_reason"`     // 撤销原因
-	RevokedAt               *utils.FormatDate `json:"revoked_at"`         // 撤销时间
-	TokenExpires            *utils.FormatDate `json:"token_expires"`      // Token过期时间
-	RefreshExpires          *utils.FormatDate `json:"refresh_expires"`    // Refresh Token过期时间
+	SessionWindow           `json:"-" gorm:"embedded"` // 本次设备登录的时限
+	ContainsDeleteBaseModel                            // 记录主键、时间戳和软删除标记
+	UID                     uint                       `json:"uid"`                // 登录账号所属管理员 ID，0=未关联管理员
+	Username                string                     `json:"username"`           // 登录账号
+	JwtID                   string                     `json:"jwt_id"`             // JWT唯一标识(jti claim)
+	SessionID               string                     `json:"-"`                  // 同一设备登录期间跨令牌刷新保持不变的会话 ID，空表示无记录
+	AccessToken             string                     `json:"access_token"`       // 登录时签发的访问令牌密文
+	RefreshToken            string                     `json:"refresh_token"`      // 会话刷新令牌密文
+	TokenHash               string                     `json:"token_hash"`         // Token的SHA256哈希值
+	RefreshTokenHash        string                     `json:"refresh_token_hash"` // Refresh Token的哈希值
+	IP                      string                     `json:"ip"`                 // 登录IP(支持IPv6)
+	UserAgent               string                     `json:"user_agent"`         // 用户代理（浏览器/设备信息）
+	OS                      string                     `json:"os"`                 // 操作系统
+	Browser                 string                     `json:"browser"`            // 浏览器
+	ExecutionTime           int                        `json:"execution_time"`     // 登录耗时（毫秒）
+	LoginStatus             uint8                      `json:"login_status"`       // 登录结果，0=失败，1=成功
+	LoginFailReason         string                     `json:"login_fail_reason"`  // 登录失败原因，成功时为空
+	Type                    uint8                      `json:"type"`               // 登录操作，1=密码登录，2=刷新令牌，3=短信验证码登录
+	IsRevoked               uint8                      `json:"is_revoked"`         // 会话撤销标志，0=未撤销，1=已撤销
+	RevokedCode             uint8                      `json:"revoked_code"`       // 撤销原因，0=未记录，1=主动退出，2=系统强制下线，3=令牌刷新，4=禁用用户或设备，5=其他，6=本人变更登录凭据，7=管理员修改密码
+	RevokedReason           string                     `json:"revoked_reason"`     // 撤销原因
+	RevokedAt               *utils.FormatDate          `json:"revoked_at"`         // 撤销时间
+	TokenExpires            *utils.FormatDate          `json:"token_expires"`      // Token过期时间
+	RefreshExpires          *utils.FormatDate          `json:"refresh_expires"`    // Refresh Token过期时间
 }
 
 // NewAdminLoginLogs 创建管理员登录日志模型，并将通用模型方法绑定到该实例。
@@ -150,17 +165,18 @@ func (m *AdminLoginLogs) FindByJwtId(jwtId string) error {
 	return db.Where("jwt_id = ? AND deleted_at = 0", jwtId).First(m).Error
 }
 
-// IsTokenRevokedByJwtID 只读取撤销状态；缺失会话和查询失败均交由认证层拒绝。
-func (m *AdminLoginLogs) IsTokenRevokedByJwtID(jwtID string) (bool, error) {
+// ActiveSessionWindow 只读取当前令牌的会话截止时间，已撤销或不存在时返回空结果。
+func (m *AdminLoginLogs) ActiveSessionWindow(jwtID string) (*SessionWindow, error) {
 	db, err := m.GetDB(m)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	var row struct {
-		IsRevoked uint8 // 登录会话的撤销状态，0=未撤销，1=已撤销
+	var window SessionWindow
+	result := db.Select("idle_expires_at, session_expires_at").Where("jwt_id = ? AND deleted_at = 0 AND login_status = ? AND is_revoked = ?", jwtID, LoginStatusSuccess, IsRevokedNo).Limit(1).Find(&window)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
 	}
-	err = db.Select("is_revoked").Where("jwt_id = ? AND deleted_at = 0 AND login_status = ?", jwtID, LoginStatusSuccess).Take(&row).Error
-	return row.IsRevoked == IsRevokedYes, err
+	return &window, nil
 }
 
 // FindActiveByRefreshTokenHashForUpdate 根据 refresh token hash 查找活跃会话并加行锁。
@@ -189,19 +205,21 @@ func (m *AdminLoginLogs) LockRefreshSessionRowsByID(refreshTokenHash string, now
 	var found bool
 	for _, id := range ids {
 		var row struct {
-			ID          uint   // 登录会话 ID
-			UID         uint   // 会话所属管理员 ID
-			JwtID       string // 旧访问令牌标识
-			SessionID   string // 设备会话标识，空时以旧访问令牌标识为起点
-			Refreshable bool   // 当前会话已登录成功且刷新令牌未到期
+			ID            uint   // 登录会话 ID
+			UID           uint   // 会话所属管理员 ID
+			JwtID         string // 旧访问令牌标识
+			SessionID     string // 设备会话标识，空时以旧访问令牌标识为起点
+			SessionWindow        // 当前设备的登录时限
+			Refreshable   bool   // 当前会话已登录成功且刷新令牌未到期
 		}
 		result := sessionRowByPrimaryKey(db, id).
-			Select("id, uid, jwt_id, session_id, (login_status = ? AND refresh_expires IS NOT NULL AND refresh_expires > ?) AS refreshable", LoginStatusSuccess, now).
+			Select("id, uid, jwt_id, session_id, idle_expires_at, session_expires_at, access_seconds, refresh_seconds, warning_seconds, (login_status = ? AND refresh_expires IS NOT NULL AND refresh_expires > ?) AS refreshable", LoginStatusSuccess, now).
 			Where("refresh_token_hash = ?", refreshTokenHash).Clauses(clause.Locking{Strength: "UPDATE"}).Find(&row)
 		if result.Error != nil {
 			return nil, result.Error
 		}
 		if !found && result.RowsAffected > 0 && row.Refreshable {
+			m.SessionWindow = row.SessionWindow
 			m.ID, m.UID, m.JwtID, m.SessionID = row.ID, row.UID, row.JwtID, row.SessionID
 			found = true
 		}

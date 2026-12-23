@@ -3,12 +3,13 @@ package taskcron
 import (
 	"context"
 
+	"go.uber.org/zap"
+
 	"github.com/wannanbigpig/gin-layout/config"
 	"github.com/wannanbigpig/gin-layout/data"
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	log "github.com/wannanbigpig/gin-layout/internal/pkg/logger"
 	"github.com/wannanbigpig/gin-layout/internal/queue"
-	"go.uber.org/zap"
 )
 
 // RegisterQueueFallbackHandlers 为历史入队的低风险 cron 任务注册兼容消费处理器，返回注册数量。
@@ -18,7 +19,7 @@ func RegisterQueueFallbackHandlers(registry queue.Registry, cfg *config.Conf) in
 	}
 
 	registered := 0
-	for _, definition := range BuiltinTaskDefinitions(cfg) {
+	for _, definition := range builtinDefinitions() {
 		if definition.Kind != model.TaskKindCron || definition.IsHighRisk == model.TaskHighRisk {
 			continue
 		}

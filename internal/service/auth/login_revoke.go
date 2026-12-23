@@ -14,7 +14,7 @@ import (
 // revokeLogAsyncTimeout 限定异步会话撤销记录操作的等待时长。
 const revokeLogAsyncTimeout = 5 * time.Second
 
-// isTokenRevokedInLog 检查登录日志表中 token 是否被撤销。
+// isTokenRevokedInLog 检查登录会话是否已撤销、缺失或超时。
 func (s *LoginService) isTokenRevokedInLog(jwtId string) (bool, error) {
 	if jwtId == "" {
 		return false, gorm.ErrRecordNotFound
@@ -24,7 +24,8 @@ func (s *LoginService) isTokenRevokedInLog(jwtId string) (bool, error) {
 	if s.loginLogDB != nil {
 		loginLog.SetDB(s.loginLogDB)
 	}
-	return loginLog.IsTokenRevokedByJwtID(jwtId)
+	window, err := loginLog.ActiveSessionWindow(jwtId)
+	return window == nil || window.Expired(time.Now().Unix()), err
 }
 
 // markTokensRevoked 根据 JWT 标识在登录记录中批量写入撤销时间和原因。

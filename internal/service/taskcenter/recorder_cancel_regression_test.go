@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wannanbigpig/gin-layout/internal/model"
 	e "github.com/wannanbigpig/gin-layout/internal/pkg/errors"
@@ -157,6 +158,66 @@ func TestCancelQueueClaimRaceWaitsOnlyForClaimedHandler(t *testing.T) {
 	}
 }
 
+// TestCancelManualRetryBeforeStart 验证人工重试首投已领取可取消，已结束轮次的同序号消息不能取消下一轮。
+func TestCancelManualRetryBeforeStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		retrying bool
+	}{
+		{name: "first claim"},
+		{name: "stale claim after first attempt", retrying: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTaskCenterTestDB(t)
+			ctx := t.Context()
+			root := &model.TaskRun{TaskCode: "test:ordinary", Kind: model.TaskKindAsync, Source: model.TaskSourceQueue,
+				SourceID: "original", Queue: "default", Status: model.TaskRunStatusFailed, MaxRetry: 2}
+			if err := db.Create(root).Error; err != nil {
+				t.Fatal(err)
+			}
+			s := NewTaskCenterServiceWithDeps(TaskCenterServiceDeps{DB: db})
+			def := &model.TaskDefinition{Code: root.TaskCode, Kind: root.Kind, Status: model.TaskStatusEnabled, AllowRetry: model.TaskRetryAllowed}
+			retry, _, taskID, err := s.enqueueRetryRunWithChainGuard(ctx, root, def, root.ID, root.Queue, []byte("{}"), 5, "operator")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := NewRecorderWithDB(db)
+			input := RunStart{TaskCode: root.TaskCode, SourceID: taskID, Queue: root.Queue, Attempt: 1}
+			if tc.retrying {
+				working, err := r.Start(ctx, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Finish(ctx, working, RunFinish{Status: model.TaskRunStatusRetrying, Error: context.DeadlineExceeded}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inspector := &stubInspector{deleteTaskErr: errors.New("task already active"), activeAttempt: 1}
+			defer queue.SetInspectorForTesting(inspector)()
+			result, err := s.CancelTask(ctx, retry.ID, 5, "operator", "cancel retry")
+			var stored model.TaskRun
+			if loadErr := db.First(&stored, retry.ID).Error; loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if tc.retrying {
+				var businessErr *e.BusinessError
+				if !errors.As(err, &businessErr) || businessErr.GetCode() != e.InvalidParameter ||
+					stored.Status != model.TaskRunStatusRetrying || stored.CancelRequestedAt != nil {
+					t.Fatalf("stale claim: err=%v stored=%+v", err, stored)
+				}
+				return
+			}
+			if err != nil || result["status"] != model.TaskRunStatusCanceled || stored.Status != model.TaskRunStatusCanceled ||
+				stored.Attempt != 1 || stored.StartedAt != nil {
+				t.Fatalf("first claim: result=%+v err=%v stored=%+v", result, err, stored)
+			}
+			if _, err := r.Start(ctx, input); !errors.Is(err, ErrTaskCanceled) {
+				t.Fatalf("late start after cancel: %v", err)
+			}
+		})
+	}
+}
+
 // TestRecorderCancelsRetryingAndProtectsTerminalStates 验证重试中的执行可取消一次，重复取消不会重复记入统计。
 func TestRecorderCancelsRetryingAndProtectsTerminalStates(t *testing.T) {
 	db := newTaskCenterTestDB(t)
@@ -203,7 +264,11 @@ func TestCancelRetryingTaskUpdatesQueueAndStoredRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recorder.Finish(ctx, run, RunFinish{Status: model.TaskRunStatusRetrying}); err != nil {
+	run.StartedAt.Time = time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	if err := db.Model(run).UpdateColumn("started_at", run.StartedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := recorder.Finish(ctx, run, RunFinish{Status: model.TaskRunStatusRetrying, FinishedAt: run.StartedAt.Add(time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 	defer setTaskRunLoaderForTest(func(id uint) (*model.TaskRun, error) {
@@ -227,6 +292,13 @@ func TestCancelRetryingTaskUpdatesQueueAndStoredRun(t *testing.T) {
 	}
 	if stored.Status != model.TaskRunStatusCanceled {
 		t.Fatal(stored.Status)
+	}
+	var stat model.TaskRunStat
+	if err := db.Where("task_code = ?", run.TaskCode).First(&stat).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.DurationMS != 1000 || stat.CanceledCount != 1 || stat.DurationTotalMS != 1000 || stat.DurationMaxMS != 1000 {
+		t.Fatalf("retry delay counted as execution: duration=%v stat=%+v", stored.DurationMS, stat)
 	}
 	var event model.TaskRunEvent
 	if err := db.Where("run_id = ? AND event_type = ?", run.ID, model.TaskEventCancel).First(&event).Error; err != nil {

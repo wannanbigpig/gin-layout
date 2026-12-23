@@ -24,6 +24,38 @@ import (
 	"github.com/wannanbigpig/gin-layout/internal/service/auth"
 )
 
+// TestAuditResponseCode 验证不采集 GET 正文时仍保留业务码，普通 HTTP 错误继续按状态码记录。
+func TestAuditResponseCode(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		raw    bool
+		want   int
+	}{
+		{http.MethodGet, false, e.InvalidParameter},
+		{http.MethodPost, false, e.InvalidParameter},
+		{http.MethodGet, true, http.StatusBadRequest},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(tc.method, "/demo", nil)
+		ctx.Set(global.ContextKeyRequestID, "req-test")
+		ctx.Set(global.ContextKeyOperationName, "test")
+		ctx.Set(global.ContextKeyRequestStartTime, time.Now())
+		rec := prepareRequestLogging(ctx)
+		if tc.raw {
+			ctx.AbortWithStatus(http.StatusBadRequest)
+		} else {
+			response.Fail(ctx, e.InvalidParameter, "invalid")
+		}
+		log := buildRequestAuditLogSnapshot(ctx, rec, parseResponse(ctx, rec))
+		if log.OperationStatus != tc.want || log.ResponseStatus != http.StatusBadRequest {
+			t.Errorf("%s raw=%v: business=%d http=%d", tc.method, tc.raw, log.OperationStatus, log.ResponseStatus)
+		}
+		if tc.method == http.MethodGet && (rec.captureBody || log.ResponseBody != "") {
+			t.Fatal("GET body should not be captured")
+		}
+	}
+}
+
 // TestCacheRequestBody 验证请求体缓存逻辑。
 func TestCacheRequestBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
