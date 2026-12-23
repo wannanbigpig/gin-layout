@@ -29,16 +29,11 @@
 
 <br />
 
-## Why This Exists
+## Overview
 
-Most admin projects start with the same goal: get login, permissions, menus, uploads, and logs working quickly. In practice, the same engineering problems show up again and again:
+`gin-layout` provides the API, background workers and scheduled jobs for an admin system. The [Vue admin app](https://github.com/wannanbigpig/go-admin-ui) uses the same permission model for navigation, actions and business data. The included workflows cover requests, approvals, reassignment and audit history.
 
-- Auth, permissions, logging, and file handling are split across too many places
-- Route declarations, menus, and API permissions drift apart over time
-- The same admin infrastructure is rewritten repeatedly across projects
-- Config, command, migration, and deployment workflows lack a clear baseline
-
-`gin-layout` is built to turn these repeated backend concerns into a reusable, production-oriented foundation for admin systems.
+> **v0.12.0** · Pair the [backend release](https://github.com/wannanbigpig/gin-layout/releases/tag/v0.12.0) with the [admin release](https://github.com/wannanbigpig/go-admin-ui/releases/tag/v0.12.0). This version requires an empty database. Running `migrate up` on a v0.11.x database skips the revised initialization scripts. Read the [upgrade and rollback guide](docs/upgrades/0.12.0.md) before switching.
 
 ## Highlights
 
@@ -48,6 +43,7 @@ Most admin projects start with the same goal: get login, permissions, menus, upl
 | RBAC | Admin, role, department, menu, and API permission management |
 | Route Metadata | Declarative route tree generates both Gin routes and API metadata |
 | Logs | Built-in login logs, request logs, and unified response structure |
+| Workflows | Visual routing, department and position assignments, versioned approvals and rejection paths |
 | Personal Workspace | Personal dashboard, recent activity, and extensible personal / business todos |
 | File Access | File upload and public / private file access |
 | Task Center | Built-in async jobs, cron task definitions, run records, retries, and operation settings |
@@ -167,6 +163,7 @@ Run the following initialization commands only against a new, empty database. Ve
 go run main.go -c ./config.yaml command migrate check
 go run main.go -c ./config.yaml command migrate up
 go run main.go -c ./config.yaml command api-route -y
+go run main.go -c ./config.yaml command task sync-definitions
 ```
 
 After migrations finish, a default baseline dataset is inserted, including the super admin account `super_admin / 123456`. It is only recommended for local initialization. Change the password immediately after the first login; a profile password change requires the current password and revokes all existing sessions for that user after success.
@@ -323,9 +320,19 @@ Unpublishing removes the article and its attachments from the article center. Re
 
 ### Work order center and approval workflows
 
-Under Work orders → Workflows, configure leave, expense, purchase and collaboration presets or create a custom template. Choose eligible applicant departments, form fields and approval paths. Each step uses the applicant department or a fixed department, with a named member, a position or a departmental queue. A named reviewer may have a backup position in the same department. Its members can take over if the named reviewer loses eligibility. Preview the candidates before publishing. New requests use the published version.
+In **Work management → Approval workflows**, configure a preset or create a workflow. Choose applicant departments, define form fields and connect the approval steps. The approval path must visit each step once between the form and the end. Each step can have one approval link and one optional rejection link. See the [workflow editor](https://github.com/wannanbigpig/go-admin-ui/blob/master/docs/images/workflow.png).
 
-Applicants submit in one of their own departments. Eligible handlers claim open steps, and assignment supervisors can transfer a step to another eligible handler. The assignee may approve, reject or return for changes. Rejection follows the configured link to an earlier step or the applicant. A link to End or no link closes the request. Resubmission preserves the previous form and attachments and restarts approval from the first step of the original workflow version. Applicants cannot approve their own requests. Losing a qualifying position releases the assignment and closes its personal task. Work order details, private attachments and actions check current authorization. See the [v0.12.0 upgrade guide](docs/upgrades/0.12.0.md).
+Steps can use the applicant’s department or a fixed department. Assign a member, position or department queue. A backup position in the same department can take over when a named reviewer loses eligibility. Preview the candidates for an applicant department before publishing.
+
+| Rejection destination | What happens next |
+| --- | --- |
+| Earlier approval step | A new review starts at that step. The previous decisions stay in the history. |
+| Application form | The applicant can provide more information. Resubmission starts at the first step of the same version. |
+| End or no rejection link | The order closes as rejected. |
+
+A submission pins its published workflow version. Publishing a new draft or disabling a workflow only affects new submissions. Eligible staff can claim work, and supervisors can assign or reassign it. Applicants cannot approve their own requests. The service checks eligibility again when an action is submitted and checks access on each private attachment request.
+
+**Soft deletion.** `POST /admin/v1/workflow/delete` requires `workFlow:delete` and the current `id` and `version`. The leave, expense, purchase and collaboration presets are protected. Orders in progress or awaiting changes block deletion of a custom workflow. After deletion, the code remains reserved and completed orders retain their published versions and history.
 
 ### Business cache
 
